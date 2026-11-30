@@ -10,6 +10,7 @@ import sqlite3
 import hashlib
 from datetime import datetime
 from contextlib import contextmanager
+from pydantic import BaseModel
 
 # Создание роутера
 router = APIRouter(prefix="/chats", tags=["chats"])
@@ -110,51 +111,50 @@ def init_db():
         conn.commit()
 
 # Модели данных
-class Chat:
-    def __init__(self, id: int, kind: str, title: str, created_by: int, created_at: str):
-        self.id = id
-        self.kind = kind
-        self.title = title
-        self.created_by = created_by
-        self.created_at = created_at
+class Chat(BaseModel):
+    id: int
+    kind: str
+    title: str
+    created_by: int
+    created_at: str
 
-class Message:
-    def __init__(self, id: int, chat_id: int, sender_id: int, body: str, created_at: str, edited_at: str = None, read_at: str = None):
-        self.id = id
-        self.chat_id = chat_id
-        self.sender_id = sender_id
-        self.body = body
-        self.created_at = created_at
-        self.edited_at = edited_at
-        self.read_at = read_at
+class Message(BaseModel):
+    id: int
+    chat_id: int
+    sender_id: int
+    body: str
+    created_at: str
+    edited_at: Optional[str] = None
+    read_at: Optional[str] = None
 
-# Функции для импорта
-def create_chat(chat_type: str, title: Optional[str] = None):
-    """Создать новый чат"""
-    # Реализация будет в роутерах
-    pass
+class ChatCreate(BaseModel):
+    kind: str  # 'direct' или 'group'
+    title: Optional[str] = None
 
-def send_message(chat_id: int, body: str):
-    """Отправить сообщение в чат"""
-    # Реализация будет в роутерах
-    pass
+class MessageCreate(BaseModel):
+    body: str
 
-def verify_password(password: str, stored_hash: str, salt: str) -> bool:
-    """Проверка пароля"""
-    # Реализация будет в auth.py
-    pass
+class ChatMember(BaseModel):
+    chat_id: int
+    user_id: int
 
-def create_session(user_id: int, token_hash: str, expires_at: datetime):
-    """Создать сессию"""
-    # Реализация будет в auth.py
-    pass
-
-def validate_session(token_hash: str) -> bool:
-    """Проверить сессию"""
-    # Реализация будет в auth.py
-    pass
-
-def destroy_session(token_hash: str):
-    """Удалить сессию"""
-    # Реализация будет в auth.py
-    pass
+# Вспомогательные функции
+def get_current_user_id(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer())):
+    """Получить ID текущего пользователя по токену"""
+    token_hash = hashlib.sha256(credentials.credentials.encode()).hexdigest()
+    
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT u.id 
+            FROM users u
+            JOIN sessions s ON u.id = s.user_id
+            WHERE s.token_hash = ? AND s.expires_at > ?
+        """, (token_hash, datetime.now()))
+        
+        user_data = cursor.fetchone()
+        
+        if not user_data:
+            raise HTTPException(status_code=401, detail="Недействительный токен")
+        
+        return user_data[0]

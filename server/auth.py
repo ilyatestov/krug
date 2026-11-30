@@ -12,9 +12,14 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 from server.chat import get_db_connection
+import logging
 
 # Создание роутера
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+# Настройка логирования
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 # Вспомогательные функции
 def hash_password(password: str, salt: str) -> str:
@@ -30,6 +35,16 @@ def generate_token() -> str:
     """Генерация токена"""
     return secrets.token_urlsafe(32)
 
+def generate_salt() -> str:
+    """Генерация соли"""
+    return secrets.token_hex(32)
+
+def rate_limit_check(user_id: int) -> bool:
+    """Проверка ограничения частоты запросов"""
+    # В реальном приложении здесь будет реализована логика rate limiting
+    # Для демонстрации просто возвращаем True
+    return True
+
 # Модели данных
 class User:
     def __init__(self, id: int, username: str, password_hash: str, salt: str, role: str = "member"):
@@ -44,17 +59,25 @@ class User:
 async def login(username: str, password: str):
     """Вход пользователя"""
     try:
+        # Проверка ограничения частоты запросов
+        if not rate_limit_check(username):
+            raise HTTPException(status_code=429, detail="Слишком много попыток входа")
+        
         with get_db_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("SELECT id, username, password_hash, salt, role FROM users WHERE username = ?", (username,))
             user_data = cursor.fetchone()
             
             if not user_data:
+                # Логируем попытку входа с несуществующим пользователем
+                logger.info(f"Попытка входа с несуществующим пользователем: {username}")
                 raise HTTPException(status_code=401, detail="Неверное имя пользователя или пароль")
             
             user = User(*user_data)
             
             if not verify_password(password, user.password_hash, user.salt):
+                # Логируем неудачную попытку входа
+                logger.info(f"Неудачная попытка входа для пользователя: {username}")
                 raise HTTPException(status_code=401, detail="Неверное имя пользователя или пароль")
             
             # Генерация токена сессии
@@ -77,6 +100,7 @@ async def login(username: str, password: str):
             }
             
     except Exception as e:
+        logger.error(f"Ошибка входа: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Ошибка входа: {str(e)}")
 
 @router.post("/logout")
@@ -93,6 +117,47 @@ async def logout(credentials: HTTPAuthorizationCredentials = Depends(HTTPBearer(
         return {"message": "Выход выполнен успешно"}
         
     except Exception as e:
+        logger.error(f"Ошибка получения данных пользователя: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Ошибка получения данных пользователя: {str(e)}")
+
+@router.post("/register")
+async def register(username: str, password: str):
+    """Регистрация нового пользователя"""
+    try:
+        # Проверка, что пользователь не существует
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT id FROM users WHERE username = ?", (username,))
+            existing_user = cursor.fetchone()
+            
+            if existing_user:
+                raise HTTPException(status_code=400, detail="Пользователь с таким именем уже существует")
+            
+            # Генерация соли и хэширование пароля
+            salt = generate_salt()
+            password_hash = hash_password(password, salt)
+            
+            # Создание нового пользователя
+            cursor.execute("""
+                INSERT INTO users (username, password_hash, salt)
+                VALUES (?, ?, ?)
+            """, (username, password_hash, salt))
+            
+            user_id = cursor.lastrowid
+            conn.commit()
+            
+            return {
+                "message": "Пользователь успешно зарегистрирован",
+                "user": {
+                    "id": user_id,
+                    "username": username
+                }
+            }
+            
+    except Exception as e:
+        logger.error(f"Ошибка регистрации: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Ошибка регистрации: {str(e)}")
+        logger.error(f"Ошибка выхода: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Ошибка выхода: {str(e)}")
 
 @router.get("/me")
@@ -122,4 +187,5 @@ async def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(H
             }
             
     except Exception as e:
+        logger.error(f"Ошибка получения данных пользователя: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Ошибка получения данных пользователя: {str(e)}")
