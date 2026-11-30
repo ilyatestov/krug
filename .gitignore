@@ -1,0 +1,33 @@
+# Виртуальное окружение
+venv/
+env/
+.venv/
+venv/bin/activate
+venv\Scripts\activate
+
+# Логи
+*.log
+logs/
+.log
+
+# Данные
+data/
+*.db
+
+# Псевдотерминалы
+.DS_Store
+Thumbs.db
+
+# Пользовательские файлы
+*.swp
+*.tmp
+*.bak
+
+# IDE
+.vscode/
+.idea/
+*.pyc
+__pycache__/
+
+# Публичные файлы
+static/
