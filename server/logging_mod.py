@@ -149,3 +149,7 @@ def recent_audit(limit: int = 100) -> List[Dict[str, Any]]:
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+
+# Глобальный коллектор метрик (задача 10.2)
+metrics_collector = MetricsCollector()

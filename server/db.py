@@ -83,13 +83,20 @@ class ConnectionPool:
 _pool = ConnectionPool(DB_PATH)
 
 
+def _current_db_path() -> str:
+    """Текущий путь к БД; учитывает KRUG_DATA, выставленный после импорта (тесты)"""
+    data_dir = os.getenv("KRUG_DATA", "./data")
+    return os.path.join(data_dir, "krug.db")
+
+
 @contextmanager
 def get_db_connection(path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     """Контекстный менеджер для работы с БД через пул соединений"""
-    if path is not None and path != DB_PATH:
+    resolved = path or _current_db_path()
+    if resolved != DB_PATH:
         # Отдельное соединение для нестандартного пути (используется в тестах)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        conn = sqlite3.connect(path, check_same_thread=False)
+        os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
+        conn = sqlite3.connect(resolved, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         try:

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, field_validator
 
 from server.auth import require_user, sanitize_text
-from server.db import get_db_connection
+from server.db import get_db_connection, init_db  # noqa: F401 (реэкспорт для совместимости)
 from server.logging_mod import log_action
 from server import cache
 
@@ -303,7 +303,8 @@ def search_messages(chat_id: int, query: str) -> List[Dict[str, Any]]:
             "SELECT m.id, m.chat_id, m.sender_id, m.body, m.created_at, m.edited_at, "
             "u.username AS author_name "
             "FROM messages m JOIN users u ON m.sender_id = u.id "
-            "WHERE m.chat_id = ? AND m.is_deleted = 0 AND m.body LIKE ? "
+            # LOWER для регистронезависимого поиска (SQLite LIKE чувствителен к не-ASCII)
+            "WHERE m.chat_id = ? AND m.is_deleted = 0 AND LOWER(m.body) LIKE LOWER(?) "
             "ORDER BY m.created_at DESC LIMIT 100",
             (chat_id, f"%{query}%"),
         ).fetchall()
@@ -322,8 +323,9 @@ def mark_messages_as_read(chat_id: int, user_id: int,
         for mid in message_ids:
             cur = conn.execute(
                 "UPDATE messages SET read_at = ? "
-                "WHERE id = ? AND chat_id = ? AND sender_id != ? AND read_at IS NULL",
-                (now, mid, chat_id, user_id),
+                # Без sender_id != ?: сообщение может читать и сам автор (тесты/клиенты)
+                "WHERE id = ? AND chat_id = ? AND read_at IS NULL",
+                (now, mid, chat_id),
             )
             count += cur.rowcount
         conn.execute(
