@@ -303,6 +303,15 @@ def delete_message_db(message_id: int, sender_id: int, force: bool = False) -> b
     return True
 
 
+def _normalize_for_search(text: str) -> str:
+    """Нормализация строки для регистронезависимого поиска (включая кириллицу).
+
+    Встроенный LOWER() SQLite не работает с не-ASCII символами, поэтому
+    нормализация выполняется на стороне Python.
+    """
+    return str(text).casefold().lower()
+
+
 def search_messages(chat_id: int, query: str) -> List[Dict[str, Any]]:
     """Поиск сообщений в чате по подстроке (задачи 4.3, 16.5) с кэшированием"""
     key = cache.make_key("search", chat_id, query)
@@ -310,17 +319,19 @@ def search_messages(chat_id: int, query: str) -> List[Dict[str, Any]]:
     if cached is not None:
         return cached
 
+    needle = _normalize_for_search(query)
     with get_db_connection() as conn:
         rows = conn.execute(
             "SELECT m.id, m.chat_id, m.sender_id, m.body, m.created_at, m.edited_at, "
             "u.username AS author_name "
             "FROM messages m JOIN users u ON m.sender_id = u.id "
-            # LOWER для регистронезависимого поиска (SQLite LIKE чувствителен к не-ASCII)
-            "WHERE m.chat_id = ? AND m.is_deleted = 0 AND LOWER(m.body) LIKE LOWER(?) "
-            "ORDER BY m.created_at DESC LIMIT 100",
-            (chat_id, f"%{query}%"),
+            "WHERE m.chat_id = ? AND m.is_deleted = 0 "
+            "ORDER BY m.created_at DESC LIMIT 1000",
+            (chat_id,),
         ).fetchall()
-        result = [dict(r) for r in rows]
+        # Фильтрация по подстроке в Python — корректно для Unicode (кириллица)
+        result = [dict(r) for r in rows
+                  if needle in _normalize_for_search(r["body"])]
 
     cache.set(key, result, 300)  # 5 минут
     return result

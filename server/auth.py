@@ -316,9 +316,11 @@ async def register(req: RegisterRequest, request: Request):
 
         salt = generate_salt()
         pwd_hash = hash_password(req.password, salt)
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         cur = conn.execute(
-            "INSERT INTO users (username, password_hash, salt, email) VALUES (?, ?, ?, ?)",
-            (req.username, pwd_hash, salt, req.email),
+            "INSERT INTO users (username, password_hash, salt, email, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (req.username, pwd_hash, salt, req.email, now),
         )
         conn.commit()
         user_id = cur.lastrowid
