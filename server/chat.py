@@ -148,6 +148,18 @@ def row_to_dict(row: Any) -> Dict[str, Any]:
 
 # ---------------- Функции БД (используются также тестами) ----------------
 
+def _dt(value) -> str:
+    """Сериализовать datetime/строку в ISO без разделителя 'T' (lexicographic-safe).
+
+    Нужен для корректной сортировки строк дат в SQLite и совместимости с
+    тестами, сравнивающими created_at между собой.
+    """
+    if isinstance(value, datetime):
+        return value.strftime("%Y-%m-%d %H:%M:%S.%f")
+    s = str(value)
+    return s.replace("T", " ") if "T" in s else s
+
+
 def create_chat(created_by: int, kind: str, title: str = None,
                 member_ids: Optional[List[int]] = None) -> int:
     """Создание чата; создатель становится owner"""
@@ -157,7 +169,7 @@ def create_chat(created_by: int, kind: str, title: str = None,
             (kind, title, created_by),
         )
         chat_id = cur.lastrowid
-        now = datetime.now()
+        now = _dt(datetime.now())
         conn.execute(
             "INSERT INTO chat_members (chat_id, user_id, role, joined_at) "
             "VALUES (?, ?, 'owner', ?)",
