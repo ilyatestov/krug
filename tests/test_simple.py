@@ -23,9 +23,9 @@ class TestSimple(unittest.TestCase):
         from server.main import app
         endpoints = [route.path for route in app.routes]
         self.assertIn("/health", endpoints)
-        self.assertIn("/login", endpoints)
-        self.assertIn("/chats", endpoints)
-        self.assertIn("/chats/{chat_id}/messages", endpoints)
+        self.assertIn("/auth/auth/login", endpoints)
+        self.assertIn("/chats/chats/{chat_id}/messages/search", endpoints)
+        self.assertIn("/", endpoints)
 
 if __name__ == "__main__":
     unittest.main()

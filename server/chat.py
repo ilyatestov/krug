@@ -157,4 +157,264 @@ def get_current_user_id(credentials: HTTPAuthorizationCredentials = Depends(HTTP
         if not user_data:
             raise HTTPException(status_code=401, detail="Недействительный токен")
         
+# Вспомогательные функции для работы с базой данных (для тестов)
+def create_chat(created_by: int, kind: str, title: str = None):
+    """Создание чата (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO chats (kind, title, created_by)
+            VALUES (?, ?, ?)
+        """, (kind, title, created_by))
+        
+        chat_id = cursor.lastrowid
+        conn.commit()
+        
+        # Добавляем создателя в участники чата
+        cursor.execute("""
+            INSERT INTO chat_members (chat_id, user_id)
+            VALUES (?, ?)
+        """, (chat_id, created_by))
+        conn.commit()
+        
+        return chat_id
+
+def send_message(chat_id: int, sender_id: int, body: str):
+    """Отправка сообщения (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            INSERT INTO messages (chat_id, sender_id, body)
+            VALUES (?, ?, ?)
+        """, (chat_id, sender_id, body))
+        
+        message_id = cursor.lastrowid
+        conn.commit()
+        
+        return message_id
+
+def get_chat_messages_db(chat_id: int, limit: int = 50):
+    """Получение сообщений (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, chat_id, sender_id, body, created_at, edited_at, read_at
+            FROM messages
+            WHERE chat_id = ?
+            ORDER BY created_at DESC
+            LIMIT ?
+        """, (chat_id, limit))
+        
+        return cursor.fetchall()
+
+def get_user_chats_db(user_id: int):
+    """Получение чатов пользователя (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT c.id, c.kind, c.title, c.created_by, c.created_at
+            FROM chats c
+            JOIN chat_members cm ON c.id = cm.chat_id
+            WHERE cm.user_id = ?
+            ORDER BY c.created_at DESC
+        """, (user_id,))
+        
+        return cursor.fetchall()
+
+def is_user_in_chat(chat_id: int, user_id: int):
+    """Проверка, является ли пользователь участником чата (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT 1 FROM chat_members 
+            WHERE chat_id = ? AND user_id = ?
+        """, (chat_id, user_id))
+        
+        return cursor.fetchone() is not None
+
+def update_message_db(message_id: int, sender_id: int, body: str):
+    """Редактирование сообщения (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE messages 
+            SET body = ?, edited_at = ?
+            WHERE id = ? AND sender_id = ?
+        """, (body, datetime.now(), message_id, sender_id))
+        
+        conn.commit()
+        return cursor.rowcount > 0
+
+def delete_message_db(message_id: int, sender_id: int):
+    """Удаление сообщения (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("DELETE FROM messages WHERE id = ? AND sender_id = ?", (message_id, sender_id))
+        conn.commit()
+        return cursor.rowcount > 0
+
+def search_messages(chat_id: int, search_text: str):
+    """Поиск сообщений (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT id, chat_id, sender_id, body, created_at, edited_at, read_at
+            FROM messages
+            WHERE chat_id = ? AND body LIKE ?
+            ORDER BY created_at DESC
+        """, (chat_id, f"%{search_text}%"))
+        
+        return cursor.fetchall()
+
+def mark_messages_as_read(chat_id: int, user_id: int, message_ids: List[int]):
+    """Отметка сообщений как прочитанные (для тестов)"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        for message_id in message_ids:
+            cursor.execute("""
+                UPDATE messages 
+                SET read_at = ?
+                WHERE id = ? AND chat_id = ? AND sender_id != ?
+            """, (datetime.now(), message_id, chat_id, user_id))
+        
+        conn.commit()
+        return len(message_ids)
         return user_data[0]
+# Остальные функции останутся без изменений...
+
+def search_messages(chat_id: int, query: str) -> List[Dict[str, Any]]:
+    """Поиск сообщений по содержимому"""
+    cache_key = f"search:{chat_id}:{query}"
+    cached = get_cached_data(cache_key)
+    if cached:
+        return cached
+    
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT m.*, u.username as author_name
+            FROM messages m
+            JOIN users u ON m.user_id = u.id
+            WHERE m.chat_id = ? AND m.body LIKE ?
+            ORDER BY m.created_at DESC
+        """, (chat_id, f"%{query}%"))
+        messages = [dict(row) for row in cursor.fetchall()]
+        
+        # Кэшируем результат
+        if REDIS_ENABLED:
+            set_cached_data(cache_key, messages, 300)  # 5 минут
+            
+        return messages
+
+# Добавим функцию для получения ID пользователя по токену
+def get_user_id_by_token(token: str) -> int:
+    """Получение ID пользователя по токену сессии"""
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT user_id FROM sessions 
+            WHERE token = ? AND expires_at > ?
+        """, (token, datetime.now()))
+        result = cursor.fetchone()
+        if result:
+            return result[0]
+    return 0
+
+# Добавим импорт BaseModel для Pydantic
+from pydantic import BaseModel
+
+# Модель для поиска сообщений
+class MessageSearchRequest(BaseModel):
+    query: str
+
+# Модель для ответа поиска
+class MessageSearchResponse(BaseModel):
+    messages: List[Dict[str, Any]]
+
+# Добавим эндпоинт для поиска сообщений в роутере
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from typing import List, Optional
+from datetime import datetime
+
+# Создание роутера
+router = APIRouter(prefix="/chats", tags=["chats"])
+
+# Добавим эндпоинт для поиска сообщений
+@router.get("/{chat_id}/messages/search")
+async def search_chat_messages(
+    chat_id: int,
+    query: str,
+    auth: HTTPAuthorizationCredentials = Depends(HTTPBearer())
+):
+    """Поиск сообщений в чате по содержимому"""
+    # Проверяем, что пользователь состоит в чате
+    user_id = get_user_id_by_token(auth.credentials)
+    if not is_user_in_chat(chat_id, user_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Доступ запрещен"
+        )
+    
+    messages = search_messages(chat_id, query)
+    return {"messages": messages}
+# Путь к базе данных
+DB_PATH = "./data/krug.db"
+
+# Инициализация Redis (если доступен)
+try:
+    redis_client = redis.Redis(host='localhost', port=6379, db=0, decode_responses=True)
+    REDIS_ENABLED = True
+except:
+    redis_client = None
+    REDIS_ENABLED = False
+
+def get_cache_key(*args) -> str:
+    """Генерация ключа для кэша"""
+    key_string = ":".join(str(arg) for arg in args)
+    return hashlib.md5(key_string.encode()).hexdigest()
+
+def get_cached_data(key: str) -> Optional[Any]:
+    """Получение данных из кэша"""
+    if not REDIS_ENABLED:
+        return None
+    try:
+        cached = redis_client.get(key)
+        if cached:
+            return json.loads(cached)
+    except:
+        pass
+    return None
+
+def set_cached_data(key: str, data: Any, expire: int = 300) -> None:
+    """Сохранение данных в кэш"""
+    if not REDIS_ENABLED:
+        return
+    try:
+        redis_client.setex(key, expire, json.dumps(data))
+    except:
+        pass
+
+def search_messages(chat_id: int, query: str) -> List[Dict[str, Any]]:
+    """Поиск сообщений по содержимому"""
+    cache_key = f"search:{chat_id}:{query}"
+    cached = get_cached_data(cache_key)
+    if cached:
+        return cached
+    
+    with get_db_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT m.*, u.username as author_name
+            FROM messages m
+            JOIN users u ON m.user_id = u.id
+            WHERE m.chat_id = ? AND m.body LIKE ?
+            ORDER BY m.created_at DESC
+        """, (chat_id, f"%{query}%"))
+        messages = [dict(row) for row in cursor.fetchall()]
+        
+        # Кэшируем результат
+        if REDIS_ENABLED:
+            set_cached_data(cache_key, messages, 300)  # 5 минут
+            
+        return messages

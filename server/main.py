@@ -36,6 +36,11 @@ app.include_router(chat_router, prefix="/chats", tags=["chats"])
 async def root():
     return {"message": "Добро пожаловать в API чат-сервера Круг"}
 
+# Эндпоинт проверки состояния
+@app.get("/health")
+async def health_check():
+    return {"status": "ok"}
+
 # Запуск сервера
 if __name__ == "__main__":
     uvicorn.run(app, host="127.0.0.1", port=8000)
