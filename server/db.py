@@ -334,3 +334,16 @@ def init_db(path: Optional[str] = None) -> None:
         for statement in SCHEMA_STATEMENTS:
             conn.execute(statement)
         conn.commit()
+
+
+def ensure_initialized() -> None:
+    """Гарантировать наличие схемы в текущей БД (идемпотентно, кэш по пути).
+
+    Вызывается на старте приложения и из тестов, чтобы не зависеть от
+    явного запуска init_db.py.
+    """
+    resolved = _current_db_path()
+    if getattr(ensure_initialized, "_done_for", None) == resolved:
+        return
+    init_db(resolved)
+    ensure_initialized._done_for = resolved
