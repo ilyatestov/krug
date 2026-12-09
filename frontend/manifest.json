@@ -1,0 +1,9 @@
+{
+  "name": "Круг — чат",
+  "short_name": "Круг",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f6fa",
+  "theme_color": "#4a6cf7",
+  "description": "Чат-клиент Круг"
+}
