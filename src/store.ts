@@ -16,6 +16,8 @@ export interface UserRecord {
   notify_enabled: number;
   notify_push: number;
   notify_email: number;
+  two_factor_secret: string | null;
+  two_factor_enabled: number;
   created_at: string;
   last_login_at: string | null;
   is_active: number;
@@ -82,6 +84,19 @@ export interface ReactionRecord {
   created_at: string;
 }
 
+export interface FileRecord {
+  id: number;
+  uploader_id: number;
+  chat_id: number | null;
+  filename: string;
+  mime_type: string;
+  size: number;
+  checksum: string;
+  scan_status: string;
+  data: Buffer;
+  created_at: string;
+}
+
 export interface NotificationRecord {
   id: number;
   user_id: number;
@@ -99,7 +114,39 @@ export interface PresenceRecord {
   last_seen_at: string;
 }
 
-// In-memory database replacing SQLite
+export interface AuditLogRecord {
+  id: number;
+  user_id: number | null;
+  action: string;
+  details: string;
+  ip_address: string;
+  created_at: string;
+}
+
+export interface UserGroupRecord {
+  id: number;
+  name: string;
+  description: string | null;
+  created_by: number;
+  created_at: string;
+}
+
+export interface GroupMemberRecord {
+  group_id: number;
+  user_id: number;
+  joined_at: string;
+}
+
+export interface WebhookRecord {
+  id: number;
+  url: string;
+  event: string;
+  secret: string | null;
+  is_active: number;
+  created_by: number;
+  created_at: string;
+}
+
 export const db = {
   users: new Map<number, UserRecord>(),
   usersByUsername: new Map<string, number>(),
@@ -110,18 +157,58 @@ export const db = {
   messages: new Map<number, MessageRecord>(),
   messageEdits: [] as MessageEditRecord[],
   reactions: [] as ReactionRecord[],
+  files: new Map<number, FileRecord>(),
   notifications: [] as NotificationRecord[],
   presence: new Map<number, PresenceRecord>(),
+  auditLog: [] as AuditLogRecord[],
+  userGroups: new Map<number, UserGroupRecord>(),
+  groupMembers: [] as GroupMemberRecord[],
+  webhooks: new Map<number, WebhookRecord>(),
   seq: {
     user: 0,
     session: 0,
     chat: 0,
     message: 0,
     messageEdit: 0,
+    file: 0,
     notification: 0,
+    audit: 0,
+    group: 0,
+    webhook: 0,
   },
 };
 
 export function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function resetStore(): void {
+  db.users.clear();
+  db.usersByUsername.clear();
+  db.sessions.clear();
+  db.sessionsByTokenHash.clear();
+  db.chats.clear();
+  db.chatMembers.length = 0;
+  db.messages.clear();
+  db.messageEdits.length = 0;
+  db.reactions.length = 0;
+  db.files.clear();
+  db.notifications.length = 0;
+  db.presence.clear();
+  db.auditLog.length = 0;
+  db.userGroups.clear();
+  db.groupMembers.length = 0;
+  db.webhooks.clear();
+  db.seq = {
+    user: 0,
+    session: 0,
+    chat: 0,
+    message: 0,
+    messageEdit: 0,
+    file: 0,
+    notification: 0,
+    audit: 0,
+    group: 0,
+    webhook: 0,
+  };
 }

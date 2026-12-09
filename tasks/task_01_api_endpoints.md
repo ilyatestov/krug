@@ -3,27 +3,29 @@
 ## Подзадачи:
 
 ### 1.1 Реализация эндпоинтов для работы с чатами
-- [ ] POST /chats/ - Создание нового чата
-- [ ] GET /chats/ - Получение списка чатов пользователя
-- [ ] GET /chats/{chat_id} - Получение информации о чате
-- [ ] PUT /chats/{chat_id} - Редактирование чата
-- [ ] DELETE /chats/{chat_id} - Удаление чата
+- [x] POST /chats/ - Создание нового чата
+- [x] GET /chats/ - Получение списка чатов пользователя
+- [x] GET /chats/{chat_id} - Получение информации о чате
+- [x] PUT /chats/{chat_id} - Редактирование чата
+- [x] DELETE /chats/{chat_id} - Удаление чата
 
 ### 1.2 Реализация эндпоинтов для работы с сообщениями
-- [ ] POST /chats/{chat_id}/messages - Отправка сообщения
-- [ ] GET /chats/{chat_id}/messages - Получение сообщений
-- [ ] PUT /chats/{chat_id}/messages/{message_id} - Редактирование сообщения
-- [ ] DELETE /chats/{chat_id}/messages/{message_id} - Удаление сообщения
+- [x] POST /chats/{chat_id}/messages - Отправка сообщения
+- [x] GET /chats/{chat_id}/messages - Получение сообщений
+- [x] PUT /chats/{chat_id}/messages/{message_id} - Редактирование сообщения
+- [x] DELETE /chats/{chat_id}/messages/{message_id} - Удаление сообщения
 
 ### 1.3 Реализация эндпоинтов для управления участниками
-- [ ] POST /chats/{chat_id}/members - Добавление участника
-- [ ] DELETE /chats/{chat_id}/members/{user_id} - Удаление участника
-- [ ] GET /chats/{chat_id}/members - Получение списка участников
+- [x] POST /chats/{chat_id}/members - Добавление участника
+- [x] DELETE /chats/{chat_id}/members/{user_id} - Удаление участника
+- [x] GET /chats/{chat_id}/members - Получение списка участников
 
 ### 1.4 Валидация данных
-- [ ] Проверка прав доступа к чатам
-- [ ] Валидация входных данных
+- [x] Проверка прав доступа к чатам
+- [x] Валидация входных данных
 
 ### 1.5 Тестирование API
-- [ ] Unit тесты для всех эндпоинтов
-- [ ] Интеграционные тесты
+- [x] Unit тесты для всех эндпоинтов
+- [x] Интеграционные тесты
+
+## Статус: ЗАВЕРШЕНА

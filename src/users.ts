@@ -1,8 +1,34 @@
-import { Router, type Request, type Response } from 'express';
-import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
-import { db } from './store.ts';
+import { Router, type Response } from 'express';
+import {
+  destroyUserSessions,
+  requireAdmin,
+  requireUser,
+  sanitizeText,
+  type AuthenticatedRequest,
+} from './auth.ts';
+import { cacheClear } from './cache.ts';
+import { logAction, recentAudit } from './logging.ts';
+import { db, nowIso } from './store.ts';
 
 export const usersRouter = Router();
+
+usersRouter.get('/users', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const q = String(req.query.q || '').toLowerCase();
+  const list = Array.from(db.users.values())
+    .filter((u) => u.is_active && (!q || u.username.toLowerCase().includes(q) || (u.display_name || '').toLowerCase().includes(q)))
+    .slice(0, 50)
+    .map((u) => {
+      const p = db.presence.get(u.id);
+      return {
+        id: u.id,
+        username: u.username,
+        display_name: u.display_name,
+        role: u.role,
+        is_online: u.privacy_online_visible ? Boolean(p?.is_online) : false,
+      };
+    });
+  res.json({ users: list });
+});
 
 usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
@@ -21,17 +47,18 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       changed = true;
     }
     if (req.body?.email !== undefined) {
-      user.email = req.body.email ? String(req.body.email) : null;
+      user.email = req.body.email ? sanitizeText(String(req.body.email)) : null;
       changed = true;
     }
     if (req.body?.phone !== undefined) {
-      user.phone = req.body.phone ? String(req.body.phone) : null;
+      user.phone = req.body.phone ? sanitizeText(String(req.body.phone)) : null;
       changed = true;
     }
     if (!changed) {
       res.status(400).json({ detail: 'Нет данных для обновления' });
       return;
     }
+    logAction(user.id, 'profile_updated', '', req.ip || '');
     res.json({ message: 'Профиль обновлен' });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка обновления профиля' });
@@ -154,11 +181,169 @@ usersRouter.get('/users/:user_id/presence', requireUser, (req: AuthenticatedRequ
   res.json({ is_online: Boolean(presence.is_online), last_seen_at: presence.last_seen_at });
 });
 
-// Secondary admin/group routes stubbed per migration protocol
-usersRouter.use('/groups', (_req: Request, res: Response) => {
-  res.status(501).json({ error: 'Not yet migrated' });
+// ---------------- User Groups ----------------
+
+usersRouter.post('/groups', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const name = sanitizeText(String(req.body?.name || ''));
+    if (!name) {
+      res.status(400).json({ detail: 'Название группы обязательно' });
+      return;
+    }
+    for (const g of db.userGroups.values()) {
+      if (g.name.toLowerCase() === name.toLowerCase()) {
+        res.status(400).json({ detail: 'Группа с таким именем уже существует' });
+        return;
+      }
+    }
+    const id = ++db.seq.group;
+    db.userGroups.set(id, {
+      id,
+      name,
+      description: req.body?.description ? sanitizeText(String(req.body.description)) : null,
+      created_by: req.userId!,
+      created_at: nowIso(),
+    });
+    logAction(req.userId!, 'group_created', `group=${name}`, req.ip || '');
+    res.json({ id, name });
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания группы' });
+  }
 });
 
-usersRouter.use('/admin', (_req: Request, res: Response) => {
-  res.status(501).json({ error: 'Not yet migrated' });
+usersRouter.get('/groups', requireUser, (_req: AuthenticatedRequest, res: Response) => {
+  const list = Array.from(db.userGroups.values())
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((g) => ({
+      id: g.id,
+      name: g.name,
+      description: g.description,
+      members: db.groupMembers.filter((m) => m.group_id === g.id).length,
+    }));
+  res.json(list);
+});
+
+usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const groupId = Number(req.params.group_id);
+  const targetUserId = Number(req.query.target_user_id || req.body?.target_user_id);
+  if (!db.userGroups.has(groupId)) {
+    res.status(404).json({ detail: 'Группа не найдена' });
+    return;
+  }
+  if (!db.users.has(targetUserId)) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  if (!db.groupMembers.some((m) => m.group_id === groupId && m.user_id === targetUserId)) {
+    db.groupMembers.push({ group_id: groupId, user_id: targetUserId, joined_at: nowIso() });
+  }
+  res.json({ message: 'Пользователь добавлен в группу' });
+});
+
+usersRouter.delete('/groups/:group_id/members/:target_user_id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const groupId = Number(req.params.group_id);
+  const targetUserId = Number(req.params.target_user_id);
+  db.groupMembers = db.groupMembers.filter((m) => !(m.group_id === groupId && m.user_id === targetUserId));
+  res.json({ message: 'Пользователь удален из группы' });
+});
+
+// ---------------- Administration ----------------
+
+usersRouter.get('/admin/users', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const page = Math.max(1, Number(req.query.page || 1));
+  const perPage = Math.min(200, Math.max(1, Number(req.query.per_page || 50)));
+  const q = req.query.q ? String(req.query.q).toLowerCase() : '';
+  const isActive = req.query.is_active !== undefined ? Number(req.query.is_active) : null;
+
+  const filtered = Array.from(db.users.values())
+    .filter((u) => {
+      if (q && !u.username.toLowerCase().includes(q) && !(u.display_name || '').toLowerCase().includes(q)) {
+        return false;
+      }
+      if (isActive !== null && u.is_active !== isActive) return false;
+      return true;
+    })
+    .sort((a, b) => a.id - b.id);
+
+  const items = filtered.slice((page - 1) * perPage, page * perPage).map((u) => ({
+    id: u.id,
+    username: u.username,
+    display_name: u.display_name,
+    role: u.role,
+    email: u.email,
+    created_at: u.created_at,
+    last_login_at: u.last_login_at,
+    is_active: u.is_active,
+  }));
+
+  res.json({ items, page, per_page: perPage, total: filtered.length });
+});
+
+usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const targetId = Number(req.params.user_id);
+  const role = String(req.query.role || req.body?.role || '');
+  if (!['member', 'moderator', 'admin'].includes(role)) {
+    res.status(400).json({ detail: 'Роль: member, moderator или admin' });
+    return;
+  }
+  const user = db.users.get(targetId);
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  user.role = role;
+  logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, req.ip || '');
+  res.json({ message: `Роль обновлена: ${role}` });
+});
+
+usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const targetId = Number(req.params.user_id);
+  const block = Number(req.query.block ?? req.body?.block ?? 1) ? 1 : 0;
+  if (targetId === req.userId) {
+    res.status(400).json({ detail: 'Нельзя заблокировать себя' });
+    return;
+  }
+  const user = db.users.get(targetId);
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  user.is_active = 1 - block;
+  if (block) {
+    destroyUserSessions(targetId);
+  }
+  logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, req.ip || '');
+  res.json({ message: block ? 'Пользователь заблокирован' : 'Пользователь разблокирован' });
+});
+
+usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const targetId = Number(req.params.user_id);
+  const count = destroyUserSessions(targetId);
+  logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, req.ip || '');
+  res.json({ revoked: count });
+});
+
+usersRouter.get('/admin/audit', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 100)));
+  const filterUserId = req.query.user_id !== undefined ? Number(req.query.user_id) : undefined;
+  res.json({ entries: recentAudit(limit, filterUserId) });
+});
+
+usersRouter.get('/admin/stats', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  const now = Date.now();
+  res.json({
+    users_total: db.users.size,
+    users_active: Array.from(db.users.values()).filter((u) => u.is_active === 1).length,
+    users_online: Array.from(db.presence.values()).filter((p) => p.is_online === 1).length,
+    chats_total: db.chats.size,
+    messages_total: Array.from(db.messages.values()).filter((m) => m.is_deleted === 0).length,
+    files_total: db.files.size,
+    active_sessions: Array.from(db.sessions.values()).filter((s) => s.expires_at > now).length,
+  });
+});
+
+usersRouter.post('/admin/cache/clear', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const cleared = cacheClear();
+  logAction(req.userId!, 'cache_cleared', `entries=${cleared}`, req.ip || '');
+  res.json({ cleared });
 });

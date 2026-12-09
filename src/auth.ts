@@ -2,20 +2,27 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import { db, nowIso, type UserRecord } from './store.ts';
 import { cacheDelete, cacheGet, cacheSet, makeKey } from './cache.ts';
+import { logAction, logSecurityEvent } from './logging.ts';
 
 export const authRouter = Router();
 
 const SESSION_TTL_MINUTES = Number(process.env.KRUG_JWT_EXPIRE_MINUTES || 30);
 const RATE_LIMIT_WINDOW = 60;
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
+const GLOBAL_RATE_LIMIT_MAX = 300;
 const PASSWORD_MIN_LENGTH = 6;
+const TOTP_PERIOD = 30;
+const TOTP_DIGITS = 6;
+const COOKIE_NAME = 'krug_session';
 
 const XSS_PATTERN = /<\s*script|javascript\s*:|on\w+\s*=/i;
 const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 export interface AuthenticatedRequest extends Request {
   userId?: number;
   bearerToken?: string;
+  authSource?: 'bearer' | 'cookie';
 }
 
 export function sanitizeText(value: string): string {
@@ -62,12 +69,84 @@ function tokenHash(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+// ---------------- TOTP 2FA (RFC 6238) ----------------
+
+function base32Encode(buf: Buffer): string {
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function base32Decode(str: string): Buffer {
+  const clean = str.toUpperCase().replace(/=+$/, '');
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const ch of clean) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) throw new Error('Некорректный base32 секрет');
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+export function generateTotpSecret(): string {
+  return base32Encode(crypto.randomBytes(20));
+}
+
+export function totpCode(secret: string, atTimeSec?: number): string {
+  const key = base32Decode(secret);
+  const nowSec = atTimeSec !== undefined ? atTimeSec : Date.now() / 1000;
+  const counter = Math.floor(nowSec / TOTP_PERIOD);
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter), 0);
+  const digest = crypto.createHmac('sha1', key).update(msg).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const codeInt =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(codeInt % 10 ** TOTP_DIGITS).padStart(TOTP_DIGITS, '0');
+}
+
+export function verifyTotp(secret: string, code: string, window = 1): boolean {
+  if (!/^\d{6}$/.test(code)) return false;
+  const nowSec = Date.now() / 1000;
+  for (let delta = -window; delta <= window; delta++) {
+    const expected = totpCode(secret, nowSec + delta * TOTP_PERIOD);
+    if (crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(code))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------------- Rate Limiting ----------------
+
 interface RateLimitRecord {
   count: number;
   firstSeen: number;
 }
 
-function rateLimitCheck(identifier: string): boolean {
+function rateLimitCheck(identifier: string, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS): boolean {
   const key = makeKey('ratelimit', identifier);
   const record = cacheGet<RateLimitRecord>(key);
   const now = Date.now() / 1000;
@@ -75,7 +154,7 @@ function rateLimitCheck(identifier: string): boolean {
     cacheSet(key, { count: 1, firstSeen: now }, RATE_LIMIT_WINDOW);
     return false;
   }
-  if (record.count >= RATE_LIMIT_MAX_ATTEMPTS) {
+  if (record.count >= maxAttempts) {
     return true;
   }
   record.count += 1;
@@ -86,6 +165,55 @@ function rateLimitCheck(identifier: string): boolean {
 
 function rateLimitReset(identifier: string): void {
   cacheDelete(makeKey('ratelimit', identifier));
+}
+
+export function globalRateLimiter(req: Request, res: Response, next: NextFunction): void {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  if (rateLimitCheck(`global:${ip}`, GLOBAL_RATE_LIMIT_MAX)) {
+    logSecurityEvent('global_rate_limit', `ip=${ip}`, null, ip);
+    res.status(429).json({ detail: 'Превышен лимит запросов. Повторите позже.' });
+    return;
+  }
+  next();
+}
+
+// ---------------- Sessions & Cookies ----------------
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const k = part.slice(0, idx).trim();
+      const v = part.slice(idx + 1).trim();
+      out[k] = decodeURIComponent(v);
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const maxAge = SESSION_TTL_MINUTES * 60;
+  const parts = [`${COOKIE_NAME}=${encodeURIComponent(token)}`, 'HttpOnly', 'Path=/', `Max-Age=${maxAge}`];
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const parts = [`${COOKIE_NAME}=`, 'HttpOnly', 'Path=/', 'Max-Age=0'];
+  if (isHttps) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
 }
 
 export function createSession(userId: number, ipAddress = '', userAgent = ''): string {
@@ -104,9 +232,22 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
     user_agent: userAgent.slice(0, 200),
   });
   db.sessionsByTokenHash.set(th, id);
-
   cacheSet(makeKey('session', th), { user_id: userId, expires_at: expiresAt }, SESSION_TTL_MINUTES * 60);
   return token;
+}
+
+export function pruneExpiredSessions(): number {
+  const now = Date.now();
+  let removed = 0;
+  for (const [id, session] of db.sessions.entries()) {
+    if (session.expires_at <= now) {
+      db.sessions.delete(id);
+      db.sessionsByTokenHash.delete(session.token_hash);
+      cacheDelete(makeKey('session', session.token_hash));
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 export function validateSession(token: string): number | null {
@@ -117,14 +258,16 @@ export function validateSession(token: string): number | null {
     return cached.user_id;
   }
 
+  pruneExpiredSessions();
   const sessionId = db.sessionsByTokenHash.get(th);
   if (!sessionId) return null;
   const session = db.sessions.get(sessionId);
   if (!session || session.expires_at <= Date.now()) {
-    if (session) {
-      db.sessions.delete(sessionId);
-      db.sessionsByTokenHash.delete(th);
-    }
+    return null;
+  }
+
+  const user = db.users.get(session.user_id);
+  if (!user || !user.is_active) {
     return null;
   }
 
@@ -145,20 +288,78 @@ export function destroySession(token: string): boolean {
   return db.sessions.delete(sessionId);
 }
 
+export function destroyUserSessions(userId: number): number {
+  let count = 0;
+  for (const [id, s] of db.sessions.entries()) {
+    if (s.user_id === userId) {
+      cacheDelete(makeKey('session', s.token_hash));
+      db.sessionsByTokenHash.delete(s.token_hash);
+      db.sessions.delete(id);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function verifyCsrfToken(userId: number, token: string): boolean {
+  const stored = cacheGet<string>(makeKey('csrf', String(userId)));
+  if (!stored || !token || stored.length !== token.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(stored), Buffer.from(token));
+}
+
+function isSameOriginMutationAllowed(req: Request): boolean {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
+  const origin = req.headers.origin;
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  if (!origin || !host) return false;
+  try {
+    return new URL(origin).host === host;
+  } catch {
+    return false;
+  }
+}
+
 export function requireUser(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
+  let token = '';
+  let source: 'bearer' | 'cookie' = 'bearer';
+
+  if (authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+    source = 'bearer';
+  } else {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[COOKIE_NAME]) {
+      token = cookies[COOKIE_NAME];
+      source = 'cookie';
+    }
+  }
+
+  if (!token) {
     res.status(401).json({ detail: 'Требуется авторизация' });
     return;
   }
-  const token = authHeader.slice(7).trim();
+
+  if (source === 'cookie' && !isSameOriginMutationAllowed(req)) {
+    const csrfHeader = String(req.headers['x-csrf-token'] || '');
+    const uid = validateSession(token);
+    if (!uid || !verifyCsrfToken(uid, csrfHeader)) {
+      logSecurityEvent('csrf_blocked', `path=${req.path}`, uid, req.ip || '');
+      res.status(403).json({ detail: 'CSRF проверка не пройдена' });
+      return;
+    }
+  }
+
   const userId = validateSession(token);
   if (userId === null) {
     res.status(401).json({ detail: 'Недействительный токен' });
     return;
   }
+
   req.userId = userId;
   req.bearerToken = token;
+  req.authSource = source;
   next();
 }
 
@@ -166,6 +367,7 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   requireUser(req, res, () => {
     const user = req.userId ? db.users.get(req.userId) : undefined;
     if (!user || user.role !== 'admin') {
+      logSecurityEvent('unauthorized_admin_access', `path=${req.path}`, req.userId || null, req.ip || '');
       res.status(403).json({ detail: 'Требуются права администратора' });
       return;
     }
@@ -226,11 +428,20 @@ function ensureWelcomeChatForUser(userId: number): void {
   }
 }
 
+export function hasAnyAdmin(): boolean {
+  for (const u of db.users.values()) {
+    if (u.role === 'admin') return true;
+  }
+  return false;
+}
+
+// ---------------- Auth Endpoints ----------------
+
 authRouter.post('/register', (req: Request, res: Response) => {
   try {
     const username = validateUsername(sanitizeText(String(req.body?.username || '')));
     const password = validatePasswordStrength(String(req.body?.password || ''));
-    const email = req.body?.email ? String(req.body.email) : null;
+    const email = req.body?.email ? sanitizeText(String(req.body.email)) : null;
 
     if (db.usersByUsername.has(username)) {
       res.status(400).json({ detail: 'Пользователь с таким именем уже существует' });
@@ -259,6 +470,8 @@ authRouter.post('/register', (req: Request, res: Response) => {
       notify_enabled: 1,
       notify_push: 1,
       notify_email: 0,
+      two_factor_secret: null,
+      two_factor_enabled: 0,
       created_at: now,
       last_login_at: null,
       is_active: 1,
@@ -267,6 +480,7 @@ authRouter.post('/register', (req: Request, res: Response) => {
     db.usersByUsername.set(username, id);
     ensureWelcomeChatForUser(id);
 
+    logAction(id, 'register', `username=${username}`, req.ip || '');
     res.json({
       message: 'Пользователь успешно зарегистрирован',
       user: { id, username, role: user.role },
@@ -279,8 +493,11 @@ authRouter.post('/register', (req: Request, res: Response) => {
 authRouter.post('/login', (req: Request, res: Response) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
+  const totpInput = req.body?.totp_code ? String(req.body.totp_code).trim() : '';
+  const ip = req.ip || '';
 
-  if (rateLimitCheck(username)) {
+  if (rateLimitCheck(`login:${username}`)) {
+    logSecurityEvent('bruteforce_blocked', `username=${username}`, null, ip);
     res.status(429).json({ detail: 'Слишком много попыток входа. Подождите минуту.' });
     return;
   }
@@ -289,6 +506,7 @@ authRouter.post('/login', (req: Request, res: Response) => {
   const user = userId ? db.users.get(userId) : undefined;
 
   if (!user || !verifyPassword(password, user.password_hash, user.salt)) {
+    logSecurityEvent('failed_login', `username=${username}`, user?.id || null, ip);
     res.status(401).json({ detail: 'Неверное имя пользователя или пароль' });
     return;
   }
@@ -298,14 +516,23 @@ authRouter.post('/login', (req: Request, res: Response) => {
     return;
   }
 
-  rateLimitReset(username);
-  const ip = req.ip || '';
+  if (user.two_factor_enabled) {
+    if (!user.two_factor_secret || !totpInput || !verifyTotp(user.two_factor_secret, totpInput)) {
+      logSecurityEvent('failed_2fa', `username=${username}`, user.id, ip);
+      res.status(401).json({ detail: 'Требуется корректный 2FA-код', two_factor_required: true });
+      return;
+    }
+  }
+
+  rateLimitReset(`login:${username}`);
   const ua = String(req.headers['user-agent'] || '');
   const token = createSession(user.id, ip, ua);
+  setSessionCookie(req, res, token);
 
   const now = nowIso();
   user.last_login_at = now;
   db.presence.set(user.id, { user_id: user.id, is_online: 1, last_seen_at: now });
+  logAction(user.id, 'login', '', ip);
 
   res.json({
     token,
@@ -317,6 +544,8 @@ authRouter.post('/logout', requireUser, (req: AuthenticatedRequest, res: Respons
   if (req.bearerToken) {
     destroySession(req.bearerToken);
   }
+  clearSessionCookie(req, res);
+  logAction(req.userId!, 'logout', '', req.ip || '');
   res.json({ message: 'Выход выполнен успешно' });
 });
 
@@ -331,13 +560,49 @@ authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) =>
     username: user.username,
     role: user.role,
     email: user.email,
+    phone: user.phone,
     display_name: user.display_name,
     bio: user.bio,
     theme: user.theme,
-    two_factor_enabled: 0,
+    privacy_show_email: user.privacy_show_email,
+    privacy_show_phone: user.privacy_show_phone,
+    privacy_online_visible: user.privacy_online_visible,
+    notify_enabled: user.notify_enabled,
+    notify_push: user.notify_push,
+    notify_email: user.notify_email,
+    two_factor_enabled: user.two_factor_enabled,
+    can_claim_admin: !hasAnyAdmin(),
     created_at: user.created_at,
     last_login_at: user.last_login_at,
   });
+});
+
+authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.userId ? db.users.get(req.userId) : undefined;
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  const envPasscode = process.env.KRUG_ADMIN_PASSWORD || '';
+  const providedPasscode = String(req.body?.passcode || '');
+
+  if (envPasscode) {
+    if (
+      providedPasscode.length !== envPasscode.length ||
+      !crypto.timingSafeEqual(Buffer.from(providedPasscode), Buffer.from(envPasscode))
+    ) {
+      logSecurityEvent('failed_admin_claim', 'invalid_passcode', user.id, req.ip || '');
+      res.status(403).json({ detail: 'Неверный пароль администратора' });
+      return;
+    }
+  } else if (hasAnyAdmin()) {
+    res.status(403).json({ detail: 'Администратор уже назначен' });
+    return;
+  }
+
+  user.role = 'admin';
+  logAction(user.id, 'admin_claimed', `username=${user.username}`, req.ip || '');
+  res.json({ message: 'Права администратора назначены', role: user.role });
 });
 
 authRouter.get('/sessions', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -369,19 +634,54 @@ authRouter.delete('/sessions/:session_id', requireUser, (req: AuthenticatedReque
   db.sessions.delete(sessionId);
   db.sessionsByTokenHash.delete(session.token_hash);
   cacheDelete(makeKey('session', session.token_hash));
+  logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, req.ip || '');
   res.json({ message: 'Сессия завершена' });
+});
+
+authRouter.post('/2fa/setup', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = db.users.get(req.userId!);
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  const secret = generateTotpSecret();
+  user.two_factor_secret = secret;
+  res.json({
+    secret,
+    otpauth: `otpauth://totp/Krug:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Krug`,
+  });
+});
+
+authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = db.users.get(req.userId!);
+  if (!user || !user.two_factor_secret) {
+    res.status(400).json({ detail: 'Сначала запросите секрет 2FA' });
+    return;
+  }
+  const code = String(req.query.code || req.body?.code || '').trim();
+  if (!verifyTotp(user.two_factor_secret, code)) {
+    res.status(400).json({ detail: 'Неверный код подтверждения' });
+    return;
+  }
+  user.two_factor_enabled = 1;
+  logAction(user.id, '2fa_enabled', '', req.ip || '');
+  res.json({ message: 'Двухфакторная аутентификация включена' });
+});
+
+authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = db.users.get(req.userId!);
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  user.two_factor_enabled = 0;
+  user.two_factor_secret = null;
+  logAction(user.id, '2fa_disabled', '', req.ip || '');
+  res.json({ message: 'Двухфакторная аутентификация отключена' });
 });
 
 authRouter.get('/csrf-token', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const token = crypto.randomBytes(24).toString('base64url');
   cacheSet(makeKey('csrf', String(req.userId)), token, SESSION_TTL_MINUTES * 60);
   res.json({ csrf_token: token });
-});
-
-authRouter.post('/2fa/setup', requireUser, (_req: Request, res: Response) => {
-  res.status(501).json({ error: 'Not yet migrated' });
-});
-
-authRouter.post('/2fa/enable', requireUser, (_req: Request, res: Response) => {
-  res.status(501).json({ error: 'Not yet migrated' });
 });

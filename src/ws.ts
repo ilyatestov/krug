@@ -5,6 +5,17 @@ import { db, nowIso } from './store.ts';
 
 const activeConnections = new Map<number, Set<WebSocket>>();
 
+function parseCookieToken(cookieHeader: string | undefined): string {
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0 && part.slice(0, idx).trim() === 'krug_session') {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
 function setPresence(userId: number, online: boolean): void {
   db.presence.set(userId, {
     user_id: userId,
@@ -22,6 +33,14 @@ function sendToUser(userId: number, payload: unknown): void {
       ws.send(serialized);
     }
   }
+}
+
+export function getWsConnectionCount(): number {
+  let total = 0;
+  for (const set of activeConnections.values()) {
+    total += set.size;
+  }
+  return total;
 }
 
 export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 0): void {
@@ -45,7 +64,7 @@ export function attachWebSocket(server: HttpServer): void {
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url || '/ws', 'http://localhost');
-    const token = url.searchParams.get('token') || '';
+    const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
     const userId = validateSession(token);
 
     if (userId === null) {
@@ -78,9 +97,15 @@ export function attachWebSocket(server: HttpServer): void {
       if (data.event === 'ping') {
         ws.send(JSON.stringify({ event: 'pong' }));
       } else if (data.event === 'typing' && data.chat_id) {
+        const sender = db.users.get(userId);
         broadcastChat(
           Number(data.chat_id),
-          { event: 'typing', chat_id: Number(data.chat_id), user_id: userId },
+          {
+            event: 'typing',
+            chat_id: Number(data.chat_id),
+            user_id: userId,
+            username: sender ? sender.display_name || sender.username : '',
+          },
           userId
         );
       } else if (data.event === 'read' && data.chat_id && Array.isArray(data.message_ids)) {
@@ -97,6 +122,7 @@ export function attachWebSocket(server: HttpServer): void {
         const member = db.chatMembers.find((m) => m.chat_id === chatId && m.user_id === userId);
         if (member) member.last_read_at = now;
         ws.send(JSON.stringify({ event: 'read_ok', marked }));
+        broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: data.message_ids }, userId);
       } else {
         ws.send(JSON.stringify({ event: 'error', detail: `Неизвестное событие: ${data.event}` }));
       }

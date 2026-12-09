@@ -1,138 +1,40 @@
 # Документация API чат-сервера "Круг"
 
-## Общая информация
+Базовый URL: `http://localhost:3000`  
+Авторизация: `Authorization: Bearer <token>` или cookie `krug_session` (`HttpOnly`).
 
-API чат-сервера "Круг" предоставляет полный набор функций для работы с чатами, сообщениями и пользователями.
+## Аутентификация (`/auth`)
+- `POST /auth/register` — регистрация (`username`, `password`, `email?`)
+- `POST /auth/login` — вход (`username`, `password`, `totp_code?`)
+- `POST /auth/logout` — выход и завершение текущей сессии
+- `GET /auth/me` — профиль текущего пользователя и настройки
+- `POST /auth/claim-admin` — назначение первого администратора
+- `GET /auth/sessions`, `DELETE /auth/sessions/{session_id}` — управление сессиями
+- `POST /auth/2fa/setup`, `POST /auth/2fa/enable`, `POST /auth/2fa/disable` — 2FA (TOTP)
+- `GET /auth/csrf-token` — получение CSRF-токена
 
-## Основные эндпоинты
+## Чаты и сообщения (`/chats`)
+- `POST /chats/` — создание чата (`kind`: `group` | `direct` | `topic`, `title`, `topic`, `member_ids`)
+- `GET /chats/` — список чатов (`page`, `per_page`, `archived`, `sort`, `q`)
+- `GET /chats/{chat_id}`, `PUT /chats/{chat_id}`, `DELETE /chats/{chat_id}`
+- `POST /chats/{chat_id}/archive`, `POST /chats/{chat_id}/unarchive`
+- `GET /chats/{chat_id}/members`, `POST /chats/{chat_id}/members`, `PUT /chats/{chat_id}/members/{user_id}/role`, `DELETE /chats/{chat_id}/members/{user_id}`
+- `POST /chats/{chat_id}/messages` — отправка сообщения (`body`, `msg_type`, `file_id`, `reply_to`)
+- `GET /chats/{chat_id}/messages` — список сообщений (`limit`, `offset`, `page`, `per_page`, `order`, `sender_id`, `date_from`, `date_to`)
+- `GET /chats/{chat_id}/messages/search` — поиск сообщений (`?q=` или `?query=`)
+- `PUT /chats/{chat_id}/messages/{message_id}` — редактирование сообщения
+- `GET /chats/{chat_id}/messages/{message_id}/history` — история правок
+- `DELETE /chats/{chat_id}/messages/{message_id}` — удаление сообщения
+- `POST /chats/{chat_id}/messages/bulk-delete` — массовое удаление (`message_ids`)
+- `POST /chats/{chat_id}/messages/read` — отметка прочтения (`message_ids`)
+- `POST /chats/{chat_id}/messages/{message_id}/reactions` — добавление/снятие реакции (`emoji`)
 
-### Аутентификация
-
-#### Регистрация пользователя
-```
-POST /auth/register
-```
-**Параметры:**
-- `username` (string, required) - Имя пользователя
-- `password` (string, required) - Пароль
-
-#### Вход в систему
-```
-POST /auth/login
-```
-**Параметры:**
-- `username` (string, required) - Имя пользователя
-- `password` (string, required) - Пароль
-
-#### Выход из системы
-```
-POST /auth/logout
-```
-
-#### Получение информации о текущем пользователе
-```
-GET /auth/me
-```
-
-### Чаты
-
-#### Создание нового чата
-```
-POST /chats/
-```
-**Параметры:**
-- `kind` (string, required) - Тип чата ('group' или 'direct')
-- `title` (string, optional) - Название чата (для групповых чатов)
-
-#### Получение списка чатов пользователя
-```
-GET /chats/
-```
-
-#### Получение информации о чате
-```
-GET /chats/{chat_id}
-```
-
-#### Редактирование чата
-```
-PUT /chats/{chat_id}
-```
-**Параметры:**
-- `title` (string, optional) - Название чата
-
-#### Удаление чата
-```
-DELETE /chats/{chat_id}
-```
-
-### Сообщения
-
-#### Отправка сообщения
-```
-POST /chats/{chat_id}/messages
-```
-**Параметры:**
-- `body` (string, required) - Текст сообщения
-
-#### Получение сообщений
-```
-GET /chats/{chat_id}/messages
-```
-**Параметры:**
-- `limit` (integer, optional) - Количество сообщений (по умолчанию 50)
-- `offset` (integer, optional) - Смещение (по умолчанию 0)
-
-#### Редактирование сообщения
-```
-PUT /chats/{chat_id}/messages/{message_id}
-```
-**Параметры:**
-- `body` (string, required) - Новый текст сообщения
-
-#### Удаление сообщения
-```
-DELETE /chats/{chat_id}/messages/{message_id}
-```
-
-### Участники чатов
-
-#### Добавление участника
-```
-POST /chats/{chat_id}/members
-```
-**Параметры:**
-- `user_id` (integer, required) - ID пользователя
-
-#### Удаление участника
-```
-DELETE /chats/{chat_id}/members/{user_id}
-```
-
-#### Получение списка участников
-```
-GET /chats/{chat_id}/members
-```
-
-## Статусы ответов
-
-- `200 OK` - Успешный запрос
-- `201 Created` - Ресурс создан
-- `400 Bad Request` - Неверные параметры
-- `401 Unauthorized` - Неавторизованный доступ
-- `403 Forbidden` - Доступ запрещен
-- `404 Not Found` - Ресурс не найден
-- `500 Internal Server Error` - Внутренняя ошибка сервера
-
-## Авторизация
-
-Все запросы к API требуют авторизации через HTTP Bearer токен:
-```
-Authorization: Bearer <token>
-```
-
-## Ограничения
-
-- Максимальный размер сообщения: 10000 символов
-- Максимальное количество участников в групповом чате: 1000
-- Максимальное количество чатов на пользователя: 1000
+## Пользователи, файлы, мониторинг, вебхуки
+- `GET /users`, `GET /users/{user_id}`, `GET /users/{user_id}/presence`
+- `PUT /users/me/profile`, `PUT /users/me/privacy`, `PUT /users/me/notifications`, `PUT /users/me/theme`
+- `GET /users/me/notifications`, `POST /users/me/notifications/read`
+- `POST /files/upload`, `POST /files/upload/multiple`, `GET /files/`, `GET /files/{file_id}`, `DELETE /files/{file_id}`
+- `GET /groups`, `POST /groups`, `POST /groups/{group_id}/members`, `DELETE /groups/{group_id}/members/{user_id}`
+- `GET /admin/users`, `PUT /admin/users/{user_id}/role`, `POST /admin/users/{user_id}/block`, `DELETE /admin/users/{user_id}/sessions`, `GET /admin/audit`, `GET /admin/stats`, `POST /admin/cache/clear`
+- `GET /webhooks`, `POST /webhooks`, `DELETE /webhooks/{id}`
+- `GET /health`, `GET /metrics`, `WS /ws`

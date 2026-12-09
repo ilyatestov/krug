@@ -3,59 +3,165 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Чат-сервер и веб-клиент Круг">
 <title>Круг — чат</title>
 <link rel="manifest" href="manifest.json">
 <style>
-:root{--bg:#f5f6fa;--panel:#fff;--accent:#4a6cf7;--text:#222;--muted:#888;--border:#e2e5ee}
-[data-theme=dark]{--bg:#15171c;--panel:#1e2128;--accent:#6d8dff;--text:#e8eaf0;--muted:#8a8f9c;--border:#2b2f38}
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
-header{background:var(--accent);color:#fff;padding:.6rem 1rem;display:flex;justify-content:space-between;align-items:center}
-button{cursor:pointer;border:none;border-radius:6px;padding:.45rem .8rem;background:var(--accent);color:#fff}
-input,textarea{width:100%;padding:.5rem;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text)}
-#auth{max-width:340px;margin:8vh auto;background:var(--panel);padding:1.5rem;border-radius:10px;border:1px solid var(--border)}
-#app{display:none;height:calc(100vh - 52px)}
-#chatlist{width:280px;background:var(--panel);border-right:1px solid var(--border);overflow-y:auto}
-@media(max-width:640px){#chatlist{width:110px}}
-.chat-item{padding:.7rem;border-bottom:1px solid var(--border);cursor:pointer}
-.chat-item.active,.chat-item:hover{background:rgba(74,108,247,.12)}
-#main{flex:1;display:flex;flex-direction:column}
-#messages{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.4rem}
-.msg{max-width:70%;padding:.5rem .8rem;border-radius:12px;background:var(--panel);border:1px solid var(--border)}
-.msg.me{align-self:flex-end;background:var(--accent);color:#fff}
-.msg .meta{font-size:.7rem;color:var(--muted)}
+:root{--bg:#f5f6fa;--panel:#fff;--accent:#4a6cf7;--accent-soft:rgba(74,108,247,.12);--text:#222;--muted:#767c8a;--border:#e2e5ee;--danger:#e74c3c;--ok:#2ecc71}
+[data-theme=dark]{--bg:#15171c;--panel:#1e2128;--accent:#6d8dff;--accent-soft:rgba(109,141,255,.16);--text:#e8eaf0;--muted:#8a8f9c;--border:#2b2f38;--danger:#ff6b6b;--ok:#3ddc84}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--text);height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+header{background:var(--accent);color:#fff;padding:.6rem 1rem;display:flex;justify-content:space-between;align-items:center;gap:.5rem;flex-shrink:0}
+.header-left,.header-right{display:flex;align-items:center;gap:.5rem}
+button{cursor:pointer;border:none;border-radius:6px;padding:.45rem .8rem;background:var(--accent);color:#fff;font:inherit;transition:opacity .15s,background .15s}
+button:hover{opacity:.92}
+button.ghost{background:transparent;color:inherit;border:1px solid rgba(255,255,255,.35)}
+button.secondary{background:var(--bg);color:var(--text);border:1px solid var(--border)}
+button.danger{background:var(--danger);color:#fff}
+button.sm{padding:.25rem .5rem;font-size:.8rem}
+input,textarea,select{width:100%;padding:.5rem;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font:inherit}
+label{display:block;font-size:.85rem;margin:.5rem 0 .2rem;color:var(--muted)}
+#offlineBanner{background:#d97706;color:#fff;text-align:center;font-size:.82rem;padding:.3rem .6rem;display:none}
+#auth{max-width:360px;width:92%;margin:6vh auto;background:var(--panel);padding:1.5rem;border-radius:10px;border:1px solid var(--border);box-shadow:0 6px 20px rgba(0,0,0,.06)}
+#app{display:none;flex:1;min-height:0}
+#sidebar{width:290px;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+#sidebarTools{padding:.6rem;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:.4rem}
+#sidebarTabs{display:flex;gap:.4rem}
+#sidebarTabs button{flex:1}
+#chatlist{flex:1;overflow-y:auto}
+.chat-item{padding:.7rem .85rem;border-bottom:1px solid var(--border);cursor:pointer;transition:background .15s}
+.chat-item.active,.chat-item:hover{background:var(--accent-soft)}
+.chat-item-title{font-weight:600;display:flex;justify-content:space-between;align-items:center;gap:.4rem}
+.chat-item-sub{font-size:.75rem;color:var(--muted);margin-top:.15rem}
+#main{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+#chatHeader{display:flex;justify-content:space-between;align-items:center;gap:.5rem;padding:.6rem .9rem;background:var(--panel);border-bottom:1px solid var(--border)}
+#chatHeaderInfo{min-width:0}
+#chatHeaderTitle{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#chatHeaderMeta{font-size:.75rem;color:var(--muted)}
+#chatHeaderActions{display:flex;gap:.35rem;flex-wrap:wrap}
+#searchBar{display:none;gap:.4rem;padding:.5rem .9rem;background:var(--panel);border-bottom:1px solid var(--border);align-items:center}
+#messages{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.5rem}
+.msg{max-width:74%;padding:.55rem .85rem;border-radius:12px;background:var(--panel);border:1px solid var(--border);position:relative;word-break:break-word}
+.msg.me{align-self:flex-end;background:var(--accent);color:#fff;border-color:transparent}
+.msg .reply-quote{font-size:.75rem;padding:.25rem .45rem;border-left:2px solid var(--accent);background:rgba(0,0,0,.06);border-radius:4px;margin-bottom:.3rem}
+.msg.me .reply-quote{border-left-color:#fff;background:rgba(255,255,255,.16)}
+.msg .meta{font-size:.72rem;color:var(--muted);margin-top:.25rem;display:flex;justify-content:space-between;gap:.6rem;align-items:center}
 .msg.me .meta{color:#dfe5ff}
-#composer{display:flex;gap:.5rem;padding:.7rem;border-top:1px solid var(--border);background:var(--panel)}
-.badge{background:#e74c3c;border-radius:10px;padding:0 6px;font-size:.7rem}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#2ecc71;margin-right:4px}
-.hidden{display:none}
-nav{display:flex;gap:.4rem;padding:.5rem;background:var(--panel);border-top:1px solid var(--border)}
+.msg-actions{display:none;gap:.25rem;margin-top:.3rem;flex-wrap:wrap}
+.msg:hover .msg-actions,.msg:focus-within .msg-actions{display:flex}
+.msg-reactions{display:flex;gap:.25rem;flex-wrap:wrap;margin-top:.3rem}
+.reaction-chip{font-size:.75rem;padding:.1rem .4rem;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);cursor:pointer}
+.msg.me .reaction-chip{background:rgba(255,255,255,.2);color:#fff;border-color:rgba(255,255,255,.35)}
+#typingBar{min-height:1.2rem;padding:0 .9rem;font-size:.78rem;color:var(--muted)}
+#replyBanner{display:none;padding:.35rem .9rem;background:var(--accent-soft);border-top:1px solid var(--border);font-size:.82rem;justify-content:space-between;align-items:center}
+#composer{display:flex;gap:.45rem;padding:.65rem .85rem;border-top:1px solid var(--border);background:var(--panel);align-items:center}
+.badge{background:var(--danger);color:#fff;border-radius:10px;padding:0 6px;font-size:.7rem}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ok);margin-right:4px}
+.dot.off{background:var(--muted)}
+.hidden{display:none!important}
+nav{display:flex;gap:.4rem;padding:.5rem .85rem;background:var(--panel);border-top:1px solid var(--border);flex-wrap:wrap}
+#mobileBackBtn{display:none}
+#modalBackdrop{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:100;padding:1rem}
+#modalCard{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:12px;width:min(480px,100%);max-height:85dvh;overflow-y:auto;padding:1.1rem;box-shadow:0 12px 32px rgba(0,0,0,.25)}
+#modalHeader{display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem}
+.row{display:flex;gap:.5rem;align-items:center}
+.stack{display:flex;flex-direction:column;gap:.5rem}
+.card-item{padding:.55rem;border:1px solid var(--border);border-radius:8px;font-size:.88rem}
+.toast{position:fixed;bottom:4.2rem;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:.45rem .9rem;border-radius:8px;font-size:.85rem;z-index:120}
+@media(max-width:640px){
+  #sidebar{width:100%;border-right:none}
+  #app.chat-open #sidebar{display:none}
+  #app:not(.chat-open) #main{display:none}
+  #mobileBackBtn{display:inline-block}
+  .msg{max-width:88%}
+}
 </style>
 </head>
 <body>
-<header><b>Круг</b><span><button id="themeBtn" aria-label="Сменить тему">🌓</button> <button id="logoutBtn" class="hidden">Выйти</button></span></header>
+<div id="offlineBanner" role="status">Нет соединения с сервером — сообщения будут отправлены при восстановлении сети</div>
+<header>
+  <div class="header-left">
+    <button id="mobileBackBtn" class="ghost sm" type="button" aria-label="Назад к чатам">← Чаты</button>
+    <b>Круг</b>
+    <span id="wsStatus" class="dot off" title="Статус WebSocket"></span>
+  </div>
+  <div class="header-right">
+    <button id="adminBtn" class="ghost sm hidden" type="button">Админ</button>
+    <button id="themeBtn" class="ghost sm" type="button" aria-label="Сменить тему">🌓</button>
+    <button id="logoutBtn" class="ghost sm hidden" type="button">Выйти</button>
+  </div>
+</header>
 
 <section id="auth" role="form" aria-label="Форма входа">
   <h2>Вход / Регистрация</h2>
-  <label for="u">Имя пользователя</label><input id="u" autocomplete="username">
-  <label for="p">Пароль</label><input id="p" type="password" autocomplete="current-password">
-  <p><button id="loginBtn">Войти</button> <button id="regBtn" style="background:#777">Регистрация</button></p>
-  <p id="authErr" role="alert" style="color:#e74c3c"></p>
+  <label for="u">Имя пользователя</label><input id="u" autocomplete="username" placeholder="latin_name">
+  <label for="p">Пароль</label><input id="p" type="password" autocomplete="current-password" placeholder="Минимум 6 символов">
+  <div id="totpWrap" class="hidden">
+    <label for="totp">Код 2FA (TOTP)</label><input id="totp" inputmode="numeric" placeholder="6 цифр">
+  </div>
+  <p class="row" style="margin-top:.9rem">
+    <button id="loginBtn" type="button" style="flex:1">Войти</button>
+    <button id="regBtn" type="button" class="secondary" style="flex:1">Регистрация</button>
+  </p>
+  <p id="authErr" role="alert" style="color:var(--danger);font-size:.88rem;min-height:1.2rem"></p>
 </section>
 
 <div id="app">
-  <aside id="chatlist" aria-label="Список чатов"></aside>
+  <aside id="sidebar" aria-label="Список чатов">
+    <div id="sidebarTools">
+      <input id="chatSearchInput" placeholder="Поиск чатов…" aria-label="Поиск чатов">
+      <div id="sidebarTabs">
+        <button id="tabActiveChats" type="button" class="sm">Активные</button>
+        <button id="tabArchivedChats" type="button" class="secondary sm">Архив</button>
+      </div>
+    </div>
+    <div id="chatlist"></div>
+  </aside>
   <main id="main">
+    <div id="chatHeader">
+      <div id="chatHeaderInfo">
+        <div id="chatHeaderTitle">Выберите чат</div>
+        <div id="chatHeaderMeta"></div>
+      </div>
+      <div id="chatHeaderActions">
+        <button id="searchToggleBtn" type="button" class="secondary sm" title="Поиск сообщений (/)">🔍</button>
+        <button id="membersBtn" type="button" class="secondary sm" title="Участники">👥</button>
+        <button id="chatSettingsBtn" type="button" class="secondary sm" title="Настройки чата">⚙️</button>
+      </div>
+    </div>
+    <div id="searchBar">
+      <input id="msgSearchInput" placeholder="Поиск по сообщениям…">
+      <button id="msgSearchBtn" type="button" class="sm">Найти</button>
+      <button id="msgSearchClearBtn" type="button" class="secondary sm">✕</button>
+    </div>
     <div id="messages" aria-live="polite"></div>
+    <div id="typingBar"></div>
+    <div id="replyBanner">
+      <span id="replyText"></span>
+      <button id="cancelReplyBtn" type="button" class="secondary sm">✕</button>
+    </div>
     <form id="composer">
+      <input id="fileInput" type="file" class="hidden">
+      <button id="attachBtn" type="button" class="secondary" title="Прикрепить файл">📎</button>
       <input id="msgInput" placeholder="Сообщение…" aria-label="Текст сообщения">
-      <button type="submit">➤</button>
+      <button type="submit" aria-label="Отправить">➤</button>
     </form>
     <nav>
-      <button id="newChatBtn">+ Чат</button>
-      <button id="notifBtn">🔔 <span id="notifCount" class="badge hidden">0</span></button>
-      <button id="profileBtn">Профиль</button>
+      <button id="newChatBtn" type="button">+ Чат</button>
+      <button id="notifBtn" type="button" class="secondary">🔔 <span id="notifCount" class="badge hidden">0</span></button>
+      <button id="profileBtn" type="button" class="secondary">Профиль</button>
     </nav>
   </main>
+</div>
+
+<div id="modalBackdrop" role="dialog" aria-modal="true">
+  <div id="modalCard">
+    <div id="modalHeader">
+      <b id="modalTitle"></b>
+      <button id="modalCloseBtn" type="button" class="secondary sm" aria-label="Закрыть">✕</button>
+    </div>
+    <div id="modalBody"></div>
+  </div>
 </div>
 
 <script src="app.js"></script>
