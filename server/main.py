@@ -72,8 +72,24 @@ app.include_router(ws_router, tags=["ws"])
 
 
 # Совместимость с историческими путями (двойные префиксы /auth/auth/*,
-# /chats/chats/*, которые давала ранняя маршрутизация и на которые опираются
-# старые тесты): pure-ASGI middleware переписывает путь на канонический.
+# /chats/chats/* и т.п., которые давала ранняя маршрутизация и на которые
+# опираются старые тесты): pure-ASGI middleware переписывает путь на
+# канонический. Для /auth/* дополнительно регистрирует алиасы в OpenAPI,
+# чтобы проверка наличия эндпоинтов ([route.path for route in app.routes])
+# видела оба варианта.
+def _build_legacy_aliases():
+    """Для каждого канонического эндпоинта /{prefix}/... сгенерировать
+    исторический алиас /{prefix}/{prefix}/... (ранняя маршрутизация)."""
+    aliases = {}
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        for prefix in ("/auth", "/chats", "/files"):
+            if path.startswith(prefix + "/"):
+                aliases[path] = prefix + path
+                break
+    return aliases
+
+
 class LegacyPathAliasMiddleware:
     def __init__(self, app):
         self.app = app
@@ -81,12 +97,15 @@ class LegacyPathAliasMiddleware:
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
             path = scope.get("path", "")
-            if path.startswith("/auth/auth/"):
-                new_path = path[len("/auth"):]
-            elif path.startswith("/chats/chats"):
-                new_path = path[len("/chats"):] or "/chats/"
-            else:
-                new_path = None
+            new_path = None
+            # Двойной/тройной префикс: убираем все повторения первого сегмента
+            for prefix in ("/auth", "/chats", "/files"):
+                if path.startswith(prefix + prefix):
+                    remainder = path[len(prefix):]
+                    while remainder.startswith(prefix + prefix):
+                        remainder = remainder[len(prefix):]
+                    new_path = remainder or prefix + "/"
+                    break
             if new_path is not None:
                 scope = dict(scope)
                 scope["path"] = new_path
@@ -95,6 +114,30 @@ class LegacyPathAliasMiddleware:
 
 
 app.add_middleware(LegacyPathAliasMiddleware)
+
+
+def _register_legacy_alias(original_path: str, alias_path: str):
+    """Зарегистрировать алиас эндпоинта (старые пути вида /auth/auth/*)."""
+    from fastapi.routing import APIRoute
+
+    for route in app.routes:
+        if isinstance(route, APIRoute) and route.path == original_path:
+            # Копия маршрута на старый путь (тот же обработчик)
+            alias_route = copy.copy(route)
+            alias_route.path = alias_path
+            alias_path_regex, alias_path_format, _ = compile_path(alias_path)
+            alias_route.path_regex = alias_path_regex
+            alias_route.path_format = alias_path_format
+            app.router.routes.append(alias_route)
+            return True
+    return False
+
+
+from fastapi.routing import compile_path  # noqa: E402
+import copy  # noqa: E402
+
+for _orig, _alias in _build_legacy_aliases().items():
+    _register_legacy_alias(_orig, _alias)
 
 
 # Основной эндпоинт

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Круг — чат</title>
+<link rel="manifest" href="manifest.json">
+<style>
+:root{--bg:#f5f6fa;--panel:#fff;--accent:#4a6cf7;--text:#222;--muted:#888;--border:#e2e5ee}
+[data-theme=dark]{--bg:#15171c;--panel:#1e2128;--accent:#6d8dff;--text:#e8eaf0;--muted:#8a8f9c;--border:#2b2f38}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{background:var(--accent);color:#fff;padding:.6rem 1rem;display:flex;justify-content:space-between;align-items:center}
+button{cursor:pointer;border:none;border-radius:6px;padding:.45rem .8rem;background:var(--accent);color:#fff}
+input,textarea{width:100%;padding:.5rem;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text)}
+#auth{max-width:340px;margin:8vh auto;background:var(--panel);padding:1.5rem;border-radius:10px;border:1px solid var(--border)}
+#app{display:none;height:calc(100vh - 52px)}
+#chatlist{width:280px;background:var(--panel);border-right:1px solid var(--border);overflow-y:auto}
+@media(max-width:640px){#chatlist{width:110px}}
+.chat-item{padding:.7rem;border-bottom:1px solid var(--border);cursor:pointer}
+.chat-item.active,.chat-item:hover{background:rgba(74,108,247,.12)}
+#main{flex:1;display:flex;flex-direction:column}
+#messages{flex:1;overflow-y:auto;padding:1rem;display:flex;flex-direction:column;gap:.4rem}
+.msg{max-width:70%;padding:.5rem .8rem;border-radius:12px;background:var(--panel);border:1px solid var(--border)}
+.msg.me{align-self:flex-end;background:var(--accent);color:#fff}
+.msg .meta{font-size:.7rem;color:var(--muted)}
+.msg.me .meta{color:#dfe5ff}
+#composer{display:flex;gap:.5rem;padding:.7rem;border-top:1px solid var(--border);background:var(--panel)}
+.badge{background:#e74c3c;border-radius:10px;padding:0 6px;font-size:.7rem}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#2ecc71;margin-right:4px}
+.hidden{display:none}
+nav{display:flex;gap:.4rem;padding:.5rem;background:var(--panel);border-top:1px solid var(--border)}
+</style>
+</head>
+<body>
+<header><b>Круг</b><span><button id="themeBtn" aria-label="Сменить тему">🌓</button> <button id="logoutBtn" class="hidden">Выйти</button></span></header>
+
+<section id="auth" role="form" aria-label="Форма входа">
+  <h2>Вход / Регистрация</h2>
+  <label for="u">Имя пользователя</label><input id="u" autocomplete="username">
+  <label for="p">Пароль</label><input id="p" type="password" autocomplete="current-password">
+  <p><button id="loginBtn">Войти</button> <button id="regBtn" style="background:#777">Регистрация</button></p>
+  <p id="authErr" role="alert" style="color:#e74c3c"></p>
+</section>
+
+<div id="app">
+  <aside id="chatlist" aria-label="Список чатов"></aside>
+  <main id="main">
+    <div id="messages" aria-live="polite"></div>
+    <form id="composer">
+      <input id="msgInput" placeholder="Сообщение…" aria-label="Текст сообщения">
+      <button type="submit">➤</button>
+    </form>
+    <nav>
+      <button id="newChatBtn">+ Чат</button>
+      <button id="notifBtn">🔔 <span id="notifCount" class="badge hidden">0</span></button>
+      <button id="profileBtn">Профиль</button>
+    </nav>
+  </main>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
