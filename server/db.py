@@ -91,8 +91,13 @@ def _current_db_path() -> str:
 
 @contextmanager
 def get_db_connection(path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
-    """Контекстный менеджер для работы с БД через пул соединений"""
+    """Контекстный менеджер для работы с БД через пул соединений.
+
+    Гарантирует наличие схемы (идемпотентно, кэш по пути БД), чтобы сервер
+    работал без явного запуска init_db.py (задачи 1, 9).
+    """
     resolved = path or _current_db_path()
+    _ensure_schema(resolved)
     if resolved != DB_PATH:
         # Отдельное соединение для нестандартного пути (используется в тестах)
         os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
@@ -336,14 +341,25 @@ def init_db(path: Optional[str] = None) -> None:
         conn.commit()
 
 
+def _ensure_schema(resolved_path: str) -> None:
+    """Внутренняя идемпотентная инициализация схемы по пути (без рекурсии)."""
+    if getattr(_ensure_schema, "_done_for", None) == resolved_path:
+        return
+    os.makedirs(os.path.dirname(resolved_path) or ".", exist_ok=True)
+    conn = sqlite3.connect(resolved_path)
+    try:
+        for statement in SCHEMA_STATEMENTS:
+            conn.execute(statement)
+        conn.commit()
+    finally:
+        conn.close()
+    _ensure_schema._done_for = resolved_path
+
+
 def ensure_initialized() -> None:
     """Гарантировать наличие схемы в текущей БД (идемпотентно, кэш по пути).
 
     Вызывается на старте приложения и из тестов, чтобы не зависеть от
     явного запуска init_db.py.
     """
-    resolved = _current_db_path()
-    if getattr(ensure_initialized, "_done_for", None) == resolved:
-        return
-    init_db(resolved)
-    ensure_initialized._done_for = resolved
+    _ensure_schema(_current_db_path())
