@@ -15,15 +15,15 @@
 ### 6.3 Пользовательская документация
 - [x] Руководство пользователя (`docs/for_users/README.md`)
 - [x] Описание функций
-- [ ] Расширенный FAQ и troubleshooting
+- [x] Расширенный FAQ и troubleshooting (`docs/faq_and_troubleshooting.md`)
 
 ### 6.4 Документация по тестированию
 - [x] Тестирование API и безопасности (`npm test`, `tests/krug.test.ts`)
-- [ ] Документ по нагрузочному тестированию
+- [x] Документ по нагрузочному тестированию (`docs/testing_and_performance.md`, `tests/perf.test.ts`)
 
 ### 6.5 Примеры использования
 - [x] Примеры curl-запросов (`docs/examples.md`)
-- [ ] Шаблоны внешних интеграций
-- [ ] Раздел Best practices
+- [x] Шаблоны внешних интеграций (`docs/examples.md`: GraphQL, Node.js webhook-приемник, WebSocket-бот)
+- [x] Раздел Best practices (`docs/examples.md`)
 
-## Статус: ОБНОВЛЕНА И АКТУАЛИЗИРОВАНА
+## Статус: ВЫПОЛНЕНА

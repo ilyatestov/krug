@@ -91,10 +91,16 @@ export interface FileRecord {
   filename: string;
   mime_type: string;
   size: number;
+  stored_size: number;
+  compressed: boolean;
+  encrypted: boolean;
+  iv: Buffer;
+  auth_tag: Buffer;
   checksum: string;
   scan_status: string;
   data: Buffer;
   created_at: string;
+  expires_at: number | null;
 }
 
 export interface NotificationRecord {
@@ -147,6 +153,16 @@ export interface WebhookRecord {
   created_at: string;
 }
 
+export interface WebhookDeliveryRecord {
+  id: number;
+  webhook_id: number;
+  event: string;
+  status_code: number | null;
+  ok: boolean;
+  error: string | null;
+  created_at: string;
+}
+
 export const db = {
   users: new Map<number, UserRecord>(),
   usersByUsername: new Map<string, number>(),
@@ -154,9 +170,13 @@ export const db = {
   sessionsByTokenHash: new Map<string, number>(),
   chats: new Map<number, ChatRecord>(),
   chatMembers: [] as ChatMemberRecord[],
+  membersByChat: new Map<number, Map<number, ChatMemberRecord>>(),
+  chatsByUser: new Map<number, Set<number>>(),
   messages: new Map<number, MessageRecord>(),
+  messagesByChat: new Map<number, MessageRecord[]>(),
   messageEdits: [] as MessageEditRecord[],
   reactions: [] as ReactionRecord[],
+  reactionsByMessage: new Map<number, ReactionRecord[]>(),
   files: new Map<number, FileRecord>(),
   notifications: [] as NotificationRecord[],
   presence: new Map<number, PresenceRecord>(),
@@ -164,6 +184,7 @@ export const db = {
   userGroups: new Map<number, UserGroupRecord>(),
   groupMembers: [] as GroupMemberRecord[],
   webhooks: new Map<number, WebhookRecord>(),
+  webhookDeliveries: [] as WebhookDeliveryRecord[],
   seq: {
     user: 0,
     session: 0,
@@ -175,11 +196,157 @@ export const db = {
     audit: 0,
     group: 0,
     webhook: 0,
+    webhookDelivery: 0,
   },
 };
 
 export function nowIso(): string {
   return new Date().toISOString();
+}
+
+export function addChatMember(record: ChatMemberRecord): void {
+  let chatMap = db.membersByChat.get(record.chat_id);
+  if (!chatMap) {
+    chatMap = new Map<number, ChatMemberRecord>();
+    db.membersByChat.set(record.chat_id, chatMap);
+  }
+  if (chatMap.has(record.user_id)) return;
+  chatMap.set(record.user_id, record);
+  db.chatMembers.push(record);
+
+  let userSet = db.chatsByUser.get(record.user_id);
+  if (!userSet) {
+    userSet = new Set<number>();
+    db.chatsByUser.set(record.user_id, userSet);
+  }
+  userSet.add(record.chat_id);
+}
+
+export function removeChatMember(chatId: number, userId: number): void {
+  db.membersByChat.get(chatId)?.delete(userId);
+  db.chatsByUser.get(userId)?.delete(chatId);
+  db.chatMembers = db.chatMembers.filter((m) => !(m.chat_id === chatId && m.user_id === userId));
+}
+
+export function removeAllChatMembers(chatId: number): void {
+  const members = db.membersByChat.get(chatId);
+  if (members) {
+    for (const userId of members.keys()) {
+      db.chatsByUser.get(userId)?.delete(chatId);
+    }
+    db.membersByChat.delete(chatId);
+  }
+  db.chatMembers = db.chatMembers.filter((m) => m.chat_id !== chatId);
+}
+
+export function getChatMember(chatId: number, userId: number): ChatMemberRecord | undefined {
+  return db.membersByChat.get(chatId)?.get(userId);
+}
+
+export function isChatMember(chatId: number, userId: number): boolean {
+  return Boolean(db.membersByChat.get(chatId)?.has(userId));
+}
+
+export function getChatMembers(chatId: number): ChatMemberRecord[] {
+  const m = db.membersByChat.get(chatId);
+  return m ? Array.from(m.values()) : [];
+}
+
+export function getUserChatIds(userId: number): Set<number> {
+  return db.chatsByUser.get(userId) || new Set<number>();
+}
+
+export function addMessage(msg: MessageRecord): void {
+  db.messages.set(msg.id, msg);
+  let list = db.messagesByChat.get(msg.chat_id);
+  if (!list) {
+    list = [];
+    db.messagesByChat.set(msg.chat_id, list);
+  }
+  list.push(msg);
+}
+
+export function getChatMessages(chatId: number): MessageRecord[] {
+  return db.messagesByChat.get(chatId) || [];
+}
+
+export function deleteChatMessages(chatId: number): void {
+  const list = db.messagesByChat.get(chatId) || [];
+  for (const m of list) {
+    db.messages.delete(m.id);
+    db.reactionsByMessage.delete(m.id);
+  }
+  db.messagesByChat.delete(chatId);
+}
+
+export function toggleMessageReaction(messageId: number, userId: number, emoji: string): boolean {
+  const existingIdx = db.reactions.findIndex(
+    (r) => r.message_id === messageId && r.user_id === userId && r.emoji === emoji
+  );
+  if (existingIdx >= 0) {
+    db.reactions.splice(existingIdx, 1);
+    const list = db.reactionsByMessage.get(messageId);
+    if (list) {
+      db.reactionsByMessage.set(
+        messageId,
+        list.filter((r) => !(r.user_id === userId && r.emoji === emoji))
+      );
+    }
+    return false;
+  }
+  const rec: ReactionRecord = { message_id: messageId, user_id: userId, emoji, created_at: nowIso() };
+  db.reactions.push(rec);
+  let list = db.reactionsByMessage.get(messageId);
+  if (!list) {
+    list = [];
+    db.reactionsByMessage.set(messageId, list);
+  }
+  list.push(rec);
+  return true;
+}
+
+export function getMessageReactions(messageId: number): ReactionRecord[] {
+  return db.reactionsByMessage.get(messageId) || [];
+}
+
+export function rebuildIndexes(): void {
+  db.membersByChat.clear();
+  db.chatsByUser.clear();
+  for (const m of db.chatMembers) {
+    let chatMap = db.membersByChat.get(m.chat_id);
+    if (!chatMap) {
+      chatMap = new Map();
+      db.membersByChat.set(m.chat_id, chatMap);
+    }
+    chatMap.set(m.user_id, m);
+
+    let userSet = db.chatsByUser.get(m.user_id);
+    if (!userSet) {
+      userSet = new Set();
+      db.chatsByUser.set(m.user_id, userSet);
+    }
+    userSet.add(m.chat_id);
+  }
+
+  db.messagesByChat.clear();
+  for (const msg of db.messages.values()) {
+    let list = db.messagesByChat.get(msg.chat_id);
+    if (!list) {
+      list = [];
+      db.messagesByChat.set(msg.chat_id, list);
+    }
+    list.push(msg);
+  }
+
+  db.reactionsByMessage.clear();
+  for (const r of db.reactions) {
+    let list = db.reactionsByMessage.get(r.message_id);
+    if (!list) {
+      list = [];
+      db.reactionsByMessage.set(r.message_id, list);
+    }
+    list.push(r);
+  }
 }
 
 export function resetStore(): void {
@@ -189,9 +356,13 @@ export function resetStore(): void {
   db.sessionsByTokenHash.clear();
   db.chats.clear();
   db.chatMembers.length = 0;
+  db.membersByChat.clear();
+  db.chatsByUser.clear();
   db.messages.clear();
+  db.messagesByChat.clear();
   db.messageEdits.length = 0;
   db.reactions.length = 0;
+  db.reactionsByMessage.clear();
   db.files.clear();
   db.notifications.length = 0;
   db.presence.clear();
@@ -199,6 +370,7 @@ export function resetStore(): void {
   db.userGroups.clear();
   db.groupMembers.length = 0;
   db.webhooks.clear();
+  db.webhookDeliveries.length = 0;
   db.seq = {
     user: 0,
     session: 0,
@@ -210,5 +382,6 @@ export function resetStore(): void {
     audit: 0,
     group: 0,
     webhook: 0,
+    webhookDelivery: 0,
   };
 }

@@ -1,21 +1,35 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { Router, type Response } from 'express';
 import multer from 'multer';
-import { requireUser, type AuthenticatedRequest } from './auth.ts';
+import { requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
+import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
 import { logAction } from './logging.ts';
-import { db, nowIso } from './store.ts';
+import { db, isChatMember, nowIso } from './store.ts';
+import { dispatchWebhook } from './webhooks.ts';
 
 export const filesRouter = Router();
 
 const MAX_FILE_SIZE = Number(process.env.KRUG_MAX_FILE_SIZE || 20 * 1024 * 1024);
 
+function getFileEncryptionKey(): Buffer {
+  const raw = process.env.KRUG_FILE_ENCRYPTION_KEY;
+  if (raw) {
+    return crypto.createHash('sha256').update(raw).digest();
+  }
+  return ephemeralKey;
+}
+const ephemeralKey = crypto.randomBytes(32);
+
 const ALLOWED_EXTENSIONS = new Set([
-  '.txt', '.md', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.txt', '.md', '.csv', '.json', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp',
   '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm',
   '.zip', '.gz', '.tar', '.rar', '.7z',
 ]);
+
+const COMPRESSIBLE_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json', '.doc', '.pdf']);
 
 const INLINE_PREVIEW_SAFE = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp',
@@ -43,7 +57,20 @@ export function scanFile(data: Buffer): 'clean' | 'infected' {
 
 function isChatMemberOrAdmin(chatId: number, userId: number): boolean {
   if (db.users.get(userId)?.role === 'admin') return true;
-  return db.chatMembers.some((m) => m.chat_id === chatId && m.user_id === userId);
+  return isChatMember(chatId, userId);
+}
+
+function encryptBuffer(plain: Buffer): { encrypted: Buffer; iv: Buffer; authTag: Buffer } {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getFileEncryptionKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+  return { encrypted, iv, authTag: cipher.getAuthTag() };
+}
+
+function decryptBuffer(encrypted: Buffer, iv: Buffer, authTag: Buffer): Buffer {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', getFileEncryptionKey(), iv);
+  decipher.setAuthTag(authTag);
+  return Buffer.concat([decipher.update(encrypted), decipher.final()]);
 }
 
 function storeUploadedBuffer(
@@ -51,7 +78,8 @@ function storeUploadedBuffer(
   originalName: string,
   mimeType: string,
   data: Buffer,
-  chatId: number | null
+  chatId: number | null,
+  ttlSeconds: number | null = null
 ) {
   const safeName = safeFilename(originalName);
   const ext = path.extname(safeName).toLowerCase();
@@ -67,6 +95,10 @@ function storeUploadedBuffer(
   }
 
   const checksum = crypto.createHash('sha256').update(data).digest('hex');
+  const shouldCompress = COMPRESSIBLE_EXTENSIONS.has(ext) && data.length > 64;
+  const payloadToEncrypt = shouldCompress ? zlib.gzipSync(data) : data;
+  const { encrypted, iv, authTag } = encryptBuffer(payloadToEncrypt);
+
   const id = ++db.seq.file;
   const record = {
     id,
@@ -75,25 +107,50 @@ function storeUploadedBuffer(
     filename: safeName,
     mime_type: mimeType || 'application/octet-stream',
     size: data.length,
+    stored_size: encrypted.length,
+    compressed: shouldCompress,
+    encrypted: true,
+    iv,
+    auth_tag: authTag,
     checksum,
     scan_status: 'clean',
-    data,
+    data: encrypted,
     created_at: nowIso(),
+    expires_at: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null,
   };
   db.files.set(id, record);
-  return {
+  const info = {
     id: record.id,
     filename: record.filename,
     mime_type: record.mime_type,
     size: record.size,
+    stored_size: record.stored_size,
+    compressed: record.compressed,
+    encrypted: record.encrypted,
     checksum: record.checksum,
     chat_id: record.chat_id,
   };
+  dispatchWebhook('file_uploaded', info);
+  return info;
+}
+
+export function pruneExpiredFiles(): number {
+  const now = Date.now();
+  let removed = 0;
+  for (const [id, file] of db.files.entries()) {
+    if (file.expires_at !== null && file.expires_at <= now) {
+      db.files.delete(id);
+      cacheDelete(`filedata:${id}`);
+      removed += 1;
+    }
+  }
+  return removed;
 }
 
 filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : (req.body?.chat_id !== undefined ? Number(req.body.chat_id) : null);
+  const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
@@ -101,14 +158,14 @@ filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req
 
   try {
     if (req.file) {
-      const info = storeUploadedBuffer(userId, req.file.originalname, req.file.mimetype, req.file.buffer, chatId);
+      const info = storeUploadedBuffer(userId, req.file.originalname, req.file.mimetype, req.file.buffer, chatId, ttl);
       logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
       res.json(info);
       return;
     }
     if (req.body?.filename && req.body?.content_base64) {
       const buf = Buffer.from(String(req.body.content_base64), 'base64');
-      const info = storeUploadedBuffer(userId, String(req.body.filename), String(req.body.mime_type || 'application/octet-stream'), buf, chatId);
+      const info = storeUploadedBuffer(userId, String(req.body.filename), String(req.body.mime_type || 'application/octet-stream'), buf, chatId, ttl);
       logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
       res.json(info);
       return;
@@ -122,6 +179,7 @@ filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req
 filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('uploads', 10), (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
+  const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
@@ -129,15 +187,23 @@ filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('upload
   const uploaded = Array.isArray(req.files) ? req.files : [];
   try {
     const results = uploaded.map((f) =>
-      storeUploadedBuffer(userId, f.originalname, f.mimetype, f.buffer, chatId)
+      storeUploadedBuffer(userId, f.originalname, f.mimetype, f.buffer, chatId, ttl)
     );
+    logAction(userId, 'files_uploaded_multiple', `count=${results.length}`, req.ip || '');
     res.json({ files: results });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка массовой загрузки' });
   }
 });
 
+filesRouter.post('/cleanup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const removed = pruneExpiredFiles();
+  logAction(req.userId!, 'files_cleanup', `removed=${removed}`, req.ip || '');
+  res.json({ removed });
+});
+
 filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  pruneExpiredFiles();
   const userId = req.userId!;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
@@ -156,6 +222,9 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
       filename: f.filename,
       mime_type: f.mime_type,
       size: f.size,
+      stored_size: f.stored_size,
+      compressed: f.compressed,
+      encrypted: f.encrypted,
       created_at: f.created_at,
     }));
 
@@ -163,6 +232,7 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
 });
 
 filesRouter.get('/:file_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  pruneExpiredFiles();
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
   const file = db.files.get(fileId);
@@ -182,6 +252,16 @@ filesRouter.get('/:file_id', requireUser, (req: AuthenticatedRequest, res: Respo
     return;
   }
 
+  const cacheKey = `filedata:${fileId}`;
+  let plain = cacheGet<Buffer>(cacheKey);
+  if (!plain) {
+    const decrypted = decryptBuffer(file.data, file.iv, file.auth_tag);
+    plain = file.compressed ? zlib.gunzipSync(decrypted) : decrypted;
+    if (plain.length <= 512 * 1024) {
+      cacheSet(cacheKey, plain, 120);
+    }
+  }
+
   const preview = Number(req.query.preview || 0) === 1;
   const ext = path.extname(file.filename).toLowerCase();
   const disposition = preview && INLINE_PREVIEW_SAFE.has(ext) ? 'inline' : 'attachment';
@@ -189,7 +269,7 @@ filesRouter.get('/:file_id', requireUser, (req: AuthenticatedRequest, res: Respo
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Type', file.mime_type || 'application/octet-stream');
   res.setHeader('Content-Disposition', `${disposition}; filename="${file.filename}"`);
-  res.send(file.data);
+  res.send(plain);
 });
 
 filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -206,6 +286,8 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
     return;
   }
   db.files.delete(fileId);
+  cacheDelete(`filedata:${fileId}`);
+  dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
   logAction(userId, 'file_deleted', `file_id=${fileId}`, req.ip || '');
   res.json({ message: 'Файл удален' });
 });

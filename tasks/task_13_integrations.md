@@ -10,7 +10,7 @@
 ### 13.2 API интеграции
 - [x] REST API для интеграций
 - [x] Webhook поддержка (`GET/POST/DELETE /webhooks` с HMAC-SHA256 и защитой от SSRF)
-- [ ] GraphQL API
+- [x] GraphQL API (`POST /graphql`, `src/graphql.ts`)
 
 ### 13.3 Системы уведомлений
 - [x] Внутрисистемные уведомления и WebSocket push-доставка
@@ -27,4 +27,4 @@
 - [x] API для разработчиков (`docs/api_documentation.md`)
 - [ ] Партнерские программы
 
-## Статус: ЧАСТИЧНО ЗАВЕРШЕНА (REST API И ВЕБХУКИ РЕАЛИЗОВАНЫ)
+## Статус: ЧАСТИЧНО ЗАВЕРШЕНА (REST API, GRAPHQL И ВЕБХУКИ РЕАЛИЗОВАНЫ)

@@ -29,12 +29,17 @@
 - `POST /chats/{chat_id}/messages/read` — отметка прочтения (`message_ids`)
 - `POST /chats/{chat_id}/messages/{message_id}/reactions` — добавление/снятие реакции (`emoji`)
 
-## Пользователи, файлы, мониторинг, вебхуки
+## Пользователи, файлы, GraphQL, вебхуки, администрирование
 - `GET /users`, `GET /users/{user_id}`, `GET /users/{user_id}/presence`
 - `PUT /users/me/profile`, `PUT /users/me/privacy`, `PUT /users/me/notifications`, `PUT /users/me/theme`
 - `GET /users/me/notifications`, `POST /users/me/notifications/read`
-- `POST /files/upload`, `POST /files/upload/multiple`, `GET /files/`, `GET /files/{file_id}`, `DELETE /files/{file_id}`
+- `POST /files/upload`, `POST /files/upload/multiple`, `GET /files/`, `GET /files/{file_id}`, `DELETE /files/{file_id}`, `POST /files/cleanup`
+- `POST /graphql` — GraphQL API (`me`, `chats`, `messages`, `stats`, `createChat`, `sendMessage`)
 - `GET /groups`, `POST /groups`, `POST /groups/{group_id}/members`, `DELETE /groups/{group_id}/members/{user_id}`
-- `GET /admin/users`, `PUT /admin/users/{user_id}/role`, `POST /admin/users/{user_id}/block`, `DELETE /admin/users/{user_id}/sessions`, `GET /admin/audit`, `GET /admin/stats`, `POST /admin/cache/clear`
-- `GET /webhooks`, `POST /webhooks`, `DELETE /webhooks/{id}`
+- `GET /admin/users`, `PUT /admin/users/{user_id}/role`, `POST /admin/users/{user_id}/block`, `DELETE /admin/users/{user_id}/sessions`
+- `GET /admin/audit`, `GET /admin/audit/export`, `GET /admin/logs`, `GET /admin/stats`
+- `POST /admin/cache/clear`, `POST /admin/cache/flush`
+- `GET /admin/backup`, `GET /admin/backups`, `POST /admin/backup`, `POST /admin/backup/restore`
+- `GET /webhooks`, `POST /webhooks`, `DELETE /webhooks/{id}`, `GET /webhooks/{id}/deliveries`  
+  Поддерживаемые события: `new_message`, `member_added`, `chat_created`, `file_uploaded`, `file_deleted`, `security_alert`, `system_error`
 - `GET /health`, `GET /metrics`, `WS /ws`

@@ -4,10 +4,18 @@ import {
   requireAdmin,
   requireUser,
   sanitizeText,
+  validateEmail,
   type AuthenticatedRequest,
 } from './auth.ts';
-import { cacheClear } from './cache.ts';
-import { logAction, recentAudit } from './logging.ts';
+import {
+  exportStoreSnapshot,
+  listBackupSnapshots,
+  loadBackupSnapshotFromDisk,
+  restoreStoreSnapshot,
+  saveBackupSnapshotToDisk,
+} from './backup.ts';
+import { cacheClear, flushWriteBehind } from './cache.ts';
+import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
 import { db, nowIso } from './store.ts';
 
 export const usersRouter = Router();
@@ -47,7 +55,7 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       changed = true;
     }
     if (req.body?.email !== undefined) {
-      user.email = req.body.email ? sanitizeText(String(req.body.email)) : null;
+      user.email = req.body.email ? validateEmail(String(req.body.email)) : null;
       changed = true;
     }
     if (req.body?.phone !== undefined) {
@@ -346,4 +354,58 @@ usersRouter.post('/admin/cache/clear', requireAdmin, (req: AuthenticatedRequest,
   const cleared = cacheClear();
   logAction(req.userId!, 'cache_cleared', `entries=${cleared}`, req.ip || '');
   res.json({ cleared });
+});
+
+usersRouter.post('/admin/cache/flush', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const flushed = flushWriteBehind();
+  logAction(req.userId!, 'cache_flushed', `entries=${flushed}`, req.ip || '');
+  res.json({ flushed });
+});
+
+usersRouter.get('/admin/logs', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const limit = Math.min(500, Math.max(1, Number(req.query.limit || 100)));
+  res.json({ lines: readRecentLogLines(limit) });
+});
+
+usersRouter.get('/admin/audit/export', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  const entries = recentAudit(5000);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="krug_audit_backup.json"');
+  res.send(JSON.stringify({ exported_at: nowIso(), count: entries.length, entries }, null, 2));
+});
+
+usersRouter.get('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const snapshot = exportStoreSnapshot();
+  logAction(req.userId!, 'backup_exported', `users=${db.users.size} chats=${db.chats.size}`, req.ip || '');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="krug_snapshot_backup.json"');
+  res.send(JSON.stringify(snapshot, null, 2));
+});
+
+usersRouter.get('/admin/backups', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ backups: listBackupSnapshots() });
+});
+
+usersRouter.post('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const info = saveBackupSnapshotToDisk();
+    logAction(req.userId!, 'backup_saved', `file=${info.filename} bytes=${info.bytes}`, req.ip || '');
+    res.json(info);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания резервной копии' });
+  }
+});
+
+usersRouter.post('/admin/backup/restore', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    let payload: unknown = req.body?.snapshot;
+    if (!payload && req.body?.filename) {
+      payload = loadBackupSnapshotFromDisk(String(req.body.filename));
+    }
+    const result = restoreStoreSnapshot(payload);
+    logAction(req.userId!, 'backup_restored', `users=${result.restored_users} chats=${result.restored_chats}`, req.ip || '');
+    res.json({ message: 'Состояние восстановлено', ...result });
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка восстановления' });
+  }
 });

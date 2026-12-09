@@ -1,49 +1,41 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
-import { db, nowIso, type UserRecord } from './store.ts';
+import {
+  addChatMember,
+  addMessage,
+  db,
+  isChatMember,
+  nowIso,
+  type UserRecord,
+} from './store.ts';
 import { cacheDelete, cacheGet, cacheSet, makeKey } from './cache.ts';
 import { logAction, logSecurityEvent } from './logging.ts';
+import {
+  parsePositiveInt,
+  sanitizeText,
+  validateEmail,
+  validatePasswordStrength,
+  validateUsername,
+} from './validation.ts';
+
+export { sanitizeText, validateUsername, validatePasswordStrength, validateEmail, parsePositiveInt };
 
 export const authRouter = Router();
 
 const SESSION_TTL_MINUTES = Number(process.env.KRUG_JWT_EXPIRE_MINUTES || 30);
 const RATE_LIMIT_WINDOW = 60;
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
+const RATE_LIMIT_IP_MAX_ATTEMPTS = 25;
 const GLOBAL_RATE_LIMIT_MAX = 300;
-const PASSWORD_MIN_LENGTH = 6;
 const TOTP_PERIOD = 30;
 const TOTP_DIGITS = 6;
 const COOKIE_NAME = 'krug_session';
-
-const XSS_PATTERN = /<\s*script|javascript\s*:|on\w+\s*=/i;
-const USERNAME_PATTERN = /^[A-Za-z0-9_.-]{3,32}$/;
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
 export interface AuthenticatedRequest extends Request {
   userId?: number;
   bearerToken?: string;
   authSource?: 'bearer' | 'cookie';
-}
-
-export function sanitizeText(value: string): string {
-  if (XSS_PATTERN.test(value)) {
-    throw new Error('Текст содержит недопустимые HTML/JS конструкции');
-  }
-  return value.trim();
-}
-
-export function validateUsername(username: string): string {
-  if (!USERNAME_PATTERN.test(username)) {
-    throw new Error('Имя пользователя: 3-32 символа, только латиница, цифры, . _ -');
-  }
-  return username;
-}
-
-export function validatePasswordStrength(password: string): string {
-  if (password.length < PASSWORD_MIN_LENGTH) {
-    throw new Error(`Пароль должен быть не короче ${PASSWORD_MIN_LENGTH} символов`);
-  }
-  return password;
 }
 
 export function hashPassword(password: string, salt: string): string {
@@ -309,9 +301,16 @@ export function verifyCsrfToken(userId: number, token: string): boolean {
 
 function isSameOriginMutationAllowed(req: Request): boolean {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
-  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
   const origin = req.headers.origin;
   const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  if (origin && host) {
+    try {
+      if (new URL(origin).host !== host) return false;
+    } catch {
+      return false;
+    }
+  }
+  if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
   if (!origin || !host) return false;
   try {
     return new URL(origin).host === host;
@@ -391,7 +390,7 @@ function ensureWelcomeChatForUser(userId: number): void {
       created_at: now,
       updated_at: now,
     });
-    db.chatMembers.push({
+    addChatMember({
       chat_id: chatId,
       user_id: userId,
       role: 'owner',
@@ -399,7 +398,7 @@ function ensureWelcomeChatForUser(userId: number): void {
       last_read_at: null,
     });
     const msgId = ++db.seq.message;
-    db.messages.set(msgId, {
+    addMessage({
       id: msgId,
       chat_id: chatId,
       sender_id: userId,
@@ -416,8 +415,8 @@ function ensureWelcomeChatForUser(userId: number): void {
     });
   } else {
     const firstChat = db.chats.values().next().value;
-    if (firstChat && !db.chatMembers.some((m) => m.chat_id === firstChat.id && m.user_id === userId)) {
-      db.chatMembers.push({
+    if (firstChat && !isChatMember(firstChat.id, userId)) {
+      addChatMember({
         chat_id: firstChat.id,
         user_id: userId,
         role: 'member',
@@ -441,7 +440,7 @@ authRouter.post('/register', (req: Request, res: Response) => {
   try {
     const username = validateUsername(sanitizeText(String(req.body?.username || '')));
     const password = validatePasswordStrength(String(req.body?.password || ''));
-    const email = req.body?.email ? sanitizeText(String(req.body.email)) : null;
+    const email = req.body?.email ? validateEmail(String(req.body.email)) : null;
 
     if (db.usersByUsername.has(username)) {
       res.status(400).json({ detail: 'Пользователь с таким именем уже существует' });
@@ -496,7 +495,7 @@ authRouter.post('/login', (req: Request, res: Response) => {
   const totpInput = req.body?.totp_code ? String(req.body.totp_code).trim() : '';
   const ip = req.ip || '';
 
-  if (rateLimitCheck(`login:${username}`)) {
+  if (rateLimitCheck(`login:${username}`) || rateLimitCheck(`login_ip:${ip}`, RATE_LIMIT_IP_MAX_ATTEMPTS)) {
     logSecurityEvent('bruteforce_blocked', `username=${username}`, null, ip);
     res.status(429).json({ detail: 'Слишком много попыток входа. Подождите минуту.' });
     return;
@@ -541,11 +540,19 @@ authRouter.post('/login', (req: Request, res: Response) => {
 });
 
 authRouter.post('/logout', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
   if (req.bearerToken) {
     destroySession(req.bearerToken);
   }
+  const now = Date.now();
+  const hasOtherSessions = Array.from(db.sessions.values()).some(
+    (s) => s.user_id === userId && s.expires_at > now
+  );
+  if (!hasOtherSessions) {
+    db.presence.set(userId, { user_id: userId, is_online: 0, last_seen_at: nowIso() });
+  }
   clearSessionCookie(req, res);
-  logAction(req.userId!, 'logout', '', req.ip || '');
+  logAction(userId, 'logout', '', req.ip || '');
   res.json({ message: 'Выход выполнен успешно' });
 });
 
@@ -673,6 +680,17 @@ authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Re
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
+  }
+  if (user.two_factor_enabled) {
+    const password = String(req.body?.password || '');
+    const code = String(req.query.code || req.body?.code || '').trim();
+    const passwordOk = password ? verifyPassword(password, user.password_hash, user.salt) : false;
+    const totpOk = code && user.two_factor_secret ? verifyTotp(user.two_factor_secret, code) : false;
+    if (!passwordOk && !totpOk) {
+      logSecurityEvent('failed_2fa_disable', `username=${user.username}`, user.id, req.ip || '');
+      res.status(403).json({ detail: 'Для отключения 2FA подтвердите пароль или текущий 6-значный код' });
+      return;
+    }
   }
   user.two_factor_enabled = 0;
   user.two_factor_secret = null;

@@ -10,7 +10,7 @@
 ### 19.2 Типы кэша
 - [x] In-memory кэш (`src/cache.ts`)
 - [ ] Внешний Redis-сервер (замокан in-memory интерфейсом `redis`)
-- [ ] Файловый кэш
+- [x] Файловый кэш (JSON-сегменты на диске с проверкой путей в `src/cache.ts`)
 
 ### 19.3 Управление кэшем
 - [x] Очистка кэша (`POST /admin/cache/clear`)
@@ -19,12 +19,12 @@
 
 ### 19.4 Стратегии кэширования
 - [x] Cache-aside
-- [ ] Write-through
-- [ ] Write-behind
+- [x] Write-through (`cacheWriteThrough`)
+- [x] Write-behind (`cacheWriteBehind`, `flushWriteBehind`, `POST /admin/cache/flush`)
 
 ### 19.5 Мониторинг кэша
 - [x] Статистика использования кэша (`hits`, `misses`, `sets`, `invalidations`)
 - [x] Эффективность кэширования (`hit_rate_percent`)
 - [x] Отображение в админ-панели
 
-## Статус: ОСНОВНОЙ ФУНКЦИОНАЛ РЕАЛИЗОВАН
+## Статус: ВЫПОЛНЕНА (IN-MEMORY + ФАЙЛОВЫЙ КЭШ И ВСЕ СТРАТЕГИИ)

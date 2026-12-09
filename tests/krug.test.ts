@@ -160,6 +160,9 @@ describe('Krug Full API & Security Suite', () => {
     });
     assert.equal(loginWithCode.status, 200);
     aliceToken = String(loginWithCode.data.token);
+
+    const disableDenied = await reqJson('/auth/2fa/disable', { method: 'POST', token: aliceToken, body: {} });
+    assert.equal(disableDenied.status, 403);
   });
 
   it('manages chats, members, roles, messages, search, edits, reactions, and bulk delete', async () => {
@@ -258,6 +261,28 @@ describe('Krug Full API & Security Suite', () => {
     assert.equal(bulkDel.status, 200);
     assert.equal(bulkDel.data.deleted, 1);
 
+    // Cross-chat reply_to and foreign file_id must be rejected
+    const foreignChat = await reqJson('/chats/', {
+      method: 'POST',
+      token: aliceToken,
+      body: { kind: 'group', title: 'Private Alice Chat' },
+    });
+    assert.equal(foreignChat.status, 200);
+    const foreignChatId = Number(foreignChat.data.id);
+    const foreignMsg = await reqJson(`/chats/${foreignChatId}/messages`, {
+      method: 'POST',
+      token: aliceToken,
+      body: { body: 'Секрет другого чата' },
+    });
+    assert.equal(foreignMsg.status, 200);
+
+    const crossReply = await reqJson(`/chats/${chatId}/messages`, {
+      method: 'POST',
+      token: bobToken,
+      body: { body: 'Попытка ответа на чужой чат', reply_to: foreignMsg.data.id },
+    });
+    assert.equal(crossReply.status, 400);
+
     // Legacy path alias compatibility
     const legacy = await reqJson('/chats/chats/', { token: aliceToken });
     assert.equal(legacy.status, 200);
@@ -288,27 +313,46 @@ describe('Krug Full API & Security Suite', () => {
     });
     assert.equal(exe.status, 400);
 
-    // Valid upload
+    // Valid compressible encrypted upload
+    const compressibleText = 'Повторяющийся текст для проверки сжатия и шифрования. '.repeat(10);
     const ok = await reqJson(`/files/upload?chat_id=${chatId}`, {
       method: 'POST',
       token: aliceToken,
       body: {
         filename: 'note.txt',
         mime_type: 'text/plain',
-        content_base64: Buffer.from('Привет файл').toString('base64'),
+        content_base64: Buffer.from(compressibleText).toString('base64'),
       },
     });
     assert.equal(ok.status, 200);
+    assert.equal(ok.data.encrypted, true);
+    assert.equal(ok.data.compressed, true);
+    assert.ok(Number(ok.data.stored_size) < Number(ok.data.size));
     fileId = Number(ok.data.id);
 
     const dl = await fetch(`${baseUrl}/files/${fileId}?preview=1`, {
       headers: { Authorization: `Bearer ${bobToken}` },
     });
     assert.equal(dl.status, 200);
-    assert.equal(await dl.text(), 'Привет файл');
+    assert.equal(await dl.text(), compressibleText);
+
+    // Expired file TTL cleanup
+    const exp = await reqJson(`/files/upload?chat_id=${chatId}&ttl_seconds=-1`, {
+      method: 'POST',
+      token: aliceToken,
+      body: {
+        filename: 'temp.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('temp').toString('base64'),
+      },
+    });
+    assert.equal(exp.status, 200);
+    const cleanup = await reqJson('/files/cleanup', { method: 'POST', token: aliceToken });
+    assert.equal(cleanup.status, 200);
+    assert.ok(Number(cleanup.data.removed) >= 1);
   });
 
-  it('enforces SSRF protection on webhooks and provides admin stats, audit, groups, and metrics', async () => {
+  it('enforces SSRF protection on webhooks and provides admin stats, audit, logs, groups, and metrics', async () => {
     const ssrf = await reqJson('/webhooks', {
       method: 'POST',
       token: aliceToken,
@@ -319,9 +363,12 @@ describe('Krug Full API & Security Suite', () => {
     const hook = await reqJson('/webhooks', {
       method: 'POST',
       token: aliceToken,
-      body: { url: 'https://example.com/webhook', event: 'new_message', secret: 's3cr3t' },
+      body: { url: 'https://example.com/webhook', event: 'file_uploaded', secret: 's3cr3t' },
     });
     assert.equal(hook.status, 200);
+
+    const deliveries = await reqJson(`/webhooks/${hook.data.id}/deliveries`, { token: aliceToken });
+    assert.equal(deliveries.status, 200);
 
     const grp = await reqJson('/groups', {
       method: 'POST',
@@ -342,21 +389,99 @@ describe('Krug Full API & Security Suite', () => {
     const audit = await reqJson('/admin/audit', { token: aliceToken });
     assert.equal(audit.status, 200);
     assert.ok((audit.data.entries as unknown[]).length > 0);
+
+    const logs = await reqJson('/admin/logs?limit=10', { token: aliceToken });
+    assert.equal(logs.status, 200);
+    assert.ok(Array.isArray(logs.data.lines));
+
+    const exportRes = await fetch(`${baseUrl}/admin/audit/export`, {
+      headers: { Authorization: `Bearer ${aliceToken}` },
+    });
+    assert.equal(exportRes.status, 200);
+    const exported = await exportRes.json() as { count: number };
+    assert.ok(exported.count > 0);
+
+    // Security alert webhook registration and snapshot backup/restore
+    const secHook = await reqJson('/webhooks', {
+      method: 'POST',
+      token: aliceToken,
+      body: { url: 'https://example.com/alerts', event: 'security_alert' },
+    });
+    assert.equal(secHook.status, 200);
+
+    const backupSave = await reqJson('/admin/backup', { method: 'POST', token: aliceToken });
+    assert.equal(backupSave.status, 200);
+    assert.ok(String(backupSave.data.filename).endsWith('.json'));
+
+    const backupsList = await reqJson('/admin/backups', { token: aliceToken });
+    assert.equal(backupsList.status, 200);
+    assert.ok((backupsList.data.backups as unknown[]).length >= 1);
+
+    const restoreRes = await reqJson('/admin/backup/restore', {
+      method: 'POST',
+      token: aliceToken,
+      body: { filename: backupSave.data.filename },
+    });
+    assert.equal(restoreRes.status, 200);
+    assert.ok(Number(restoreRes.data.restored_users) >= 3);
   });
 
-  it('delivers real-time WebSocket ping/pong and new_message broadcasts', async () => {
+  it('supports authenticated GraphQL queries and mutations with RBAC', async () => {
+    const meQ = await reqJson('/graphql', {
+      method: 'POST',
+      token: aliceToken,
+      body: { query: '{ me { id username role } stats { users_total chats_total } }' },
+    });
+    assert.equal(meQ.status, 200);
+    const data = meQ.data.data as { me: { username: string }; stats: { users_total: number } };
+    assert.equal(data.me.username, 'alice_krug');
+    assert.ok(data.stats.users_total >= 3);
+
+    // Non-admin cannot query stats via GraphQL
+    const denied = await reqJson('/graphql', {
+      method: 'POST',
+      token: bobToken,
+      body: { query: '{ stats { users_total } }' },
+    });
+    assert.ok((denied.data.errors as unknown[]).length > 0);
+
+    // Mutation: sendMessage via GraphQL
+    const mut = await reqJson('/graphql', {
+      method: 'POST',
+      token: bobToken,
+      body: {
+        query: 'mutation($cid: Int!, $b: String!) { sendMessage(chatId: $cid, body: $b) { id body } }',
+        variables: { cid: chatId, b: 'Привет из GraphQL!' },
+      },
+    });
+    assert.equal(mut.status, 200);
+    const mutData = mut.data.data as { sendMessage: { body: string } };
+    assert.equal(mutData.sendMessage.body, 'Привет из GraphQL!');
+  });
+
+  it('delivers real-time WebSocket ping/pong, new_message broadcasts, and enforces chat membership', async () => {
     const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(bobToken)}`);
-    const received: Array<{ event?: string }> = [];
+    const received: Array<{ event?: string; detail?: string }> = [];
 
     await new Promise<void>((resolve, reject) => {
       ws.on('open', () => ws.send(JSON.stringify({ event: 'ping' })));
       ws.on('message', (raw) => {
-        const msg = JSON.parse(raw.toString()) as { event?: string };
+        const msg = JSON.parse(raw.toString()) as { event?: string; detail?: string };
         received.push(msg);
         if (msg.event === 'pong') resolve();
       });
       ws.on('error', reject);
     });
+
+    // Unauthorized chat typing over WS must be rejected
+    const wsAccessErr = new Promise<void>((resolve) => {
+      ws.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString()) as { event?: string };
+        if (msg.event === 'error') resolve();
+      });
+    });
+    ws.send(JSON.stringify({ event: 'typing', chat_id: 999999 }));
+    await wsAccessErr;
 
     const waitBroadcast = new Promise<void>((resolve) => {
       ws.on('message', (raw) => {

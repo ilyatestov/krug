@@ -1,7 +1,7 @@
 import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateSession } from './auth.ts';
-import { db, nowIso } from './store.ts';
+import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store.ts';
 
 const activeConnections = new Map<number, Set<WebSocket>>();
 
@@ -44,13 +44,11 @@ export function getWsConnectionCount(): number {
 }
 
 export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 0): void {
-  const memberIds = db.chatMembers
-    .filter((m) => m.chat_id === chatId)
-    .map((m) => m.user_id);
+  const members = getChatMembers(chatId);
 
-  for (const memberId of memberIds) {
-    if (memberId !== excludeUserId) {
-      sendToUser(memberId, payload);
+  for (const member of members) {
+    if (member.user_id !== excludeUserId) {
+      sendToUser(member.user_id, payload);
     }
   }
 }
@@ -94,15 +92,23 @@ export function attachWebSocket(server: HttpServer): void {
         return;
       }
 
+      const isMemberOrAdmin = (chatId: number) =>
+        db.users.get(userId)?.role === 'admin' || isChatMember(chatId, userId);
+
       if (data.event === 'ping') {
         ws.send(JSON.stringify({ event: 'pong' }));
       } else if (data.event === 'typing' && data.chat_id) {
+        const chatId = Number(data.chat_id);
+        if (!isMemberOrAdmin(chatId)) {
+          ws.send(JSON.stringify({ event: 'error', detail: 'Доступ к чату запрещен' }));
+          return;
+        }
         const sender = db.users.get(userId);
         broadcastChat(
-          Number(data.chat_id),
+          chatId,
           {
             event: 'typing',
-            chat_id: Number(data.chat_id),
+            chat_id: chatId,
             user_id: userId,
             username: sender ? sender.display_name || sender.username : '',
           },
@@ -110,6 +116,10 @@ export function attachWebSocket(server: HttpServer): void {
         );
       } else if (data.event === 'read' && data.chat_id && Array.isArray(data.message_ids)) {
         const chatId = Number(data.chat_id);
+        if (!isMemberOrAdmin(chatId)) {
+          ws.send(JSON.stringify({ event: 'error', detail: 'Доступ к чату запрещен' }));
+          return;
+        }
         const now = nowIso();
         let marked = 0;
         for (const mid of data.message_ids) {
@@ -119,7 +129,7 @@ export function attachWebSocket(server: HttpServer): void {
             marked += 1;
           }
         }
-        const member = db.chatMembers.find((m) => m.chat_id === chatId && m.user_id === userId);
+        const member = getChatMember(chatId, userId);
         if (member) member.last_read_at = now;
         ws.send(JSON.stringify({ event: 'read_ok', marked }));
         broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: data.message_ids }, userId);

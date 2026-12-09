@@ -2,7 +2,24 @@ import { Router, type Response } from 'express';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { cacheDeleteByPrefix, cacheGet, cacheSet, makeKey } from './cache.ts';
 import { logAction } from './logging.ts';
-import { db, nowIso, type ChatRecord, type MessageRecord } from './store.ts';
+import {
+  addChatMember,
+  addMessage,
+  db,
+  deleteChatMessages,
+  getChatMember,
+  getChatMembers,
+  getChatMessages,
+  getMessageReactions,
+  getUserChatIds,
+  isChatMember,
+  nowIso,
+  removeAllChatMembers,
+  removeChatMember,
+  toggleMessageReaction,
+  type ChatRecord,
+  type MessageRecord,
+} from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 import { broadcastChat, notifyNewMessage } from './ws.ts';
 
@@ -10,13 +27,8 @@ export const chatRouter = Router();
 
 const VALID_CHAT_KINDS = new Set(['direct', 'group', 'topic']);
 
-function isUserInChat(chatId: number, userId: number): boolean {
-  return db.chatMembers.some((m) => m.chat_id === chatId && m.user_id === userId);
-}
-
 function getChatRole(chatId: number, userId: number): string | null {
-  const m = db.chatMembers.find((item) => item.chat_id === chatId && item.user_id === userId);
-  return m ? m.role : null;
+  return getChatMember(chatId, userId)?.role ?? null;
 }
 
 function isSystemAdmin(userId: number): boolean {
@@ -24,7 +36,7 @@ function isSystemAdmin(userId: number): boolean {
 }
 
 function ensureChatMember(chatId: number, userId: number, res: Response): boolean {
-  if (!isUserInChat(chatId, userId) && !isSystemAdmin(userId)) {
+  if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
     res.status(403).json({ detail: 'Доступ запрещен' });
     return false;
   }
@@ -45,15 +57,13 @@ function invalidateChatCache(chatId: number): void {
   cacheDeleteByPrefix('chatslist:');
 }
 
-function enrichMessage(m: MessageRecord) {
+export function enrichMessage(m: MessageRecord) {
   const sender = db.users.get(m.sender_id);
   const file = m.file_id ? db.files.get(m.file_id) : undefined;
   const replyMsg = m.reply_to ? db.messages.get(m.reply_to) : undefined;
   const reactionCounts: Record<string, number> = {};
-  for (const r of db.reactions) {
-    if (r.message_id === m.id) {
-      reactionCounts[r.emoji] = (reactionCounts[r.emoji] || 0) + 1;
-    }
+  for (const r of getMessageReactions(m.id)) {
+    reactionCounts[r.emoji] = (reactionCounts[r.emoji] || 0) + 1;
   }
   return {
     ...m,
@@ -61,7 +71,7 @@ function enrichMessage(m: MessageRecord) {
     file: file
       ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
       : null,
-    reply_preview: replyMsg && !replyMsg.is_deleted
+    reply_preview: replyMsg && replyMsg.chat_id === m.chat_id && !replyMsg.is_deleted
       ? { id: replyMsg.id, body: replyMsg.body.slice(0, 80) }
       : null,
     reactions: reactionCounts,
@@ -97,7 +107,7 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
       updated_at: now,
     };
     db.chats.set(chatId, chat);
-    db.chatMembers.push({
+    addChatMember({
       chat_id: chatId,
       user_id: userId,
       role: 'owner',
@@ -106,8 +116,8 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
     });
     for (const uid of memberIds) {
       const targetId = Number(uid);
-      if (targetId !== userId && db.users.has(targetId) && !isUserInChat(chatId, targetId)) {
-        db.chatMembers.push({
+      if (targetId !== userId && db.users.has(targetId) && !isChatMember(chatId, targetId)) {
+        addChatMember({
           chat_id: chatId,
           user_id: targetId,
           role: 'member',
@@ -140,16 +150,15 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
     return;
   }
 
-  const userChatIds = new Set(
-    db.chatMembers.filter((m) => m.user_id === userId).map((m) => m.chat_id)
-  );
-
-  const items = Array.from(db.chats.values()).filter((c) => {
-    if (!userChatIds.has(c.id)) return false;
-    if (c.is_archived !== archived) return false;
-    if (q && !(c.title || '').toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const userChatIds = getUserChatIds(userId);
+  const items: ChatRecord[] = [];
+  for (const cid of userChatIds) {
+    const c = db.chats.get(cid);
+    if (!c) continue;
+    if (c.is_archived !== archived) continue;
+    if (q && !(c.title || '').toLowerCase().includes(q)) continue;
+    items.push(c);
+  }
 
   if (sort === 'title') {
     items.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
@@ -162,7 +171,7 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const total = items.length;
   const paged = items.slice((page - 1) * perPage, page * perPage).map((c) => ({
     chat: c,
-    member_count: db.chatMembers.filter((m) => m.chat_id === c.id).length,
+    member_count: getChatMembers(c.id).length,
   }));
 
   const payload = { items: paged, page, per_page: perPage, total };
@@ -188,20 +197,18 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
     return;
   }
 
-  const members = db.chatMembers
-    .filter((m) => m.chat_id === chatId)
-    .map((m) => {
-      const u = db.users.get(m.user_id);
-      const p = db.presence.get(m.user_id);
-      return {
-        user_id: m.user_id,
-        role: m.role,
-        joined_at: m.joined_at,
-        username: u?.username || '',
-        display_name: u?.display_name || null,
-        is_online: p?.is_online || 0,
-      };
-    });
+  const members = getChatMembers(chatId).map((m) => {
+    const u = db.users.get(m.user_id);
+    const p = db.presence.get(m.user_id);
+    return {
+      user_id: m.user_id,
+      role: m.role,
+      joined_at: m.joined_at,
+      username: u?.username || '',
+      display_name: u?.display_name || null,
+      is_online: p?.is_online || 0,
+    };
+  });
 
   const payload = { ...chat, members };
   cacheSet(cacheKey, payload, 120);
@@ -240,10 +247,8 @@ chatRouter.delete('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Res
   if (!ensureChatAdmin(chatId, userId, res)) return;
 
   db.chats.delete(chatId);
-  db.chatMembers = db.chatMembers.filter((m) => m.chat_id !== chatId);
-  for (const [id, msg] of db.messages.entries()) {
-    if (msg.chat_id === chatId) db.messages.delete(id);
-  }
+  removeAllChatMembers(chatId);
+  deleteChatMessages(chatId);
   invalidateChatCache(chatId);
   logAction(userId, 'chat_deleted', `chat_id=${chatId}`, req.ip || '');
   res.json({ message: 'Чат удален' });
@@ -270,21 +275,19 @@ chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, 
 chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   if (!ensureChatMember(chatId, req.userId!, res)) return;
-  const members = db.chatMembers
-    .filter((m) => m.chat_id === chatId)
-    .map((m) => {
-      const u = db.users.get(m.user_id);
-      const p = db.presence.get(m.user_id);
-      return {
-        user_id: m.user_id,
-        role: m.role,
-        joined_at: m.joined_at,
-        last_read_at: m.last_read_at,
-        username: u?.username || '',
-        display_name: u?.display_name || null,
-        is_online: p?.is_online || 0,
-      };
-    });
+  const members = getChatMembers(chatId).map((m) => {
+    const u = db.users.get(m.user_id);
+    const p = db.presence.get(m.user_id);
+    return {
+      user_id: m.user_id,
+      role: m.role,
+      joined_at: m.joined_at,
+      last_read_at: m.last_read_at,
+      username: u?.username || '',
+      display_name: u?.display_name || null,
+      is_online: p?.is_online || 0,
+    };
+  });
   res.json(members);
 });
 
@@ -298,9 +301,9 @@ chatRouter.post('/:chat_id/members', requireUser, (req: AuthenticatedRequest, re
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  if (!isUserInChat(chatId, targetUserId)) {
+  if (!isChatMember(chatId, targetUserId)) {
     const now = nowIso();
-    db.chatMembers.push({
+    addChatMember({
       chat_id: chatId,
       user_id: targetUserId,
       role,
@@ -333,8 +336,8 @@ chatRouter.put('/:chat_id/members/:target_user_id/role', requireUser, (req: Auth
     res.status(400).json({ detail: 'Роль: admin или member' });
     return;
   }
-  const member = db.chatMembers.find((m) => m.chat_id === chatId && m.user_id === targetUserId && m.role !== 'owner');
-  if (!member) {
+  const member = getChatMember(chatId, targetUserId);
+  if (!member || member.role === 'owner') {
     res.status(404).json({ detail: 'Участник не найден' });
     return;
   }
@@ -357,9 +360,7 @@ chatRouter.delete('/:chat_id/members/:target_user_id', requireUser, (req: Authen
     res.status(400).json({ detail: 'Владелец не может быть удален из чата' });
     return;
   }
-  db.chatMembers = db.chatMembers.filter(
-    (m) => !(m.chat_id === chatId && m.user_id === targetUserId)
-  );
+  removeChatMember(chatId, targetUserId);
   invalidateChatCache(chatId);
   logAction(userId, 'member_removed', `chat_id=${chatId} user=${targetUserId}`, req.ip || '');
   res.json({ message: 'Участник удален' });
@@ -372,6 +373,23 @@ chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, r
 
   try {
     const fileId = req.body?.file_id ? Number(req.body.file_id) : null;
+    if (fileId !== null) {
+      const f = db.files.get(fileId);
+      if (!f || (f.uploader_id !== userId && f.chat_id !== chatId && !isSystemAdmin(userId))) {
+        res.status(403).json({ detail: 'Недопустимый идентификатор вложения' });
+        return;
+      }
+    }
+
+    const replyTo = req.body?.reply_to ? Number(req.body.reply_to) : null;
+    if (replyTo !== null) {
+      const replyTarget = db.messages.get(replyTo);
+      if (!replyTarget || replyTarget.chat_id !== chatId || replyTarget.is_deleted) {
+        res.status(400).json({ detail: 'Целевое сообщение для ответа не найдено в этом чате' });
+        return;
+      }
+    }
+
     const rawBody = String(req.body?.body || '');
     const body = rawBody ? sanitizeText(rawBody) : (fileId ? '📎 Файл' : '');
     if (!body) {
@@ -392,7 +410,7 @@ chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, r
       body,
       msg_type: fileId ? String(req.body?.msg_type || 'file') : String(req.body?.msg_type || 'text'),
       file_id: fileId,
-      reply_to: req.body?.reply_to ? Number(req.body.reply_to) : null,
+      reply_to: replyTo,
       created_at: now,
       edited_at: null,
       read_at: null,
@@ -400,13 +418,13 @@ chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, r
       is_deleted: 0,
       deleted_by: null,
     };
-    db.messages.set(messageId, msg);
+    addMessage(msg);
 
     const chat = db.chats.get(chatId);
     if (chat) chat.updated_at = now;
 
-    for (const m of db.chatMembers) {
-      if (m.chat_id === chatId && m.user_id !== userId) {
+    for (const m of getChatMembers(chatId)) {
+      if (m.user_id !== userId) {
         const memberUser = db.users.get(m.user_id);
         if (!memberUser || memberUser.notify_enabled) {
           db.notifications.push({
@@ -447,18 +465,17 @@ chatRouter.get('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, re
   const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
   const dateTo = req.query.date_to ? String(req.query.date_to) : null;
 
-  const list = Array.from(db.messages.values()).filter((m) => {
-    if (m.chat_id !== chatId || m.is_deleted) return false;
+  const list = getChatMessages(chatId).filter((m) => {
+    if (m.is_deleted) return false;
     if (senderId !== null && m.sender_id !== senderId) return false;
     if (dateFrom && m.created_at < dateFrom) return false;
     if (dateTo && m.created_at > dateTo) return false;
     return true;
   });
 
-  list.sort((a, b) => {
-    const cmp = a.created_at.localeCompare(b.created_at) || a.id - b.id;
-    return order === 'asc' ? cmp : -cmp;
-  });
+  if (order === 'desc') {
+    list.reverse();
+  }
 
   const paged = list.slice(offset, offset + perPage).map(enrichMessage);
   res.json(paged);
@@ -475,9 +492,9 @@ chatRouter.get('/:chat_id/messages/search', requireUser, (req: AuthenticatedRequ
     return;
   }
 
-  const matched = Array.from(db.messages.values())
-    .filter((m) => m.chat_id === chatId && !m.is_deleted && m.body.toLowerCase().includes(query))
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
+  const matched = getChatMessages(chatId)
+    .filter((m) => !m.is_deleted && m.body.toLowerCase().includes(query))
+    .reverse()
     .slice(0, 1000)
     .map((m) => ({
       ...enrichMessage(m),
@@ -609,7 +626,7 @@ chatRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedReque
       marked += 1;
     }
   }
-  const member = db.chatMembers.find((m) => m.chat_id === chatId && m.user_id === userId);
+  const member = getChatMember(chatId, userId);
   if (member) member.last_read_at = now;
   if (marked > 0) {
     broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: ids }, userId);
@@ -633,14 +650,7 @@ chatRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: A
     res.status(400).json({ detail: 'Укажите emoji' });
     return;
   }
-  const existingIdx = db.reactions.findIndex(
-    (r) => r.message_id === messageId && r.user_id === userId && r.emoji === emoji
-  );
-  if (existingIdx >= 0) {
-    db.reactions.splice(existingIdx, 1);
-  } else {
-    db.reactions.push({ message_id: messageId, user_id: userId, emoji, created_at: nowIso() });
-  }
+  toggleMessageReaction(messageId, userId, emoji);
   const enriched = enrichMessage(msg);
   broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
   res.json({ message: 'Реакция обновлена', reactions: enriched.reactions });

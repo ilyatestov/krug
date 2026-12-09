@@ -8,7 +8,9 @@
   let replyToMsg = null;
   let ws = null;
   let typingTimer = null;
+  let lastTypingSentAt = 0;
   let offlineQueue = [];
+  let renderMetrics = { chatsMs: 0, messagesMs: 0 };
 
   const $ = (id) => document.getElementById(id);
   const authSection = $("auth");
@@ -261,6 +263,9 @@
   }
 
   function renderChatList() {
+    if (typeof performance !== "undefined" && performance.mark) {
+      performance.mark("krug:renderChats:start");
+    }
     chatlistEl.innerHTML = "";
     if (chats.length === 0) {
       const empty = document.createElement("div");
@@ -290,6 +295,13 @@
       div.append(titleRow, sub);
       div.addEventListener("click", () => selectChat(c.id));
       chatlistEl.appendChild(div);
+    }
+    if (typeof performance !== "undefined" && performance.mark && performance.measure) {
+      performance.mark("krug:renderChats:end");
+      try {
+        const m = performance.measure("krug:renderChats", "krug:renderChats:start", "krug:renderChats:end");
+        renderMetrics.chatsMs = m.duration;
+      } catch {}
     }
   }
 
@@ -321,6 +333,9 @@
   async function loadMessages(chatId) {
     try {
       const rows = await api(`/chats/${chatId}/messages?order=asc&per_page=100`);
+      if (typeof performance !== "undefined" && performance.mark) {
+        performance.mark("krug:renderMessages:start");
+      }
       messagesEl.innerHTML = "";
       const toMark = [];
       for (const m of rows) {
@@ -328,6 +343,13 @@
         if (!m.read_at && currentUser && m.sender_id !== currentUser.id) {
           toMark.push(m.id);
         }
+      }
+      if (typeof performance !== "undefined" && performance.mark && performance.measure) {
+        performance.mark("krug:renderMessages:end");
+        try {
+          const m = performance.measure("krug:renderMessages", "krug:renderMessages:start", "krug:renderMessages:end");
+          renderMetrics.messagesMs = m.duration;
+        } catch {}
       }
       if (toMark.length > 0) markRead(toMark);
       messagesEl.scrollTop = messagesEl.scrollHeight;
@@ -603,7 +625,9 @@
   });
 
   msgInput.addEventListener("input", () => {
-    if (ws && ws.readyState === WebSocket.OPEN && currentChatId) {
+    const now = Date.now();
+    if (ws && ws.readyState === WebSocket.OPEN && currentChatId && now - lastTypingSentAt >= 1200) {
+      lastTypingSentAt = now;
       ws.send(JSON.stringify({ event: "typing", chat_id: currentChatId }));
     }
   });
@@ -780,7 +804,12 @@
     });
   });
 
-  newChatBtn.addEventListener("click", () => {
+  newChatBtn.addEventListener("click", async () => {
+    let dirUsers = [];
+    try {
+      const dir = await api("/users");
+      dirUsers = (dir.users || []).filter((u) => currentUser && u.id !== currentUser.id);
+    } catch {}
     openModal("Новый чат", (body) => {
       const stack = document.createElement("div");
       stack.className = "stack";
@@ -795,6 +824,30 @@
       titleInput.placeholder = "Название чата";
       const topicInput = document.createElement("input");
       topicInput.placeholder = "Тема (необязательно)";
+
+      const pickedIds = new Set();
+      let membersBox = null;
+      if (dirUsers.length > 0) {
+        membersBox = document.createElement("div");
+        membersBox.className = "stack";
+        const mLbl = document.createElement("label");
+        mLbl.textContent = "Пригласить участников";
+        membersBox.appendChild(mLbl);
+        for (const u of dirUsers.slice(0, 10)) {
+          const lbl = document.createElement("label");
+          lbl.className = "row";
+          const chk = document.createElement("input");
+          chk.type = "checkbox";
+          chk.style.width = "auto";
+          chk.addEventListener("change", () => {
+            if (chk.checked) pickedIds.add(u.id);
+            else pickedIds.delete(u.id);
+          });
+          lbl.append(chk, document.createTextNode(u.display_name || u.username));
+          membersBox.appendChild(lbl);
+        }
+      }
+
       const errP = document.createElement("div");
       errP.style.cssText = "color:var(--danger);font-size:.85rem";
       const createBtn = document.createElement("button");
@@ -813,6 +866,7 @@
               kind: kindSel.value,
               title,
               topic: topicInput.value.trim() || undefined,
+              member_ids: Array.from(pickedIds),
             }),
           });
           closeModal();
@@ -822,7 +876,9 @@
           errP.textContent = err.message;
         }
       });
-      stack.append(kindSel, titleInput, topicInput, errP, createBtn);
+      stack.append(kindSel, titleInput, topicInput);
+      if (membersBox) stack.appendChild(membersBox);
+      stack.append(errP, createBtn);
       body.appendChild(stack);
       titleInput.focus();
     });
@@ -922,9 +978,28 @@
       tfaBtn.textContent = me.two_factor_enabled ? "Отключить 2FA" : "Настроить 2FA";
       tfaBtn.addEventListener("click", async () => {
         if (me.two_factor_enabled) {
-          await api("/auth/2fa/disable", { method: "POST" });
-          showToast("2FA отключена");
-          closeModal();
+          openModal("Отключение 2FA", (b2) => {
+            const s2 = document.createElement("div");
+            s2.className = "stack";
+            const hint = document.createElement("div");
+            hint.style.fontSize = ".85rem";
+            hint.textContent = "Введите текущий 6-значный код 2FA или пароль аккаунта:";
+            const inp = document.createElement("input");
+            inp.placeholder = "Код 2FA (6 цифр) или пароль";
+            const disBtn = document.createElement("button");
+            disBtn.type = "button";
+            disBtn.className = "danger";
+            disBtn.textContent = "Подтвердить отключение";
+            disBtn.addEventListener("click", async () => {
+              const val = inp.value.trim();
+              const payload = /^\d{6}$/.test(val) ? { code: val } : { password: val };
+              await api("/auth/2fa/disable", { method: "POST", body: JSON.stringify(payload) });
+              showToast("2FA отключена");
+              closeModal();
+            });
+            s2.append(hint, inp, disBtn);
+            b2.appendChild(s2);
+          });
         } else {
           const setup = await api("/auth/2fa/setup", { method: "POST" });
           openModal("Настройка 2FA (TOTP)", (b2) => {
@@ -996,11 +1071,13 @@
 
   adminBtn.addEventListener("click", async () => {
     try {
-      const [stats, usersData, metricsData, auditData] = await Promise.all([
+      const [stats, usersData, metricsData, auditData, hooksData, logsData] = await Promise.all([
         api("/admin/stats"),
         api("/admin/users"),
         api("/metrics"),
         api("/admin/audit?limit=15"),
+        api("/webhooks"),
+        api("/admin/logs?limit=15"),
       ]);
       openModal("Панель администратора", (body) => {
         const stack = document.createElement("div");
@@ -1010,8 +1087,11 @@
         statCard.textContent = `Пользователи: ${stats.users_total} (онлайн: ${stats.users_online}) · Чаты: ${stats.chats_total} · Сообщения: ${stats.messages_total} · Файлы: ${stats.files_total}`;
         const cacheCard = document.createElement("div");
         cacheCard.className = "card-item";
-        cacheCard.textContent = `Кэш: hits=${metricsData.cache.hits}, misses=${metricsData.cache.misses}, hit_rate=${metricsData.cache.hit_rate_percent}% · Запросы: ${metricsData.metrics.counters.requests_total || 0}`;
+        cacheCard.textContent = `Кэш: hits=${metricsData.cache.hits}, misses=${metricsData.cache.misses}, hit_rate=${metricsData.cache.hit_rate_percent}% · Запросы: ${metricsData.metrics.counters.requests_total || 0} · RAM: ${metricsData.metrics.memory_mb.heap_used} МБ · Рендер: ${renderMetrics.messagesMs.toFixed(1)} мс`;
 
+        const toolsRow = document.createElement("div");
+        toolsRow.className = "row";
+        toolsRow.style.flexWrap = "wrap";
         const clrBtn = document.createElement("button");
         clrBtn.type = "button";
         clrBtn.className = "secondary sm";
@@ -1021,9 +1101,47 @@
           showToast("Кэш очищен");
         });
 
+        const fileClrBtn = document.createElement("button");
+        fileClrBtn.type = "button";
+        fileClrBtn.className = "secondary sm";
+        fileClrBtn.textContent = "Очистить старые файлы";
+        fileClrBtn.addEventListener("click", async () => {
+          const r = await api("/files/cleanup", { method: "POST" });
+          showToast(`Удалено файлов: ${r.removed}`);
+        });
+
+        const exportBtn = document.createElement("button");
+        exportBtn.type = "button";
+        exportBtn.className = "secondary sm";
+        exportBtn.textContent = "Экспорт аудита";
+        exportBtn.addEventListener("click", async () => {
+          const res = await fetch("/admin/audit/export", {
+            headers: inMemoryToken ? { Authorization: `Bearer ${inMemoryToken}` } : {},
+            credentials: "same-origin",
+          });
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "krug_audit_backup.json";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+        });
+        const backupBtn = document.createElement("button");
+        backupBtn.type = "button";
+        backupBtn.className = "secondary sm";
+        backupBtn.textContent = "Снимок БД";
+        backupBtn.addEventListener("click", async () => {
+          const saved = await api("/admin/backup", { method: "POST" });
+          showToast(`Сохранено: ${saved.filename}`);
+        });
+        toolsRow.append(clrBtn, fileClrBtn, exportBtn, backupBtn);
+
         const usersTitle = document.createElement("b");
         usersTitle.textContent = "Пользователи";
-        stack.append(statCard, cacheCard, clrBtn, usersTitle);
+        stack.append(statCard, cacheCard, toolsRow, usersTitle);
 
         for (const u of usersData.items || []) {
           const row = document.createElement("div");
@@ -1047,14 +1165,49 @@
           stack.appendChild(row);
         }
 
+        const hookTitle = document.createElement("b");
+        hookTitle.textContent = `Вебхуки (${(hooksData.webhooks || []).length})`;
+        stack.appendChild(hookTitle);
+        for (const h of hooksData.webhooks || []) {
+          const row = document.createElement("div");
+          row.className = "card-item row";
+          row.style.justifyContent = "space-between";
+          const txt = document.createElement("span");
+          txt.textContent = `${h.event} → ${h.url}`;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "danger sm";
+          del.textContent = "✕";
+          del.addEventListener("click", async () => {
+            await api(`/webhooks/${h.id}`, { method: "DELETE" });
+            closeModal();
+            adminBtn.click();
+          });
+          row.append(txt, del);
+          stack.appendChild(row);
+        }
+
         const audTitle = document.createElement("b");
         audTitle.textContent = "Последние события аудита";
         stack.appendChild(audTitle);
-        for (const a of (auditData.entries || []).slice(0, 8)) {
+        for (const a of (auditData.entries || []).slice(0, 6)) {
           const card = document.createElement("div");
           card.className = "card-item";
           card.textContent = `${formatTime(a.created_at)} · ${a.action} ${a.details || ""}`;
           stack.appendChild(card);
+        }
+
+        if (logsData.lines && logsData.lines.length > 0) {
+          const logTitle = document.createElement("b");
+          logTitle.textContent = "Серверные логи (последние)";
+          stack.appendChild(logTitle);
+          for (const line of logsData.lines.slice(0, 5)) {
+            const card = document.createElement("div");
+            card.className = "card-item";
+            card.style.fontSize = ".76rem";
+            card.textContent = line;
+            stack.appendChild(card);
+          }
         }
         body.appendChild(stack);
       });
@@ -1078,6 +1231,10 @@
       msgSearchInput.focus();
     }
   });
+
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
 
   // Check existing cookie session on load
   initSession();

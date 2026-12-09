@@ -4,12 +4,14 @@ import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import { authRouter, globalRateLimiter, requireAdmin } from './src/auth.ts';
+import { startAutomaticBackupScheduler } from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
 import { chatRouter } from './src/chat.ts';
 import { filesRouter } from './src/files.ts';
-import { metricsCollector } from './src/logging.ts';
+import { graphqlRouter } from './src/graphql.ts';
+import { logAction, metricsCollector } from './src/logging.ts';
 import { usersRouter } from './src/users.ts';
-import { webhooksRouter } from './src/webhooks.ts';
+import { dispatchWebhook, webhooksRouter } from './src/webhooks.ts';
 import { attachWebSocket, getWsConnectionCount } from './src/ws.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -85,6 +87,7 @@ export function createApp() {
   app.use('/chats', chatRouter);
   app.use('/files', filesRouter);
   app.use('/webhooks', webhooksRouter);
+  app.use('/graphql', graphqlRouter);
   app.use(usersRouter);
 
   // Health, API root, and metrics endpoints
@@ -121,6 +124,15 @@ export function createApp() {
     res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
   });
 
+  app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Internal server error';
+    logAction(null, 'system_error', `${req.method} ${req.path}: ${message}`, req.ip || '');
+    dispatchWebhook('system_error', { method: req.method, path: req.path, message });
+    if (!res.headersSent) {
+      res.status(500).json({ detail: 'Внутренняя ошибка сервера' });
+    }
+  });
+
   return app;
 }
 
@@ -131,6 +143,7 @@ if (isMain) {
   const app = createApp();
   const server = http.createServer(app);
   attachWebSocket(server);
+  startAutomaticBackupScheduler();
 
   server.listen(PORT, HOST, () => {
     console.log(`Krug server listening on http://${HOST}:${PORT}`);

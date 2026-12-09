@@ -1,4 +1,45 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { db, nowIso, type AuditLogRecord } from './store.ts';
+
+const LOG_DIR = path.resolve(process.env.KRUG_LOG_DIR || path.join(os.tmpdir(), 'krug-logs'));
+const MAIN_LOG_FILE = path.join(LOG_DIR, 'krug.log');
+const MAX_LOG_BYTES = 1024 * 1024; // 1 MB rotation
+const MAX_ROTATED = 3;
+
+let logDirReady = false;
+
+function writeRotatingLog(line: string): void {
+  try {
+    if (!logDirReady) {
+      fs.mkdirSync(LOG_DIR, { recursive: true });
+      logDirReady = true;
+    }
+    if (fs.existsSync(MAIN_LOG_FILE) && fs.statSync(MAIN_LOG_FILE).size >= MAX_LOG_BYTES) {
+      for (let i = MAX_ROTATED; i >= 1; i--) {
+        const src = i === 1 ? MAIN_LOG_FILE : `${MAIN_LOG_FILE}.${i - 1}`;
+        const dst = `${MAIN_LOG_FILE}.${i}`;
+        if (fs.existsSync(src)) {
+          fs.renameSync(src, dst);
+        }
+      }
+    }
+    fs.appendFileSync(MAIN_LOG_FILE, `${line}\n`, 'utf-8');
+  } catch {
+    logDirReady = false;
+  }
+}
+
+export function readRecentLogLines(limit = 100): string[] {
+  try {
+    if (!fs.existsSync(MAIN_LOG_FILE)) return [];
+    const lines = fs.readFileSync(MAIN_LOG_FILE, 'utf-8').trim().split('\n');
+    return lines.slice(-Math.min(500, Math.max(1, limit))).reverse();
+  } catch {
+    return [];
+  }
+}
 
 class MetricsCollector {
   private counters = new Map<string, number>();
@@ -6,8 +47,8 @@ class MetricsCollector {
   private startedAt = Date.now();
   private readonly windowSize = 1000;
 
-  recordRequest(method: string, path: string, statusCode: number, durationMs: number): void {
-    const key = `${method} ${path}`;
+  recordRequest(method: string, pathStr: string, statusCode: number, durationMs: number): void {
+    const key = `${method} ${pathStr}`;
     this.counters.set('requests_total', (this.counters.get('requests_total') || 0) + 1);
     const statusKey = `status_${statusCode}`;
     this.counters.set(statusKey, (this.counters.get(statusKey) || 0) + 1);
@@ -77,7 +118,15 @@ export function logAction(
   if (db.auditLog.length > 5000) {
     db.auditLog.shift();
   }
+  writeRotatingLog(`${entry.created_at} | INFO | user=${userId ?? '-'} | action=${action} | ${details} | ip=${ipAddress}`);
   return entry;
+}
+
+type AlertDispatcher = (event: string, payload: unknown) => void;
+let alertDispatcher: AlertDispatcher | null = null;
+
+export function registerAlertDispatcher(fn: AlertDispatcher): void {
+  alertDispatcher = fn;
 }
 
 export function logSecurityEvent(
@@ -86,7 +135,22 @@ export function logSecurityEvent(
   userId: number | null = null,
   ipAddress = ''
 ): AuditLogRecord {
-  return logAction(userId, `security:${event}`, details, ipAddress);
+  writeRotatingLog(`${nowIso()} | SECURITY | user=${userId ?? '-'} | event=${event} | ${details} | ip=${ipAddress}`);
+  const entry = logAction(userId, `security:${event}`, details, ipAddress);
+  if (alertDispatcher) {
+    try {
+      alertDispatcher('security_alert', {
+        event,
+        details,
+        user_id: userId,
+        ip_address: ipAddress,
+        timestamp: entry.created_at,
+      });
+    } catch {
+      // Alert dispatch failures must not break request flow
+    }
+  }
+  return entry;
 }
 
 export function recentAudit(limit = 100, userId?: number): AuditLogRecord[] {
