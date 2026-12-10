@@ -5,7 +5,9 @@ import { Router, type Response } from 'express';
 import multer from 'multer';
 import { requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
 import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
+import { deleteFileInDb, syncFile } from './db/repository.ts';
 import { logAction } from './logging.ts';
+import { deleteEncryptedObject, getEncryptedObject, getStorageDriver, putEncryptedObject } from './storage.ts';
 import { db, isChatMember, nowIso } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 
@@ -73,7 +75,7 @@ function decryptBuffer(encrypted: Buffer, iv: Buffer, authTag: Buffer): Buffer {
   return Buffer.concat([decipher.update(encrypted), decipher.final()]);
 }
 
-function storeUploadedBuffer(
+async function storeUploadedBuffer(
   userId: number,
   originalName: string,
   mimeType: string,
@@ -100,6 +102,12 @@ function storeUploadedBuffer(
   const { encrypted, iv, authTag } = encryptBuffer(payloadToEncrypt);
 
   const id = ++db.seq.file;
+  const storageKey = `file_${id}_${checksum.slice(0, 12)}.enc`;
+  const driver = getStorageDriver();
+  if (driver !== 'memory') {
+    await putEncryptedObject(storageKey, encrypted);
+  }
+
   const record = {
     id,
     uploader_id: userId,
@@ -119,6 +127,7 @@ function storeUploadedBuffer(
     expires_at: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null,
   };
   db.files.set(id, record);
+  syncFile(record, driver === 'memory' ? null : storageKey);
   const info = {
     id: record.id,
     filename: record.filename,
@@ -129,6 +138,7 @@ function storeUploadedBuffer(
     encrypted: record.encrypted,
     checksum: record.checksum,
     chat_id: record.chat_id,
+    storage_driver: driver,
   };
   dispatchWebhook('file_uploaded', info);
   return info;
@@ -140,6 +150,8 @@ export function pruneExpiredFiles(): number {
   for (const [id, file] of db.files.entries()) {
     if (file.expires_at !== null && file.expires_at <= now) {
       db.files.delete(id);
+      deleteFileInDb(id);
+      void deleteEncryptedObject(`file_${id}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
       cacheDelete(`filedata:${id}`);
       removed += 1;
     }
@@ -147,7 +159,7 @@ export function pruneExpiredFiles(): number {
   return removed;
 }
 
-filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req: AuthenticatedRequest, res: Response) => {
+filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : (req.body?.chat_id !== undefined ? Number(req.body.chat_id) : null);
   const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
@@ -158,14 +170,14 @@ filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req
 
   try {
     if (req.file) {
-      const info = storeUploadedBuffer(userId, req.file.originalname, req.file.mimetype, req.file.buffer, chatId, ttl);
+      const info = await storeUploadedBuffer(userId, req.file.originalname, req.file.mimetype, req.file.buffer, chatId, ttl);
       logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
       res.json(info);
       return;
     }
     if (req.body?.filename && req.body?.content_base64) {
       const buf = Buffer.from(String(req.body.content_base64), 'base64');
-      const info = storeUploadedBuffer(userId, String(req.body.filename), String(req.body.mime_type || 'application/octet-stream'), buf, chatId, ttl);
+      const info = await storeUploadedBuffer(userId, String(req.body.filename), String(req.body.mime_type || 'application/octet-stream'), buf, chatId, ttl);
       logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
       res.json(info);
       return;
@@ -176,7 +188,7 @@ filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), (req
   }
 });
 
-filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('uploads', 10), (req: AuthenticatedRequest, res: Response) => {
+filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('uploads', 10), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
   const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
@@ -186,8 +198,8 @@ filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('upload
   }
   const uploaded = Array.isArray(req.files) ? req.files : [];
   try {
-    const results = uploaded.map((f) =>
-      storeUploadedBuffer(userId, f.originalname, f.mimetype, f.buffer, chatId, ttl)
+    const results = await Promise.all(
+      uploaded.map((f) => storeUploadedBuffer(userId, f.originalname, f.mimetype, f.buffer, chatId, ttl))
     );
     logAction(userId, 'files_uploaded_multiple', `count=${results.length}`, req.ip || '');
     res.json({ files: results });
@@ -231,7 +243,7 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   res.json(items);
 });
 
-filesRouter.get('/:file_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   pruneExpiredFiles();
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
@@ -255,7 +267,12 @@ filesRouter.get('/:file_id', requireUser, (req: AuthenticatedRequest, res: Respo
   const cacheKey = `filedata:${fileId}`;
   let plain = cacheGet<Buffer>(cacheKey);
   if (!plain) {
-    const decrypted = decryptBuffer(file.data, file.iv, file.auth_tag);
+    let encryptedData = file.data;
+    if ((!encryptedData || encryptedData.length === 0) && getStorageDriver() !== 'memory') {
+      const stored = await getEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`);
+      if (stored) encryptedData = stored;
+    }
+    const decrypted = decryptBuffer(encryptedData, file.iv, file.auth_tag);
     plain = file.compressed ? zlib.gunzipSync(decrypted) : decrypted;
     if (plain.length <= 512 * 1024) {
       cacheSet(cacheKey, plain, 120);
@@ -286,6 +303,8 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
     return;
   }
   db.files.delete(fileId);
+  deleteFileInDb(fileId);
+  void deleteEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
   cacheDelete(`filedata:${fileId}`);
   dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
   logAction(userId, 'file_deleted', `file_id=${fileId}`, req.ip || '');

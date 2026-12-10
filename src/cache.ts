@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { RedisRespClient } from './redis.ts';
 
 interface CacheEntry {
   value: unknown;
@@ -12,12 +13,43 @@ const FILE_CACHE_DIR = path.resolve(process.env.KRUG_CACHE_DIR || path.join(os.t
 const store = new Map<string, CacheEntry | number>();
 const writeBehindQueue = new Map<string, { value: unknown; ttlSeconds: number; persist: (v: unknown) => void }>();
 
+let redisClient: RedisRespClient | null = null;
+let configuredRedisUrl = process.env['KRUG_REDIS_URL'] || '';
+
+export function initRedisClient(url = process.env['KRUG_REDIS_URL'] || ''): RedisRespClient | null {
+  configuredRedisUrl = url.trim();
+  if (redisClient) {
+    redisClient.close();
+    redisClient = null;
+  }
+  if (!configuredRedisUrl) return null;
+  try {
+    redisClient = new RedisRespClient(configuredRedisUrl);
+  } catch {
+    redisClient = null;
+  }
+  return redisClient;
+}
+
+if (configuredRedisUrl) {
+  initRedisClient(configuredRedisUrl);
+}
+
+export function getRedisClient(): RedisRespClient | null {
+  return redisClient;
+}
+
+export function isRedisEnabled(): boolean {
+  return Boolean(redisClient);
+}
+
 const statsState = {
   hits: 0,
   misses: 0,
   sets: 0,
   invalidations: 0,
   file_hits: 0,
+  redis_ops: 0,
   write_through_ops: 0,
   write_behind_flushes: 0,
 };
@@ -30,13 +62,54 @@ function safeCachePath(key: string): string | null {
 }
 
 export const redis = {
-  get: async (k: string): Promise<unknown> => cacheGet(k),
+  get: async <T = unknown>(k: string): Promise<T | null> => {
+    if (redisClient) {
+      try {
+        const raw = await redisClient.get(k);
+        statsState.redis_ops += 1;
+        if (raw !== null) {
+          return JSON.parse(raw) as T;
+        }
+      } catch {
+        // Fallback to local cache
+      }
+    }
+    return cacheGet<T>(k);
+  },
   set: async (k: string, v: unknown, ttlSeconds = 300): Promise<string> => {
     cacheSet(k, v, ttlSeconds);
+    if (redisClient) {
+      try {
+        await redisClient.set(k, JSON.stringify(v), ttlSeconds);
+        statsState.redis_ops += 1;
+      } catch {
+        // Non-fatal Redis fallback
+      }
+    }
     return 'OK';
   },
-  del: async (k: string): Promise<boolean> => cacheDelete(k),
-  incr: async (k: string): Promise<number> => {
+  del: async (k: string): Promise<boolean> => {
+    const local = cacheDelete(k);
+    if (redisClient) {
+      try {
+        await redisClient.del(k);
+        statsState.redis_ops += 1;
+      } catch {
+        // Non-fatal Redis fallback
+      }
+    }
+    return local;
+  },
+  incr: async (k: string, ttlSeconds = 60): Promise<number> => {
+    if (redisClient) {
+      try {
+        const n = await redisClient.incr(k, ttlSeconds);
+        statsState.redis_ops += 1;
+        return n;
+      } catch {
+        // Fallback to local counter
+      }
+    }
     const current = store.get(k);
     const n = (typeof current === 'number' ? current : 0) + 1;
     store.set(k, n);
@@ -84,6 +157,15 @@ export function cacheSet(key: string, value: unknown, ttlSeconds = 300, persistT
   const entry: CacheEntry = { value, expiresAt: Date.now() + ttlSeconds * 1000 };
   store.set(key, entry);
   statsState.sets += 1;
+
+  if (redisClient) {
+    void redisClient
+      .set(key, JSON.stringify(value), ttlSeconds)
+      .then(() => {
+        statsState.redis_ops += 1;
+      })
+      .catch(() => {});
+  }
 
   if (persistToFile) {
     const filePath = safeCachePath(key);
@@ -142,6 +224,9 @@ export function flushWriteBehind(): number {
 
 export function cacheDelete(key: string): boolean {
   const existed = store.delete(key);
+  if (redisClient) {
+    void redisClient.del(key).catch(() => {});
+  }
   const filePath = safeCachePath(key);
   if (filePath && fs.existsSync(filePath)) {
     try {
@@ -191,7 +276,8 @@ export function cacheStats() {
     hit_rate_percent: hitRate,
     memory_entries: store.size,
     write_behind_pending: writeBehindQueue.size,
-    backend_redis: false,
+    backend_redis: Boolean(redisClient),
+    redis_connected: Boolean(redisClient?.connected),
     backend_memory: true,
     backend_file: true,
   };

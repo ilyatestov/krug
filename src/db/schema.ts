@@ -1,0 +1,298 @@
+import { relations, sql } from 'drizzle-orm';
+import {
+  boolean,
+  index,
+  integer,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').unique(),
+  username: text('username').notNull().unique(),
+  passwordHash: text('password_hash').notNull(),
+  salt: text('salt').notNull(),
+  role: text('role').notNull().default('member'),
+  displayName: text('display_name'),
+  avatarPath: text('avatar_path'),
+  bio: text('bio'),
+  email: text('email'),
+  phone: text('phone'),
+  privacyShowEmail: integer('privacy_show_email').notNull().default(0),
+  privacyShowPhone: integer('privacy_show_phone').notNull().default(0),
+  privacyOnlineVisible: integer('privacy_online_visible').notNull().default(1),
+  theme: text('theme').notNull().default('light'),
+  notifyEnabled: integer('notify_enabled').notNull().default(1),
+  notifyPush: integer('notify_push').notNull().default(1),
+  notifyEmail: integer('notify_email').notNull().default(0),
+  twoFactorSecret: text('two_factor_secret'),
+  twoFactorEnabled: integer('two_factor_enabled').notNull().default(0),
+  oauthProvider: text('oauth_provider'),
+  oauthSubject: text('oauth_subject'),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+  isActive: integer('is_active').notNull().default(1),
+}, (table) => [index('users_email_idx').on(table.email)]);
+
+export const sessions = pgTable(
+  'sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    ipAddress: text('ip_address').notNull().default(''),
+    userAgent: text('user_agent').notNull().default(''),
+  },
+  (table) => [index('sessions_user_idx').on(table.userId)]
+);
+
+export const chats = pgTable('chats', {
+  id: serial('id').primaryKey(),
+  kind: text('kind').notNull().default('group'),
+  title: text('title'),
+  description: text('description'),
+  topic: text('topic'),
+  isPrivate: integer('is_private').notNull().default(0),
+  isArchived: integer('is_archived').notNull().default(0),
+  createdBy: integer('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }),
+}, (table) => [index('chats_title_idx').on(table.title)]);
+
+export const chatMembers = pgTable(
+  'chat_members',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id')
+      .notNull()
+      .references(() => chats.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull().default('member'),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+    lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex('chat_members_chat_user_uidx').on(table.chatId, table.userId),
+    index('chat_members_user_idx').on(table.userId),
+  ]
+);
+
+export const files = pgTable(
+  'files',
+  {
+    id: serial('id').primaryKey(),
+    uploaderId: integer('uploader_id')
+      .notNull()
+      .references(() => users.id),
+    chatId: integer('chat_id').references(() => chats.id, { onDelete: 'set null' }),
+    filename: text('filename').notNull(),
+    mimeType: text('mime_type').notNull(),
+    size: integer('size').notNull(),
+    storedSize: integer('stored_size').notNull(),
+    compressed: boolean('compressed').notNull().default(false),
+    encrypted: boolean('encrypted').notNull().default(true),
+    ivB64: text('iv_b64').notNull(),
+    authTagB64: text('auth_tag_b64').notNull(),
+    checksum: text('checksum').notNull(),
+    scanStatus: text('scan_status').notNull().default('clean'),
+    storageKey: text('storage_key'),
+    dataB64: text('data_b64'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }),
+  },
+  (table) => [index('files_chat_idx').on(table.chatId)]
+);
+
+export const messages = pgTable(
+  'messages',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id')
+      .notNull()
+      .references(() => chats.id, { onDelete: 'cascade' }),
+    senderId: integer('sender_id')
+      .notNull()
+      .references(() => users.id),
+    body: text('body').notNull(),
+    msgType: text('msg_type').notNull().default('text'),
+    fileId: integer('file_id').references(() => files.id, { onDelete: 'set null' }),
+    replyTo: integer('reply_to'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    editedAt: timestamp('edited_at', { withTimezone: true }),
+    readAt: timestamp('read_at', { withTimezone: true }),
+    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    isDeleted: integer('is_deleted').notNull().default(0),
+    deletedBy: integer('deleted_by'),
+  },
+  (table) => [
+    index('messages_chat_created_idx').on(table.chatId, table.createdAt),
+    index('messages_body_ru_gin_idx').using('gin', sql`to_tsvector('russian', ${table.body})`),
+  ]
+);
+
+export const messageEdits = pgTable(
+  'message_edits',
+  {
+    id: serial('id').primaryKey(),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    oldBody: text('old_body').notNull(),
+    editedAt: timestamp('edited_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('message_edits_msg_idx').on(table.messageId)]
+);
+
+export const reactions = pgTable(
+  'reactions',
+  {
+    id: serial('id').primaryKey(),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    emoji: text('emoji').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('reactions_msg_user_emoji_uidx').on(table.messageId, table.userId, table.emoji)]
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    type: text('type').notNull(),
+    chatId: integer('chat_id'),
+    messageId: integer('message_id'),
+    text: text('text').notNull(),
+    isRead: integer('is_read').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('notifications_user_idx').on(table.userId)]
+);
+
+export const pushSubscriptions = pgTable(
+  'push_subscriptions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    userAgent: text('user_agent').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('push_subscriptions_user_idx').on(table.userId)]
+);
+
+export const userGroups = pgTable('user_groups', {
+  id: serial('id').primaryKey(),
+  name: text('name').notNull().unique(),
+  description: text('description'),
+  createdBy: integer('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const groupMembers = pgTable(
+  'group_members',
+  {
+    id: serial('id').primaryKey(),
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => userGroups.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [uniqueIndex('group_members_group_user_uidx').on(table.groupId, table.userId)]
+);
+
+export const webhooks = pgTable('webhooks', {
+  id: serial('id').primaryKey(),
+  url: text('url').notNull(),
+  event: text('event').notNull(),
+  channel: text('channel').notNull().default('generic'),
+  secret: text('secret'),
+  isActive: integer('is_active').notNull().default(1),
+  createdBy: integer('created_by')
+    .notNull()
+    .references(() => users.id),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const webhookDeliveries = pgTable(
+  'webhook_deliveries',
+  {
+    id: serial('id').primaryKey(),
+    webhookId: integer('webhook_id')
+      .notNull()
+      .references(() => webhooks.id, { onDelete: 'cascade' }),
+    event: text('event').notNull(),
+    statusCode: integer('status_code'),
+    ok: boolean('ok').notNull().default(false),
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('webhook_deliveries_hook_idx').on(table.webhookId)]
+);
+
+export const auditLog = pgTable(
+  'audit_log',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id'),
+    action: text('action').notNull(),
+    details: text('details').notNull().default(''),
+    ipAddress: text('ip_address').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index('audit_log_user_idx').on(table.userId)]
+);
+
+export const schemaMigrations = pgTable('schema_migrations', {
+  version: text('version').primaryKey(),
+  description: text('description').notNull(),
+  appliedAt: timestamp('applied_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const usersRelations = relations(users, ({ many }) => ({
+  sessions: many(sessions),
+  memberships: many(chatMembers),
+  messages: many(messages),
+  notifications: many(notifications),
+  pushSubscriptions: many(pushSubscriptions),
+}));
+
+export const chatsRelations = relations(chats, ({ many }) => ({
+  members: many(chatMembers),
+  messages: many(messages),
+}));
+
+export const messagesRelations = relations(messages, ({ one, many }) => ({
+  chat: one(chats, { fields: [messages.chatId], references: [chats.id] }),
+  sender: one(users, { fields: [messages.senderId], references: [users.id] }),
+  edits: many(messageEdits),
+  reactions: many(reactions),
+}));

@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import { buildSchema, graphql } from 'graphql';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
+import { syncChat, syncChatMember, syncMessage } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   addChatMember,
@@ -144,13 +145,16 @@ graphqlRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Resp
         updated_at: now,
       };
       db.chats.set(id, chat);
-      addChatMember({
+      syncChat(chat);
+      const ownerMember = {
         chat_id: id,
         user_id: userId,
         role: 'owner',
         joined_at: now,
         last_read_at: null,
-      });
+      };
+      addChatMember(ownerMember);
+      syncChatMember(ownerMember);
       logAction(userId, 'graphql_chat_created', `chat_id=${id}`);
       dispatchWebhook('chat_created', chat);
       return chat;
@@ -180,8 +184,12 @@ graphqlRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Resp
         deleted_by: null,
       };
       addMessage(msg);
+      syncMessage(msg);
       const chat = db.chats.get(args.chatId);
-      if (chat) chat.updated_at = now;
+      if (chat) {
+        chat.updated_at = now;
+        syncChat(chat);
+      }
       notifyNewMessage(args.chatId, msg, userId);
       dispatchWebhook('new_message', msg);
       return msg;

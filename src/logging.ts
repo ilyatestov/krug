@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { syncAuditLog } from './db/repository.ts';
 import { db, nowIso, type AuditLogRecord } from './store.ts';
 
 const LOG_DIR = path.resolve(process.env.KRUG_LOG_DIR || path.join(os.tmpdir(), 'krug-logs'));
@@ -115,6 +116,7 @@ export function logAction(
     created_at: nowIso(),
   };
   db.auditLog.push(entry);
+  syncAuditLog(entry);
   if (db.auditLog.length > 5000) {
     db.auditLog.shift();
   }

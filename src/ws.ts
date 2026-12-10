@@ -1,9 +1,15 @@
+import crypto from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateSession } from './auth.ts';
+import { getRedisClient } from './cache.ts';
+import { syncChatMember, syncMessage } from './db/repository.ts';
 import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store.ts';
 
 const activeConnections = new Map<number, Set<WebSocket>>();
+const INSTANCE_ID = crypto.randomUUID();
+const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
+let pubsubSubscribed = false;
 
 function parseCookieToken(cookieHeader: string | undefined): string {
   if (!cookieHeader) return '';
@@ -35,6 +41,40 @@ function sendToUser(userId: number, payload: unknown): void {
   }
 }
 
+function deliverChatLocal(chatId: number, payload: unknown, excludeUserId = 0): void {
+  const members = getChatMembers(chatId);
+  for (const member of members) {
+    if (member.user_id !== excludeUserId) {
+      sendToUser(member.user_id, payload);
+    }
+  }
+}
+
+export function ensureWsPubSubSubscription(): void {
+  const client = getRedisClient();
+  if (!client || pubsubSubscribed) return;
+  pubsubSubscribed = true;
+  void client
+    .subscribe(WS_PUBSUB_CHANNEL, (raw) => {
+      try {
+        const msg = JSON.parse(raw) as {
+          origin?: string;
+          chatId: number;
+          payload: unknown;
+          excludeUserId?: number;
+        };
+        if (msg.origin && msg.origin !== INSTANCE_ID && msg.chatId) {
+          deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
+        }
+      } catch {
+        // Ignore malformed Pub/Sub message
+      }
+    })
+    .catch(() => {
+      pubsubSubscribed = false;
+    });
+}
+
 export function getWsConnectionCount(): number {
   let total = 0;
   for (const set of activeConnections.values()) {
@@ -44,12 +84,15 @@ export function getWsConnectionCount(): number {
 }
 
 export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 0): void {
-  const members = getChatMembers(chatId);
-
-  for (const member of members) {
-    if (member.user_id !== excludeUserId) {
-      sendToUser(member.user_id, payload);
-    }
+  deliverChatLocal(chatId, payload, excludeUserId);
+  const client = getRedisClient();
+  if (client) {
+    void client
+      .publish(
+        WS_PUBSUB_CHANNEL,
+        JSON.stringify({ origin: INSTANCE_ID, chatId, payload, excludeUserId })
+      )
+      .catch(() => {});
   }
 }
 
@@ -59,6 +102,7 @@ export function notifyNewMessage(chatId: number, message: unknown, senderId: num
 
 export function attachWebSocket(server: HttpServer): void {
   const wss = new WebSocketServer({ server, path: '/ws' });
+  ensureWsPubSubSubscription();
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url || '/ws', 'http://localhost');
@@ -81,7 +125,7 @@ export function attachWebSocket(server: HttpServer): void {
       setPresence(userId, true);
     }
 
-    ws.send(JSON.stringify({ event: 'connected', user_id: userId }));
+    ws.send(JSON.stringify({ event: 'connected', user_id: userId, instance_id: INSTANCE_ID }));
 
     ws.on('message', (raw) => {
       let data: { event?: string; chat_id?: number; message_ids?: number[] };
@@ -126,13 +170,21 @@ export function attachWebSocket(server: HttpServer): void {
           const msg = db.messages.get(Number(mid));
           if (msg && msg.chat_id === chatId && !msg.read_at) {
             msg.read_at = now;
+            syncMessage(msg);
             marked += 1;
           }
         }
         const member = getChatMember(chatId, userId);
-        if (member) member.last_read_at = now;
+        if (member) {
+          member.last_read_at = now;
+          syncChatMember(member);
+        }
         ws.send(JSON.stringify({ event: 'read_ok', marked }));
-        broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: data.message_ids }, userId);
+        broadcastChat(
+          chatId,
+          { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: data.message_ids },
+          userId
+        );
       } else {
         ws.send(JSON.stringify({ event: 'error', detail: `Неизвестное событие: ${data.event}` }));
       }

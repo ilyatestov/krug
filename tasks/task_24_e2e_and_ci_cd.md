@@ -4,10 +4,10 @@
 Автоматизировать проверку UI, безопасности, типов и сборки в пайплайне непрерывной интеграции.
 
 ## Подзадачи:
-- [ ] Добавить `Dockerfile` (multi-stage, non-root user) и `docker-compose.yml` для локального запуска с PostgreSQL и Redis
-- [ ] Настроить GitHub Actions pipeline: `npm run lint`, `npm test`, `bun audit`, проверка сборки
-- [ ] Написать E2E-тесты на Playwright (вход, 2FA, создание чата, отправка/редактирование сообщений, вложения, офлайн-очередь, светлая/темная тема)
-- [ ] Настроить автоматический контроль обновлений зависимостей (Dependabot / Renovate)
-- [ ] Добавить генерацию отчета покрытия кода (`c8` / `node --experimental-test-coverage`)
+- [x] Добавить `Dockerfile` (multi-stage, non-root пользователь `krug`) и `docker-compose.yml` (приложение + PostgreSQL 16 + Redis 7)
+- [x] Настроить GitHub Actions pipeline (`.github/workflows/ci.yml`: `npm ci`, `npm run lint`, `npm test`, `npm run test:coverage`, `npm audit --audit-level=high`)
+- [x] Написать E2E-тесты на Playwright (`playwright.config.ts`, `tests/e2e/krug.e2e.spec.ts`) для основных пользовательских сценариев
+- [x] Настроить автоматический контроль обновлений зависимостей (`.github/dependabot.yml`)
+- [x] Добавить генерацию отчета покрытия кода (`npm run test:coverage` на базе `node --experimental-test-coverage`)
 
-## Статус: НОВАЯ ЗАДАЧА
+## Статус: ВЫПОЛНЕНО

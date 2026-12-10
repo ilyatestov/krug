@@ -15,6 +15,7 @@ import {
   saveBackupSnapshotToDisk,
 } from './backup.ts';
 import { cacheClear, flushWriteBehind } from './cache.ts';
+import { syncNotification, syncUser } from './db/repository.ts';
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
 import { db, nowIso } from './store.ts';
 
@@ -66,6 +67,7 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       res.status(400).json({ detail: 'Нет данных для обновления' });
       return;
     }
+    syncUser(user);
     logAction(user.id, 'profile_updated', '', req.ip || '');
     res.json({ message: 'Профиль обновлен' });
   } catch (err) {
@@ -82,6 +84,7 @@ usersRouter.put('/users/me/privacy', requireUser, (req: AuthenticatedRequest, re
   if (req.body?.show_email !== undefined) user.privacy_show_email = req.body.show_email ? 1 : 0;
   if (req.body?.show_phone !== undefined) user.privacy_show_phone = req.body.show_phone ? 1 : 0;
   if (req.body?.online_visible !== undefined) user.privacy_online_visible = req.body.online_visible ? 1 : 0;
+  syncUser(user);
   res.json({ message: 'Настройки приватности сохранены' });
 });
 
@@ -94,6 +97,7 @@ usersRouter.put('/users/me/notifications', requireUser, (req: AuthenticatedReque
   if (req.body?.enabled !== undefined) user.notify_enabled = req.body.enabled ? 1 : 0;
   if (req.body?.push !== undefined) user.notify_push = req.body.push ? 1 : 0;
   if (req.body?.email !== undefined) user.notify_email = req.body.email ? 1 : 0;
+  syncUser(user);
   res.json({ message: 'Настройки уведомлений сохранены' });
 });
 
@@ -104,7 +108,10 @@ usersRouter.put('/users/me/theme', requireUser, (req: AuthenticatedRequest, res:
     return;
   }
   const user = db.users.get(req.userId!);
-  if (user) user.theme = theme;
+  if (user) {
+    user.theme = theme;
+    syncUser(user);
+  }
   res.json({ message: `Тема изменена на ${theme}` });
 });
 
@@ -136,6 +143,7 @@ usersRouter.post('/users/me/notifications/read', requireUser, (req: Authenticate
     if (n.user_id === userId && !n.is_read) {
       if (!ids || ids.includes(n.id)) {
         n.is_read = 1;
+        syncNotification(n);
         count += 1;
       }
     }
@@ -300,6 +308,7 @@ usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedR
     return;
   }
   user.role = role;
+  syncUser(user);
   logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, req.ip || '');
   res.json({ message: `Роль обновлена: ${role}` });
 });
@@ -317,6 +326,7 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: Authenticate
     return;
   }
   user.is_active = 1 - block;
+  syncUser(user);
   if (block) {
     destroyUserSessions(targetId);
   }

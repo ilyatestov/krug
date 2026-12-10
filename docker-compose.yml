@@ -1,0 +1,64 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: krug
+      POSTGRES_USER: krug_user
+      POSTGRES_PASSWORD: krug_dev_password
+    volumes:
+      - krug_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U krug_user -d krug"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - krug_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      HOST: 0.0.0.0
+      SQL_HOST: postgres
+      SQL_PORT: 5432
+      SQL_USER: krug_user
+      SQL_PASSWORD: krug_dev_password
+      SQL_DB_NAME: krug
+      SQL_ADMIN_USER: krug_user
+      SQL_ADMIN_PASSWORD: krug_dev_password
+      KRUG_REDIS_URL: redis://redis:6379/0
+      KRUG_STORAGE_DRIVER: fs
+      KRUG_STORAGE_DIR: /app/data/storage
+      KRUG_CACHE_DIR: /app/data/cache
+      KRUG_LOG_DIR: /app/data/logs
+      KRUG_BACKUP_DIR: /app/data/backups
+      KRUG_SECRET_KEY: ${KRUG_SECRET_KEY:-change-me-in-production-min-32-chars}
+    volumes:
+      - krug_app_data:/app/data
+
+volumes:
+  krug_pg_data:
+  krug_redis_data:
+  krug_app_data:

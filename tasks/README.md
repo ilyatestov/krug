@@ -1,17 +1,22 @@
 # Задачи по развитию проекта "Круг"
 
-## Завершенный этап (Задачи 1–20)
+## Завершенные этапы (Задачи 01–24)
 
-Базовые 20 задач по созданию API, безопасности, производительности, веб-клиента (PWA), логирования, кэширования, файловой подсистемы и документации реализованы и проверены (подробнее см. [REPORT.md](REPORT.md)):
+Базовые и инфраструктурные задачи `01`–`24` полностью реализованы, покрыты автотестами и проверены (подробнее см. [REPORT.md](REPORT.md)):
 
 - `01`–`05`: API эндпоинты, базовая безопасность, оптимизация, функциональность, UI/UX — **выполнено**
 - `06`–`10`: Документация, PWA, веб-интерфейс, тестирование, мониторинг — **выполнено**
 - `11`–`15`: Модульность, расширенная безопасность, REST/GraphQL/Webhooks, пользователи, чаты — **выполнено**
 - `16`–`20`: Сообщения, шифрованная файловая система, логи, гибридный кэш, подготовка к деплою — **выполнено**
+- `21`: Постоянная реляционная СУБД (Cloud SQL PostgreSQL + Drizzle ORM + миграции + GIN FTS) — **выполнено**
+- `22`: Распределенный кэш, rate limiting и WebSocket Pub/Sub на Redis (`src/redis.ts`) + `src/storage.ts` — **выполнено**
+- `23`: OAuth 2.0 / OIDC / Firebase Google Sign-In, Web Push VAPID, SMTP и Slack/Telegram вебхуки — **выполнено**
+- `24`: `Dockerfile`, `docker-compose.yml`, GitHub Actions CI, Dependabot, Playwright E2E и coverage — **выполнено**
 
-## Новые задачи на следующий этап развития (Задачи 21–24)
+## Следующий этап развития и оптимизации (Задачи 25–29)
 
-1. `task_21_database_persistence.md` — Постоянная реляционная СУБД (PostgreSQL / Cloud SQL) и миграции
-2. `task_22_distributed_realtime.md` — Распределенный кэш, rate limiting и WebSocket-кластеризация (Redis)
-3. `task_23_sso_and_notifications.md` — Внешняя аутентификация (OAuth 2.0 / OIDC) и Web Push / SMTP-оповещения
-4. `task_24_e2e_and_ci_cd.md` — Сквозное E2E-тестирование (Playwright), CI/CD и контейнеризация
+- `task_25_async_auth_and_sql_pagination.md` — Неблокирующая криптография (`pbkdf2`/`scrypt`) и прямая SQL-пагинация без полной загрузки в RAM
+- `task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, RFC 8291 Web Push и очереди доставки вебхуков/почты
+- `task_27_security_hardening_and_media.md` — Magic bytes для файлов, потоковое шифрование, валидация продакшн-секретов и OAuth UX
+- `task_28_frontend_architecture_and_ux.md` — Модуляризация фронтенда, виртуализация сообщений, Markdown, pin/forward/mute и офлайн-очередь
+- `task_29_observability_and_dx.md` — Prometheus-метрики, OpenAPI 3.1, `package-lock.json` и расширенный CI/CD с Playwright и Docker

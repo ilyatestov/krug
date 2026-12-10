@@ -7,9 +7,12 @@ import { authRouter, globalRateLimiter, requireAdmin } from './src/auth.ts';
 import { startAutomaticBackupScheduler } from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
 import { chatRouter } from './src/chat.ts';
+import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
 import { filesRouter } from './src/files.ts';
 import { graphqlRouter } from './src/graphql.ts';
 import { logAction, metricsCollector } from './src/logging.ts';
+import { oauthRouter } from './src/oauth.ts';
+import { pushRouter } from './src/push.ts';
 import { usersRouter } from './src/users.ts';
 import { dispatchWebhook, webhooksRouter } from './src/webhooks.ts';
 import { attachWebSocket, getWsConnectionCount } from './src/ws.ts';
@@ -49,6 +52,21 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }));
   app.use(globalRateLimiter);
 
+  // Lazy DB hydration on incoming requests (no eager startup probes)
+  app.use(async (req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/health' || !isDbPersistenceActive()) {
+      next();
+      return;
+    }
+    try {
+      await ensureHydratedFromDb();
+      next();
+    } catch (error) {
+      console.error('Lazy DB hydration failed:', error);
+      res.status(503).json({ detail: 'Сервис временно недоступен. Повторите попытку.' });
+    }
+  });
+
   // Performance metrics middleware
   app.use((req: Request, res: Response, next: NextFunction) => {
     const start = process.hrtime.bigint();
@@ -83,11 +101,13 @@ export function createApp() {
   });
 
   // API routers
+  app.use('/auth', oauthRouter);
   app.use('/auth', authRouter);
   app.use('/chats', chatRouter);
   app.use('/files', filesRouter);
   app.use('/webhooks', webhooksRouter);
   app.use('/graphql', graphqlRouter);
+  app.use(pushRouter);
   app.use(usersRouter);
 
   // Health, API root, and metrics endpoints

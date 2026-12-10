@@ -8,7 +8,18 @@ import {
   nowIso,
   type UserRecord,
 } from './store.ts';
-import { cacheDelete, cacheGet, cacheSet, makeKey } from './cache.ts';
+import { cacheDelete, cacheGet, cacheSet, getRedisClient, makeKey } from './cache.ts';
+import {
+  deleteSessionInDb,
+  deleteUserSessionsInDb,
+  syncChat,
+  syncChatMember,
+  syncMessage,
+  syncSession,
+  syncUser,
+  upsertFirebaseUser,
+} from './db/repository.ts';
+import { adminAuth } from './lib/firebase-admin.ts';
 import { logAction, logSecurityEvent } from './logging.ts';
 import {
   parsePositiveInt,
@@ -155,13 +166,32 @@ function rateLimitCheck(identifier: string, maxAttempts = RATE_LIMIT_MAX_ATTEMPT
   return false;
 }
 
-function rateLimitReset(identifier: string): void {
-  cacheDelete(makeKey('ratelimit', identifier));
+async function rateLimitCheckDistributed(identifier: string, maxAttempts = RATE_LIMIT_MAX_ATTEMPTS): Promise<boolean> {
+  const client = getRedisClient();
+  if (client) {
+    try {
+      const count = await client.incr(`rl:${makeKey('ratelimit', identifier)}`, RATE_LIMIT_WINDOW);
+      return count > maxAttempts;
+    } catch {
+      // Fall back to local cache
+    }
+  }
+  return rateLimitCheck(identifier, maxAttempts);
 }
 
-export function globalRateLimiter(req: Request, res: Response, next: NextFunction): void {
+function rateLimitReset(identifier: string): void {
+  const key = makeKey('ratelimit', identifier);
+  cacheDelete(key);
+  const client = getRedisClient();
+  if (client) {
+    void client.del(`rl:${key}`).catch(() => {});
+  }
+}
+
+export async function globalRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
-  if (rateLimitCheck(`global:${ip}`, GLOBAL_RATE_LIMIT_MAX)) {
+  const blocked = await rateLimitCheckDistributed(`global:${ip}`, GLOBAL_RATE_LIMIT_MAX);
+  if (blocked) {
     logSecurityEvent('global_rate_limit', `ip=${ip}`, null, ip);
     res.status(429).json({ detail: 'Превышен лимит запросов. Повторите позже.' });
     return;
@@ -185,7 +215,7 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
   return out;
 }
 
-function setSessionCookie(req: Request, res: Response, token: string): void {
+export function setSessionCookie(req: Request, res: Response, token: string): void {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   const maxAge = SESSION_TTL_MINUTES * 60;
   const parts = [`${COOKIE_NAME}=${encodeURIComponent(token)}`, 'HttpOnly', 'Path=/', `Max-Age=${maxAge}`];
@@ -213,6 +243,7 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
   const th = tokenHash(token);
   const expiresAt = Date.now() + SESSION_TTL_MINUTES * 60 * 1000;
   const id = ++db.seq.session;
+  const ua = userAgent.slice(0, 200);
 
   db.sessions.set(id, {
     id,
@@ -221,10 +252,11 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
     created_at: nowIso(),
     expires_at: expiresAt,
     ip_address: ipAddress,
-    user_agent: userAgent.slice(0, 200),
+    user_agent: ua,
   });
   db.sessionsByTokenHash.set(th, id);
   cacheSet(makeKey('session', th), { user_id: userId, expires_at: expiresAt }, SESSION_TTL_MINUTES * 60);
+  syncSession(id, userId, th, expiresAt, ipAddress, ua);
   return token;
 }
 
@@ -236,6 +268,7 @@ export function pruneExpiredSessions(): number {
       db.sessions.delete(id);
       db.sessionsByTokenHash.delete(session.token_hash);
       cacheDelete(makeKey('session', session.token_hash));
+      deleteSessionInDb(session.token_hash);
       removed += 1;
     }
   }
@@ -274,6 +307,7 @@ export function validateSession(token: string): number | null {
 export function destroySession(token: string): boolean {
   const th = tokenHash(token);
   cacheDelete(makeKey('session', th));
+  deleteSessionInDb(th);
   const sessionId = db.sessionsByTokenHash.get(th);
   if (!sessionId) return false;
   db.sessionsByTokenHash.delete(th);
@@ -290,6 +324,7 @@ export function destroyUserSessions(userId: number): number {
       count += 1;
     }
   }
+  deleteUserSessionsInDb(userId);
   return count;
 }
 
@@ -319,7 +354,7 @@ function isSameOriginMutationAllowed(req: Request): boolean {
   }
 }
 
-export function requireUser(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
+export async function requireUser(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization || '';
   let token = '';
   let source: 'bearer' | 'cookie' = 'bearer';
@@ -350,7 +385,27 @@ export function requireUser(req: AuthenticatedRequest, res: Response, next: Next
     }
   }
 
-  const userId = validateSession(token);
+  let userId = validateSession(token);
+  if (userId === null && source === 'bearer' && token.split('.').length === 3) {
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const user = await upsertFirebaseUser(
+        decoded.uid,
+        decoded.email || `${decoded.uid}@firebase.local`,
+        typeof decoded.name === 'string' ? decoded.name : null,
+        'google'
+      );
+      if (!user.is_active) {
+        res.status(403).json({ detail: 'Учетная запись заблокирована' });
+        return;
+      }
+      ensureWelcomeChatForUser(user.id);
+      userId = user.id;
+    } catch {
+      userId = null;
+    }
+  }
+
   if (userId === null) {
     res.status(401).json({ detail: 'Недействительный токен' });
     return;
@@ -363,7 +418,7 @@ export function requireUser(req: AuthenticatedRequest, res: Response, next: Next
 }
 
 export function requireAdmin(req: AuthenticatedRequest, res: Response, next: NextFunction): void {
-  requireUser(req, res, () => {
+  void requireUser(req, res, () => {
     const user = req.userId ? db.users.get(req.userId) : undefined;
     if (!user || user.role !== 'admin') {
       logSecurityEvent('unauthorized_admin_access', `path=${req.path}`, req.userId || null, req.ip || '');
@@ -374,11 +429,11 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   });
 }
 
-function ensureWelcomeChatForUser(userId: number): void {
+export function ensureWelcomeChatForUser(userId: number): void {
   if (db.chats.size === 0) {
     const chatId = ++db.seq.chat;
     const now = nowIso();
-    db.chats.set(chatId, {
+    const chat = {
       id: chatId,
       kind: 'group',
       title: 'Общий круг',
@@ -389,16 +444,20 @@ function ensureWelcomeChatForUser(userId: number): void {
       created_by: userId,
       created_at: now,
       updated_at: now,
-    });
-    addChatMember({
+    };
+    db.chats.set(chatId, chat);
+    syncChat(chat);
+    const member = {
       chat_id: chatId,
       user_id: userId,
       role: 'owner',
       joined_at: now,
       last_read_at: null,
-    });
+    };
+    addChatMember(member);
+    syncChatMember(member);
     const msgId = ++db.seq.message;
-    addMessage({
+    const msg = {
       id: msgId,
       chat_id: chatId,
       sender_id: userId,
@@ -412,17 +471,21 @@ function ensureWelcomeChatForUser(userId: number): void {
       delivered_at: now,
       is_deleted: 0,
       deleted_by: null,
-    });
+    };
+    addMessage(msg);
+    syncMessage(msg);
   } else {
     const firstChat = db.chats.values().next().value;
     if (firstChat && !isChatMember(firstChat.id, userId)) {
-      addChatMember({
+      const member = {
         chat_id: firstChat.id,
         user_id: userId,
         role: 'member',
         joined_at: nowIso(),
         last_read_at: null,
-      });
+      };
+      addChatMember(member);
+      syncChatMember(member);
     }
   }
 }
@@ -477,6 +540,7 @@ authRouter.post('/register', (req: Request, res: Response) => {
     };
     db.users.set(id, user);
     db.usersByUsername.set(username, id);
+    syncUser(user);
     ensureWelcomeChatForUser(id);
 
     logAction(id, 'register', `username=${username}`, req.ip || '');
@@ -489,13 +553,15 @@ authRouter.post('/register', (req: Request, res: Response) => {
   }
 });
 
-authRouter.post('/login', (req: Request, res: Response) => {
+authRouter.post('/login', async (req: Request, res: Response) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
   const totpInput = req.body?.totp_code ? String(req.body.totp_code).trim() : '';
   const ip = req.ip || '';
 
-  if (rateLimitCheck(`login:${username}`) || rateLimitCheck(`login_ip:${ip}`, RATE_LIMIT_IP_MAX_ATTEMPTS)) {
+  const userBlocked = await rateLimitCheckDistributed(`login:${username}`);
+  const ipBlocked = await rateLimitCheckDistributed(`login_ip:${ip}`, RATE_LIMIT_IP_MAX_ATTEMPTS);
+  if (userBlocked || ipBlocked) {
     logSecurityEvent('bruteforce_blocked', `username=${username}`, null, ip);
     res.status(429).json({ detail: 'Слишком много попыток входа. Подождите минуту.' });
     return;
@@ -530,6 +596,7 @@ authRouter.post('/login', (req: Request, res: Response) => {
 
   const now = nowIso();
   user.last_login_at = now;
+  syncUser(user);
   db.presence.set(user.id, { user_id: user.id, is_online: 1, last_seen_at: now });
   logAction(user.id, 'login', '', ip);
 
@@ -608,6 +675,7 @@ authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Re
   }
 
   user.role = 'admin';
+  syncUser(user);
   logAction(user.id, 'admin_claimed', `username=${user.username}`, req.ip || '');
   res.json({ message: 'Права администратора назначены', role: user.role });
 });
@@ -641,6 +709,7 @@ authRouter.delete('/sessions/:session_id', requireUser, (req: AuthenticatedReque
   db.sessions.delete(sessionId);
   db.sessionsByTokenHash.delete(session.token_hash);
   cacheDelete(makeKey('session', session.token_hash));
+  deleteSessionInDb(session.token_hash);
   logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, req.ip || '');
   res.json({ message: 'Сессия завершена' });
 });
@@ -653,6 +722,7 @@ authRouter.post('/2fa/setup', requireUser, (req: AuthenticatedRequest, res: Resp
   }
   const secret = generateTotpSecret();
   user.two_factor_secret = secret;
+  syncUser(user);
   res.json({
     secret,
     otpauth: `otpauth://totp/Krug:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Krug`,
@@ -671,6 +741,7 @@ authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Res
     return;
   }
   user.two_factor_enabled = 1;
+  syncUser(user);
   logAction(user.id, '2fa_enabled', '', req.ip || '');
   res.json({ message: 'Двухфакторная аутентификация включена' });
 });
@@ -694,6 +765,7 @@ authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Re
   }
   user.two_factor_enabled = 0;
   user.two_factor_secret = null;
+  syncUser(user);
   logAction(user.id, '2fa_disabled', '', req.ip || '');
   res.json({ message: 'Двухфакторная аутентификация отключена' });
 });

@@ -3,7 +3,9 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { Router, type Response } from 'express';
 import { requireAdmin, type AuthenticatedRequest } from './auth.ts';
+import { deleteWebhookInDb, syncWebhook, syncWebhookDelivery } from './db/repository.ts';
 import { logAction, registerAlertDispatcher } from './logging.ts';
+import { notifyAdminsSecurityAlertEmail } from './mailer.ts';
 import { db, nowIso } from './store.ts';
 
 export const webhooksRouter = Router();
@@ -17,6 +19,52 @@ const SUPPORTED_EVENTS = new Set([
   'security_alert',
   'system_error',
 ]);
+
+const SUPPORTED_CHANNELS = new Set(['generic', 'slack', 'telegram']);
+const webhookChannels = new Map<number, string>();
+
+export function formatWebhookPayload(
+  channel: string,
+  event: string,
+  payload: unknown,
+  webhookUrl?: string
+): Record<string, unknown> {
+  const ts = nowIso();
+  if (channel === 'slack') {
+    const summary = typeof payload === 'object' && payload !== null ? JSON.stringify(payload).slice(0, 500) : String(payload);
+    return {
+      text: `*[Круг]* Событие \`${event}\` (${ts})`,
+      blocks: [
+        {
+          type: 'section',
+          text: {
+            type: 'mrkdwn',
+            text: `*Круг · ${event}*\n\`${summary}\``,
+          },
+        },
+      ],
+    };
+  }
+  if (channel === 'telegram') {
+    let chatId: string | undefined = process.env['KRUG_TELEGRAM_CHAT_ID'];
+    if (webhookUrl) {
+      try {
+        const u = new URL(webhookUrl);
+        chatId = u.searchParams.get('chat_id') || chatId;
+      } catch {
+        // ignore URL parse
+      }
+    }
+    const summary = typeof payload === 'object' && payload !== null ? JSON.stringify(payload).slice(0, 500) : String(payload);
+    const out: Record<string, unknown> = {
+      text: `<b>Круг · ${event}</b>\n<pre>${summary.replace(/[<>&]/g, '')}</pre>`,
+      parse_mode: 'HTML',
+    };
+    if (chatId) out.chat_id = chatId;
+    return out;
+  }
+  return { event, timestamp: ts, data: payload };
+}
 
 function isPrivateOrLoopbackIp(ip: string): boolean {
   if (ip === '::1' || ip === '::') return true;
@@ -71,7 +119,7 @@ export function validateWebhookUrl(rawUrl: string): URL {
 }
 
 function recordDelivery(webhookId: number, event: string, statusCode: number | null, ok: boolean, error: string | null) {
-  db.webhookDeliveries.push({
+  const entry = {
     id: ++db.seq.webhookDelivery,
     webhook_id: webhookId,
     event,
@@ -79,18 +127,26 @@ function recordDelivery(webhookId: number, event: string, statusCode: number | n
     ok,
     error,
     created_at: nowIso(),
-  });
+  };
+  db.webhookDeliveries.push(entry);
+  syncWebhookDelivery(entry);
   if (db.webhookDeliveries.length > 500) {
     db.webhookDeliveries.shift();
   }
 }
 
 export function dispatchWebhook(event: string, payload: unknown): void {
+  if (event === 'security_alert' && typeof payload === 'object' && payload !== null) {
+    const p = payload as { event?: string; details?: string };
+    notifyAdminsSecurityAlertEmail(String(p.event || 'security_alert'), String(p.details || ''));
+  }
+
   const hooks = Array.from(db.webhooks.values()).filter((h) => h.is_active && h.event === event);
   if (hooks.length === 0) return;
 
-  const body = JSON.stringify({ event, timestamp: nowIso(), data: payload });
   for (const hook of hooks) {
+    const channel = webhookChannels.get(hook.id) || 'generic';
+    const body = JSON.stringify(formatWebhookPayload(channel, event, payload, hook.url));
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (hook.secret) {
       headers['X-Krug-Signature'] = crypto
@@ -125,6 +181,7 @@ webhooksRouter.get('/', requireAdmin, (_req: AuthenticatedRequest, res: Response
     id: w.id,
     url: w.url,
     event: w.event,
+    channel: webhookChannels.get(w.id) || 'generic',
     has_secret: Boolean(w.secret),
     is_active: w.is_active,
     created_at: w.created_at,
@@ -154,6 +211,11 @@ webhooksRouter.post('/', requireAdmin, async (req: AuthenticatedRequest, res: Re
       res.status(400).json({ detail: `Поддерживаемые события: ${Array.from(SUPPORTED_EVENTS).join(', ')}` });
       return;
     }
+    const channel = String(req.body?.channel || 'generic').trim().toLowerCase();
+    if (!SUPPORTED_CHANNELS.has(channel)) {
+      res.status(400).json({ detail: 'Поддерживаемые каналы: generic, slack, telegram' });
+      return;
+    }
     const secret = req.body?.secret ? String(req.body.secret) : null;
     const id = ++db.seq.webhook;
     const record = {
@@ -166,8 +228,10 @@ webhooksRouter.post('/', requireAdmin, async (req: AuthenticatedRequest, res: Re
       created_at: nowIso(),
     };
     db.webhooks.set(id, record);
-    logAction(req.userId!, 'webhook_created', `id=${id} event=${event}`, req.ip || '');
-    res.json({ id: record.id, url: record.url, event: record.event, is_active: record.is_active });
+    webhookChannels.set(id, channel);
+    syncWebhook(record, channel);
+    logAction(req.userId!, 'webhook_created', `id=${id} event=${event} channel=${channel}`, req.ip || '');
+    res.json({ id: record.id, url: record.url, event: record.event, channel, is_active: record.is_active });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания вебхука' });
   }
@@ -179,6 +243,8 @@ webhooksRouter.delete('/:id', requireAdmin, (req: AuthenticatedRequest, res: Res
     res.status(404).json({ detail: 'Вебхук не найден' });
     return;
   }
+  webhookChannels.delete(id);
+  deleteWebhookInDb(id);
   logAction(req.userId!, 'webhook_deleted', `id=${id}`, req.ip || '');
   res.json({ message: 'Вебхук удален' });
 });

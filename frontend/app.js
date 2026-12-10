@@ -28,6 +28,8 @@
   const authErr = $("authErr");
   const loginBtn = $("loginBtn");
   const regBtn = $("regBtn");
+  const googleLoginBtn = $("googleLoginBtn");
+  const extraOAuthBtns = $("extraOAuthBtns");
   const logoutBtn = $("logoutBtn");
   const themeBtn = $("themeBtn");
   const adminBtn = $("adminBtn");
@@ -246,6 +248,102 @@
       }
       authErr.textContent = err.message;
     }
+  }
+
+  let firebaseClientAuthPromise = null;
+  async function getFirebaseClientAuth() {
+    if (firebaseClientAuthPromise) return firebaseClientAuthPromise;
+    firebaseClientAuthPromise = (async () => {
+      const cfg = await api("/auth/firebase-config");
+      if (!cfg || !cfg.apiKey || !cfg.projectId) {
+        throw new Error("Вход через Google не настроен");
+      }
+      const [{ initializeApp, getApps, getApp }, { getAuth, GoogleAuthProvider, signInWithPopup }] = await Promise.all([
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js"),
+        import("https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js"),
+      ]);
+      const fbApp = getApps().length ? getApp() : initializeApp(cfg);
+      return { auth: getAuth(fbApp), GoogleAuthProvider, signInWithPopup };
+    })();
+    return firebaseClientAuthPromise;
+  }
+
+  async function handleGoogleLogin() {
+    authErr.textContent = "";
+    try {
+      const { auth, GoogleAuthProvider, signInWithPopup } = await getFirebaseClientAuth();
+      const provider = new GoogleAuthProvider();
+      const cred = await signInWithPopup(auth, provider);
+      const idToken = await cred.user.getIdToken();
+      const data = await api("/auth/firebase", {
+        method: "POST",
+        body: JSON.stringify({ idToken }),
+      });
+      inMemoryToken = data.token;
+      await initSession();
+    } catch (err) {
+      firebaseClientAuthPromise = null;
+      authErr.textContent = err && err.message ? err.message : "Не удалось войти через Google";
+    }
+  }
+
+  async function loadOAuthProviders() {
+    if (!extraOAuthBtns) return;
+    try {
+      const data = await api("/auth/oauth/providers");
+      extraOAuthBtns.innerHTML = "";
+      for (const p of data.providers || []) {
+        if (p.id === "google") {
+          if (googleLoginBtn) googleLoginBtn.classList.toggle("hidden", !p.enabled);
+          continue;
+        }
+        if (p.enabled) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "secondary";
+          b.textContent = `Войти через ${p.name}`;
+          b.addEventListener("click", () => {
+            window.location.href = `/auth/oauth/${encodeURIComponent(p.id)}/start?redirect=1`;
+          });
+          extraOAuthBtns.appendChild(b);
+        }
+      }
+    } catch {}
+  }
+
+  function urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const raw = atob(base64);
+    const output = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; ++i) output[i] = raw.charCodeAt(i);
+    return output;
+  }
+
+  async function enableWebPush() {
+    if (!("serviceWorker" in navigator) || !("PushManager" in window)) {
+      showToast("Браузер не поддерживает Web Push");
+      return;
+    }
+    if (typeof Notification !== "undefined") {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        showToast("Доступ к уведомлениям запрещен");
+        return;
+      }
+    }
+    const { public_key } = await api("/users/me/push-vapid-key");
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(public_key),
+    });
+    const json = sub.toJSON();
+    await api("/users/me/push-subscribe", {
+      method: "POST",
+      body: JSON.stringify(json),
+    });
+    showToast("Web Push уведомления подключены");
   }
 
   async function loadChats() {
@@ -580,6 +678,9 @@
   // Listeners
   loginBtn.addEventListener("click", () => handleAuth(false));
   regBtn.addEventListener("click", () => handleAuth(true));
+  if (googleLoginBtn) {
+    googleLoginBtn.addEventListener("click", handleGoogleLogin);
+  }
   pInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -1027,7 +1128,26 @@
         }
       });
 
-      stack.append(info, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, saveBtn, tfaBtn);
+      const pushRow = document.createElement("div");
+      pushRow.className = "row";
+      const pushEnBtn = document.createElement("button");
+      pushEnBtn.type = "button";
+      pushEnBtn.className = "secondary sm";
+      pushEnBtn.textContent = "Включить Web Push";
+      pushEnBtn.addEventListener("click", () => {
+        enableWebPush().catch((err) => showToast(err && err.message ? err.message : "Ошибка Web Push"));
+      });
+      const pushTestBtn = document.createElement("button");
+      pushTestBtn.type = "button";
+      pushTestBtn.className = "secondary sm";
+      pushTestBtn.textContent = "Тест Push";
+      pushTestBtn.addEventListener("click", async () => {
+        const res = await api("/users/me/push-test", { method: "POST" });
+        showToast(`Подписок: ${res.subscriptions}, отправлено: ${res.delivered}`);
+      });
+      pushRow.append(pushEnBtn, pushTestBtn);
+
+      stack.append(info, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, saveBtn, tfaBtn, pushRow);
 
       if (me.can_claim_admin && me.role !== "admin") {
         const claimBtn = document.createElement("button");
@@ -1173,7 +1293,7 @@
           row.className = "card-item row";
           row.style.justifyContent = "space-between";
           const txt = document.createElement("span");
-          txt.textContent = `${h.event} → ${h.url}`;
+          txt.textContent = `[${h.channel || "generic"}] ${h.event} → ${h.url}`;
           const del = document.createElement("button");
           del.type = "button";
           del.className = "danger sm";
@@ -1186,6 +1306,44 @@
           row.append(txt, del);
           stack.appendChild(row);
         }
+
+        const hookForm = document.createElement("div");
+        hookForm.className = "row";
+        hookForm.style.flexWrap = "wrap";
+        const hookCh = document.createElement("select");
+        hookCh.style.flex = "1";
+        for (const [val, label] of [["generic", "Generic JSON"], ["slack", "Slack"], ["telegram", "Telegram Bot"]]) {
+          const o = document.createElement("option");
+          o.value = val;
+          o.textContent = label;
+          hookCh.appendChild(o);
+        }
+        const hookEv = document.createElement("select");
+        hookEv.style.flex = "1";
+        for (const ev of ["new_message", "security_alert", "chat_created", "member_added", "file_uploaded", "system_error"]) {
+          const o = document.createElement("option");
+          o.value = ev;
+          o.textContent = ev;
+          hookEv.appendChild(o);
+        }
+        const hookUrl = document.createElement("input");
+        hookUrl.placeholder = "https://example.com/webhook";
+        const hookAddBtn = document.createElement("button");
+        hookAddBtn.type = "button";
+        hookAddBtn.className = "sm";
+        hookAddBtn.textContent = "+ Вебхук";
+        hookAddBtn.addEventListener("click", async () => {
+          const url = hookUrl.value.trim();
+          if (!url) return;
+          await api("/webhooks", {
+            method: "POST",
+            body: JSON.stringify({ url, event: hookEv.value, channel: hookCh.value }),
+          });
+          closeModal();
+          adminBtn.click();
+        });
+        hookForm.append(hookCh, hookEv, hookUrl, hookAddBtn);
+        stack.appendChild(hookForm);
 
         const audTitle = document.createElement("b");
         audTitle.textContent = "Последние события аудита";
@@ -1237,5 +1395,6 @@
   }
 
   // Check existing cookie session on load
+  loadOAuthProviders();
   initSession();
 })();
