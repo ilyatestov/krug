@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,21 +86,6 @@ export function createApp() {
     next();
   });
 
-  // Legacy path alias middleware (/auth/auth/*, /chats/chats/*, /files/files/*)
-  app.use((req: Request, _res: Response, next: NextFunction) => {
-    for (const prefix of ['/auth', '/chats', '/files']) {
-      if (req.url.startsWith(prefix + prefix)) {
-        let remainder = req.url.slice(prefix.length);
-        while (remainder.startsWith(prefix + prefix)) {
-          remainder = remainder.slice(prefix.length);
-        }
-        req.url = remainder || `${prefix}/`;
-        break;
-      }
-    }
-    next();
-  });
-
   // API routers
   app.use('/auth', oauthRouter);
   app.use('/auth', authRouter);
@@ -158,8 +144,8 @@ export function createApp() {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
-  const PORT = 3000;
-  const HOST = '0.0.0.0';
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST || '0.0.0.0';
   const app = createApp();
   const server = http.createServer(app);
   attachWebSocket(server);

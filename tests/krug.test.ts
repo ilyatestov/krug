@@ -282,10 +282,6 @@ describe('Krug Full API & Security Suite', () => {
       body: { body: 'Попытка ответа на чужой чат', reply_to: foreignMsg.data.id },
     });
     assert.equal(crossReply.status, 400);
-
-    // Legacy path alias compatibility
-    const legacy = await reqJson('/chats/chats/', { token: aliceToken });
-    assert.equal(legacy.status, 200);
   });
 
   it('handles file upload, scan, access control, download, and delete', async () => {

@@ -1,30 +1,22 @@
-# Сводный отчет о выполнении задач проекта «Круг»
+# Сводный отчет о состоянии задач проекта «Круг»
 
-## 1. Итоги выполнения задач 01–20
+## 1. Базовая функциональность и тесты (Задачи 01–20)
 
-Базовые задачи `01`–`20` реализованы, проверены модульными, нагрузочными и интеграционными тестами (`tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts`), а также аудитом безопасности.
+Основной сервер (`server.ts`, `src/*`), PWA-клиент (`frontend/*`), API-контракты, базовая безопасность, кэширование и снимки бэкапов реализованы и проверяются наборами `tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts` и `tsc --noEmit`.
 
-## 2. Итоги выполнения этапа 21–24
+## 2. Статус инфраструктурного этапа (Задачи 21–24)
 
-1. **Задача 21 (PostgreSQL / Cloud SQL и миграции)**:
-   - Спроектирована Drizzle ORM схема из 16 таблиц (`src/db/schema.ts`), развернута в Cloud SQL PostgreSQL (`ai-studio-feb6ff05`, `europe-west2`) вместе с GIN-индексом полнотекстового поиска для русского языка (`messages_body_ru_gin_idx`).
-   - Реализована ленивая гидратация при первом API-запросе (`src/db/repository.ts`, `server.ts`) без блокирующих проверок на старте и система миграций (`src/db/migrate.ts`).
-2. **Задача 22 (Распределенный кэш, rate limiting и WS-кластеризация)**:
-   - Реализован TCP RESP2-клиент Redis (`src/redis.ts`) с поддержкой `GET`/`SET`/`DEL`/`INCR`/`EXPIRE` и `PUBLISH`/`SUBSCRIBE`.
-   - Подключены распределенное ограничение частоты запросов в `src/auth.ts`, межсерверная шина `krug:ws:broadcast` в `src/ws.ts` и подключаемое хранилище зашифрованных файлов `src/storage.ts`.
-3. **Задача 23 (Внешняя аутентификация и каналы уведомлений)**:
-   - Настроен Firebase Auth (Google Sign-In) и OAuth 2.0 / OIDC провайдеры с одноразовым CSRF `state` и привязкой аккаунтов (`src/oauth.ts`, `frontend/app.js`).
-   - Реализованы VAPID Web Push (`src/push.ts`, `frontend/sw.js`), SMTP-клиент (`src/mailer.ts`) с защитой от инъекции заголовков и шаблоны Slack/Telegram для `src/webhooks.ts`.
-4. **Задача 24 (Контейнеризация, CI/CD и тестирование)**:
-   - Добавлены `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `playwright.config.ts`, `tests/e2e/krug.e2e.spec.ts` и скрипт `npm run test:coverage`.
-   - Все 20 автотестов в `tests/*.test.ts` (включая `tests/tasks21_24.test.ts`), проверка типов `tsc --noEmit` и отчет покрытия выполнены успешно.
+1. **Задача 21 (БД и миграции)**: схема Drizzle ORM (`src/db/schema.ts`), ленивый пул `pg` (`src/db/index.ts`), репозиторий и миграции (`src/db/repository.ts`, `src/db/migrate.ts`) реализованы и включаются только при наличии `SQL_*` переменных окружения. Персистентность на живом бесплатном деплое и работа без платной внешней БД требуют отдельной проверки и доработки (авто-восстановление бэкапа / локальная файловая/SQLite-персистентность — Блок 2).
+2. **Задача 22 (Redis и хранилище файлов)**: опциональный TCP RESP2-клиент Redis (`src/redis.ts`), распределенный rate limiter и Pub/Sub шина (`src/ws.ts`), а также файловый storage-драйвер (`src/storage.ts`) работают при заданных env с fallback в память. Проверено локальными мок-тестами (`tests/tasks21_24.test.ts`), без реального Redis-кластера в прод-среде.
+3. **Задача 23 (OAuth 2.0 / OIDC, Web Push и оповещения)**: маршруты Firebase/GitHub/OIDC (`src/oauth.ts`), VAPID Web Push (`src/push.ts`, `frontend/sw.js`), SMTP (`src/mailer.ts`) и форматирование вебхуков для Slack/Telegram (`src/webhooks.ts`) реализованы. Сохранение VAPID-ключей между рестартами и адаптация входа под Android WebView планируются в следующих блоках.
+4. **Задача 24 (CI/CD и контейнеризация)**: добавлены `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `package-lock.json` и скрипт `npm run test:coverage`.
+   - Прогон Playwright E2E (`tests/e2e/krug.e2e.spec.ts`) в CI требует установки `@playwright/test` или очистки неиспользуемой конфигурации (запланировано в Блоке 5).
+   - Зеленый статус GitHub Actions CI на `main` подтверждается после пуша `package-lock.json` и синхронизации workflow.
 
-## 3. Запланированный бэклог оптимизаций (Задачи 25–29)
+## 3. Запланированный бэклог (Задачи 25–29)
 
-По итогам архитектурного аудита в `tasks/` сформированы новые задачи для следующего цикла развития:
-- `tasks/task_25_async_auth_and_sql_pagination.md` — Асинхронное хеширование паролей и прямая SQL-пагинация / потоковое чтение файлов
-- `tasks/task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, шифрование Web Push (RFC 8291) и очереди доставки
-- `tasks/task_27_security_hardening_and_media.md` — Проверка magic bytes, контроль продакшн-секретов, квоты и OAuth redirect UX
-- `tasks/task_28_frontend_architecture_and_ux.md` — Модуляризация `frontend/app.js`, виртуализация ленты, Markdown и функции мессенджера (`pin`, `forward`, `mute`, черновики)
-- `tasks/task_29_observability_and_dx.md` — Prometheus-метрики, OpenAPI 3.1, `package-lock.json` и E2E/Docker jobs в CI
-
+- `tasks/task_25_async_auth_and_sql_pagination.md` — Асинхронная криптография и прямая SQL-пагинация
+- `tasks/task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, RFC 8291 Push и очереди доставки
+- `tasks/task_27_security_hardening_and_media.md` — Magic bytes, контроль секретов в production и OAuth UX
+- `tasks/task_28_frontend_architecture_and_ux.md` — Модульный фронтенд, виртуализация ленты, Markdown и UX мессенджера
+- `tasks/task_29_observability_and_dx.md` — Prometheus-метрики, OpenAPI 3.1 и доработка CI/CD

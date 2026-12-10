@@ -1,33 +1,34 @@
-# Виртуальное окружение
-venv/
-env/
-.venv/
-venv/bin/activate
-venv\Scripts\activate
+# Dependencies
+node_modules/
 
-# Логи
-*.log
-logs/
-.log
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+firebase-adminsdk-*.json
+*service-account*.json
 
-# Данные
+# Runtime Data & Logs
 data/
-*.db
+logs/
+*.log
 
-# Псевдотерминалы
+# Android / Capacitor Build Artifacts
+android/app/build/
+android/.gradle/
+android/build/
+
+# TypeScript / Test Artifacts
+dist/
+coverage/
+
+# OS & Editor Files
 .DS_Store
 Thumbs.db
-
-# Пользовательские файлы
 *.swp
 *.tmp
 *.bak
-
-# IDE
 .vscode/
 .idea/
-*.pyc
-__pycache__/
-
-# Публичные файлы
-static/
