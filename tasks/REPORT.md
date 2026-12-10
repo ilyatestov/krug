@@ -2,13 +2,13 @@
 
 ## 1. Базовая функциональность и тесты (Задачи 01–20)
 
-Основной сервер (`server.ts`, `src/*`), PWA-клиент (`frontend/*`), API-контракты, базовая безопасность, кэширование и снимки бэкапов реализованы и проверяются наборами `tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts`, `tests/block2.test.ts` и `tsc --noEmit`.
+Основной сервер (`server.ts`, `src/*`), PWA-клиент (`frontend/*`), API-контракты, базовая безопасность, кэширование и снимки бэкапов реализованы и проверяются наборами `tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts`, `tests/block2.test.ts`, `tests/block3.test.ts`, `tests/block4.test.ts`, `tests/block5.test.ts` и `tsc --noEmit`.
 
 ## 2. Статус инфраструктурного этапа (Задачи 21–24) и бесплатной персистентности
 
 1. **Бесплатная персистентность без внешней БД (Блок 2 — реализовано)**:
    - Встроенная локальная персистентность работает при `$0` стоимости без PostgreSQL/Cloud SQL/Redis: снимки состояния сохраняются через `node:sqlite` (`./data/krug.sqlite`) и атомарные JSON-снимки (`./data/backups/krug-auto-latest.json`), а при старте сервера автоматически восстанавливаются функцией `restoreLatestBackupIfEmpty()` (управляется `KRUG_AUTO_RESTORE`, по умолчанию включено вне тестового прогона).
-   - Ключ шифрования файлов (`data/encryption.key`, права `0600`) и VAPID-ключи Web Push (`data/vapid.json`, права `0600`) генерируются один раз и сохраняются между перезапусками; в `NODE_ENV=production` без `KRUG_FILE_ENCRYPTION_KEY` сервер завершается с ошибкой (fail-fast).
+   - Ключ шифрования файлов (`data/encryption.key`, права `0600`) и VAPID-ключи Web Push (`data/vapid.json`, права `0600`) генерируются один раз и сохраняются между перезапусками; в облачном/Docker-окружении без `KRUG_FILE_ENCRYPTION_KEY` сервер продолжает запуск через `data/encryption.key`, а строгий fail-fast включается флагом `KRUG_REQUIRE_ENCRYPTION_KEY=1`.
 2. **Опциональный PostgreSQL (Задача 21)**: схема Drizzle ORM (`src/db/schema.ts`), ленивый пул `pg` (`src/db/index.ts`), репозиторий и миграции (`src/db/repository.ts`, `src/db/migrate.ts`) включаются только при наличии `SQL_*` переменных окружения и не обязательны для работы «Круга». Внешняя платная БД/Cloud SQL в бесплатной конфигурации не используется.
 3. **Задача 22 (Redis и хранилище файлов)**: опциональный TCP RESP2-клиент Redis (`src/redis.ts`), распределенный rate limiter и Pub/Sub шина (`src/ws.ts`), а также файловый storage-драйвер (`src/storage.ts`, каталог по умолчанию `./data/objects`) работают при заданных env с fallback в память.
 4. **Задача 23 (OAuth 2.0 / OIDC, Web Push и оповещения)**: маршруты Firebase/GitHub/OIDC (`src/oauth.ts`), VAPID Web Push (`src/push.ts`, `frontend/sw.js`), SMTP (`src/mailer.ts`) и форматирование вебхуков для Slack/Telegram (`src/webhooks.ts`) реализованы. Основной путь авторизации — логин/пароль + TOTP 2FA.
@@ -27,11 +27,22 @@
 8. **Android APK и GitHub Releases пайплайн (Блок 4 — реализовано)**:
    - Добавлен Android Gradle-проект (`android/`) на AndroidX/WebView без лишних npm-зависимостей: адаптивные и legacy-иконки (`mipmap-*`, `ic_launcher_foreground.png`), постоянные cookie-сессии, выбор файлов для загрузки (`onShowFileChooser`), мост сохранения blob-файлов (`KrugAndroid.saveBase64File`), аппаратная кнопка «Назад» и диалог смены URL сервера (`KrugAndroid.openServerSettings`).
    - Добавлен бесплатный CI-пайплайн `.github/workflows/release-apk.yml` (JDK 17, Android SDK, Gradle 8.9): собирает signed release и debug APK при создании тега `v*` или ручном запуске и публикует их вместе с `SHA256SUMS.txt` в GitHub Releases.
+9. **Производительность, безопасность медиа, OAuth UX и наблюдаемость (Блок 5 — реализовано)**:
+   - Асинхронная криптография `hashPasswordAsync` / `verifyPasswordAsync` на базе `crypto.pbkdf2` в маршрутах регистрации, входа и отключения 2FA (`src/auth.ts`).
+   - Cursor-based пагинация (`before_id`, `after_id`) на `GET /chats/:chat_id/messages` с сохранением обратной совместимости (`page`, `per_page`, `offset`, `limit`) (`src/chat.ts`).
+   - Проверка magic bytes (`validateFileMagicBytes` для PNG, JPEG, GIF, WebP, PDF, ZIP и блокировка ELF/PE), устранение дублирования шифротекста в `db.files` при `KRUG_STORAGE_DRIVER=fs|object` с чтением объектов в `exportStoreSnapshot()`, а также заголовки `ETag` и `Cache-Control: private, max-age=300` с поддержкой `304 Not Modified` (`src/files.ts`, `src/backup.ts`).
+   - Браузерный `302 /` редирект с `HttpOnly` cookie `krug_session` на `GET /auth/oauth/:provider/callback` с сохранением JSON-ответа для API-клиентов (`src/oauth.ts`).
+   - Корреляционный заголовок `X-Request-Id` (`server.ts`) и Prometheus-метрики на `GET /metrics/prometheus` (`src/logging.ts`, `server.ts`); удален неиспользуемый файл `capacitor.config.ts`.
+10. **Отказоустойчивость Redis/WS, RFC 8291 Push и очередь ретраев вебхуков (Блок 6 — реализовано)**:
+   - В `RedisRespClient` (`src/redis.ts`) добавлен автоматический reconnect `subSocket` с экспоненциальным backoff и повторной подпиской на все каналы.
+   - В `src/ws.ts` добавлена синхронизация online-присутствия пользователей в Redis (`krug:presence:<id>`) с TTL 90 с и очисткой при отключении.
+   - В `src/push.ts` и `src/db/repository.ts` реализовано шифрование полезной нагрузки Web Push по стандарту RFC 8291 (`Content-Encoding: aes128gcm`, ECDH + HKDF-SHA256 + AES-128-GCM), а также загрузка и удаление подписок в PostgreSQL.
+   - В `src/webhooks.ts` добавлена фоновая очередь ретраев с экспоненциальным backoff (до 3 попыток) при сетевых сбоях и кодах 5xx/429/408 (`tests/block6.test.ts`).
 
 ## 3. Запланированный бэклог (Задачи 25–29)
 
-- `tasks/task_25_async_auth_and_sql_pagination.md` — Асинхронная криптография и прямая SQL-пагинация
-- `tasks/task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, RFC 8291 Push и очереди доставки
-- `tasks/task_27_security_hardening_and_media.md` — Magic bytes, контроль секретов в production и OAuth UX
+- `tasks/task_25_async_auth_and_sql_pagination.md` — Прямая SQL-пагинация PostgreSQL (частично выполнено в Блоке 5)
+- `tasks/task_26_realtime_reliability_and_queues.md` — Ретраи SMTP и общий lookup сессий в Redis (основная часть выполнена в Блоке 6)
+- `tasks/task_27_security_hardening_and_media.md` — Потоковый upload, квоты и retention файлов (частично выполнено в Блоке 5)
 - `tasks/task_28_frontend_architecture_and_ux.md` — Модульный фронтенд, виртуализация ленты, Markdown и UX мессенджера
-- `tasks/task_29_observability_and_dx.md` — Prometheus-метрики, OpenAPI 3.1 и доработка CI/CD
+- `tasks/task_29_observability_and_dx.md` — OpenAPI 3.1 и Playwright/PG job в CI (частично выполнено в Блоке 5)

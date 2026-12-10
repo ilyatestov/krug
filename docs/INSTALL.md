@@ -26,7 +26,7 @@ cp .env.example .env
 |---|---|---|
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | Порт и сетевой интерфейс сервера |
 | `KRUG_ADMIN_PASSWORD` | пусто | Пароль для назначения администратора через `/auth/claim-admin` (если пусто — разрешено только первому пользователю при старте) |
-| `KRUG_FILE_ENCRYPTION_KEY` | файл `data/encryption.key` | Секрет AES-256-GCM шифрования файлов (в `NODE_ENV=production` задаётся обязательно) |
+| `KRUG_FILE_ENCRYPTION_KEY` | файл `data/encryption.key` | Секрет AES-256-GCM шифрования файлов (при отсутствии генерируется в `data/encryption.key`; с `KRUG_REQUIRE_ENCRYPTION_KEY=1` задаётся обязательно) |
 | `KRUG_DATA_DIR` | `./data` | Базовый каталог локальной персистентности (`krug.sqlite`, `backups/`, `objects/`, ключи) |
 | `KRUG_BACKUP_DIR` | `./data/backups` | Каталог снимков данных |
 | `KRUG_AUTO_RESTORE` | `1` (включено) | Автоматическое восстановление последнего снимка при старте (`0` отключает) |

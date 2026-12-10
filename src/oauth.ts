@@ -291,6 +291,14 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
     const token = createSession(user.id, req.ip || '', String(req.headers['user-agent'] || ''));
     setSessionCookie(req, res, token);
     logAction(user.id, 'oauth_login', `provider=${provider}`, req.ip || '');
+    const acceptsHtml =
+      req.method === 'GET' &&
+      req.query.format !== 'json' &&
+      String(req.headers.accept || '').includes('text/html');
+    if (acceptsHtml) {
+      res.redirect(302, '/');
+      return;
+    }
     res.json({ token, user: { id: user.id, username: user.username, role: user.role } });
   } catch (err) {
     res.status(502).json({ detail: err instanceof Error ? err.message : 'Ошибка связи с OAuth провайдером' });

@@ -94,8 +94,12 @@ export class RedisRespClient {
   private pending: PendingCommand[] = [];
 
   private subSocket: net.Socket | null = null;
+  private subConnecting: Promise<void> | null = null;
   private subBuf: Buffer = Buffer.alloc(0);
   private subHandlers = new Map<string, Set<(message: string, channel: string) => void>>();
+  private subReconnectTimer: NodeJS.Timeout | null = null;
+  private subReconnectAttempt = 0;
+  private closedManually = false;
   public connected = false;
 
   constructor(redisUrl: string) {
@@ -106,7 +110,15 @@ export class RedisRespClient {
     this.target = parsed;
   }
 
+  private getReconnectBaseMs(): number {
+    const raw = Number(process.env['KRUG_REDIS_RECONNECT_MS'] || 250);
+    return Number.isFinite(raw) && raw > 0 ? raw : 250;
+  }
+
   private async ensureSocket(): Promise<net.Socket> {
+    if (this.closedManually) {
+      throw new Error('Redis client closed');
+    }
     if (this.socket && !this.socket.destroyed && this.connected) {
       return this.socket;
     }
@@ -116,6 +128,7 @@ export class RedisRespClient {
     }
 
     this.connecting = new Promise<void>((resolve, reject) => {
+      let settled = false;
       const sock = net.createConnection({ host: this.target.host, port: this.target.port });
       sock.setTimeout(3000);
       sock.once('connect', async () => {
@@ -129,8 +142,10 @@ export class RedisRespClient {
           if (this.target.db && this.target.db > 0) {
             await this.sendRaw(sock, ['SELECT', this.target.db]);
           }
+          settled = true;
           resolve();
         } catch (err) {
+          settled = true;
           reject(err instanceof Error ? err : new Error('Redis auth failed'));
         }
       });
@@ -158,14 +173,24 @@ export class RedisRespClient {
         while (this.pending.length > 0) {
           this.pending.shift()?.reject(err);
         }
-        reject(err);
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
       });
 
       sock.on('close', () => {
         this.connected = false;
-        this.socket = null;
+        if (this.socket === sock) {
+          this.socket = null;
+        }
+        this.rxBuf = Buffer.alloc(0);
         while (this.pending.length > 0) {
           this.pending.shift()?.reject(new Error('Redis connection closed'));
+        }
+        if (!settled) {
+          settled = true;
+          reject(new Error('Redis connection closed'));
         }
       });
     });
@@ -182,6 +207,105 @@ export class RedisRespClient {
     return new Promise((resolve, reject) => {
       this.pending.push({ resolve, reject });
       sock.write(encodeResp(args));
+    });
+  }
+
+  private scheduleSubReconnect(): void {
+    if (this.closedManually || this.subHandlers.size === 0 || this.subReconnectTimer) {
+      return;
+    }
+    const baseMs = this.getReconnectBaseMs();
+    const delayMs = Math.min(15000, baseMs * Math.pow(2, this.subReconnectAttempt));
+    this.subReconnectAttempt += 1;
+    this.subReconnectTimer = setTimeout(() => {
+      this.subReconnectTimer = null;
+      if (this.closedManually || this.subHandlers.size === 0) return;
+      void this.connectSubSocket(Array.from(this.subHandlers.keys())).catch(() => {
+        this.scheduleSubReconnect();
+      });
+    }, delayMs);
+    this.subReconnectTimer.unref();
+  }
+
+  private connectSubSocket(channels: string[]): Promise<void> {
+    if (this.closedManually) {
+      return Promise.reject(new Error('Redis client closed'));
+    }
+    if (this.subSocket && !this.subSocket.destroyed) {
+      if (channels.length > 0) {
+        this.subSocket.write(encodeResp(['SUBSCRIBE', ...channels]));
+      }
+      return Promise.resolve();
+    }
+    if (this.subConnecting) {
+      return this.subConnecting.then(() => {
+        if (this.subSocket && !this.subSocket.destroyed && channels.length > 0) {
+          this.subSocket.write(encodeResp(['SUBSCRIBE', ...channels]));
+        }
+      });
+    }
+
+    this.subConnecting = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const sock = net.createConnection({ host: this.target.host, port: this.target.port });
+      sock.once('connect', () => {
+        this.subSocket = sock;
+        this.subBuf = Buffer.alloc(0);
+        this.subReconnectAttempt = 0;
+        if (this.target.password) {
+          sock.write(encodeResp(['AUTH', this.target.password]));
+        }
+        if (this.target.db && this.target.db > 0) {
+          sock.write(encodeResp(['SELECT', this.target.db]));
+        }
+        const activeChannels = channels.length > 0 ? channels : Array.from(this.subHandlers.keys());
+        if (activeChannels.length > 0) {
+          sock.write(encodeResp(['SUBSCRIBE', ...activeChannels]));
+        }
+        settled = true;
+        resolve();
+      });
+      sock.on('data', (chunk: Buffer | string) => {
+        const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        this.subBuf = Buffer.concat([this.subBuf, bufChunk]);
+        while (this.subBuf.length > 0) {
+          const parsed = parseRespFromBuffer(this.subBuf);
+          if (!parsed) break;
+          this.subBuf = this.subBuf.subarray(parsed.bytesConsumed);
+          if (Array.isArray(parsed.value) && parsed.value[0] === 'message') {
+            const ch = String(parsed.value[1] || '');
+            const payload = String(parsed.value[2] || '');
+            const handlers = this.subHandlers.get(ch);
+            if (handlers) {
+              for (const h of handlers) h(payload, ch);
+            }
+          }
+        }
+      });
+      sock.on('error', (err) => {
+        if (this.subSocket === sock) {
+          this.subSocket = null;
+        }
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      sock.on('close', () => {
+        if (this.subSocket === sock) {
+          this.subSocket = null;
+        }
+        this.subBuf = Buffer.alloc(0);
+        if (!settled) {
+          settled = true;
+          reject(new Error('Redis subSocket closed'));
+        }
+        this.scheduleSubReconnect();
+      });
+    });
+
+    return this.subConnecting.finally(() => {
+      this.subConnecting = null;
     });
   }
 
@@ -235,47 +359,16 @@ export class RedisRespClient {
       this.subHandlers.set(channel, set);
     }
     set.add(handler);
-
-    if (!this.subSocket || this.subSocket.destroyed) {
-      await new Promise<void>((resolve, reject) => {
-        const sock = net.createConnection({ host: this.target.host, port: this.target.port });
-        sock.once('connect', () => {
-          this.subSocket = sock;
-          if (this.target.password) {
-            sock.write(encodeResp(['AUTH', this.target.password]));
-          }
-          if (this.target.db && this.target.db > 0) {
-            sock.write(encodeResp(['SELECT', this.target.db]));
-          }
-          sock.write(encodeResp(['SUBSCRIBE', channel]));
-          resolve();
-        });
-        sock.on('data', (chunk: Buffer | string) => {
-          const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          this.subBuf = Buffer.concat([this.subBuf, bufChunk]);
-          while (this.subBuf.length > 0) {
-            const parsed = parseRespFromBuffer(this.subBuf);
-            if (!parsed) break;
-            this.subBuf = this.subBuf.subarray(parsed.bytesConsumed);
-            if (Array.isArray(parsed.value) && parsed.value[0] === 'message') {
-              const ch = String(parsed.value[1] || '');
-              const payload = String(parsed.value[2] || '');
-              const handlers = this.subHandlers.get(ch);
-              if (handlers) {
-                for (const h of handlers) h(payload, ch);
-              }
-            }
-          }
-        });
-        sock.on('error', reject);
-      });
-    } else {
-      this.subSocket.write(encodeResp(['SUBSCRIBE', channel]));
-    }
+    await this.connectSubSocket([channel]);
   }
 
   close(): void {
+    this.closedManually = true;
     this.connected = false;
+    if (this.subReconnectTimer) {
+      clearTimeout(this.subReconnectTimer);
+      this.subReconnectTimer = null;
+    }
     if (this.socket && !this.socket.destroyed) this.socket.destroy();
     if (this.subSocket && !this.subSocket.destroyed) this.subSocket.destroy();
     this.socket = null;

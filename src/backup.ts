@@ -71,15 +71,27 @@ function safeBackupPath(filename: string): string | null {
 
 export function exportStoreSnapshot(): StoreSnapshot {
   const files: Array<[number, SerializedFileRecord]> = [];
+  const storageDir = path.resolve(process.env['KRUG_STORAGE_DIR'] || path.join(getDataDir(), 'objects'));
   for (const [id, f] of db.files.entries()) {
     const { iv, auth_tag, data, ...rest } = f;
+    let exportData = data;
+    if ((!exportData || exportData.length === 0) && f.checksum) {
+      const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
+      if (fs.existsSync(objPath)) {
+        try {
+          exportData = fs.readFileSync(objPath);
+        } catch {
+          // Keep empty fallback
+        }
+      }
+    }
     files.push([
       id,
       {
         ...rest,
         iv_b64: iv.toString('base64'),
         auth_tag_b64: auth_tag.toString('base64'),
-        data_b64: data.toString('base64'),
+        data_b64: exportData.toString('base64'),
       },
     ]);
   }

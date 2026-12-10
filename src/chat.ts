@@ -553,9 +553,18 @@ chatRouter.get('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, re
 
   const limitParam = req.query.limit !== undefined ? Number(req.query.limit) : null;
   const offsetParam = req.query.offset !== undefined ? Number(req.query.offset) : null;
+  const beforeIdRaw = req.query.before_id !== undefined ? Number(req.query.before_id) : null;
+  const afterIdRaw = req.query.after_id !== undefined ? Number(req.query.after_id) : null;
+  const beforeId = beforeIdRaw !== null && Number.isFinite(beforeIdRaw) && beforeIdRaw > 0 ? beforeIdRaw : null;
+  const afterId = afterIdRaw !== null && Number.isFinite(afterIdRaw) && afterIdRaw > 0 ? afterIdRaw : null;
   const page = Math.max(1, Number(req.query.page || 1));
   const perPage = Math.min(200, Math.max(1, limitParam ?? Number(req.query.per_page || 50)));
-  const offset = offsetParam !== null ? Math.max(0, offsetParam) : (page - 1) * perPage;
+  const offset =
+    beforeId !== null || afterId !== null
+      ? Math.max(0, offsetParam ?? 0)
+      : offsetParam !== null
+        ? Math.max(0, offsetParam)
+        : (page - 1) * perPage;
   const order = String(req.query.order || 'desc').toLowerCase() === 'asc' ? 'asc' : 'desc';
   const senderId = req.query.sender_id !== undefined ? Number(req.query.sender_id) : null;
   const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
@@ -563,6 +572,8 @@ chatRouter.get('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, re
 
   const list = getChatMessages(chatId).filter((m) => {
     if (m.is_deleted) return false;
+    if (beforeId !== null && m.id >= beforeId) return false;
+    if (afterId !== null && m.id <= afterId) return false;
     if (senderId !== null && m.sender_id !== senderId) return false;
     if (dateFrom && m.created_at < dateFrom) return false;
     if (dateTo && m.created_at > dateTo) return false;

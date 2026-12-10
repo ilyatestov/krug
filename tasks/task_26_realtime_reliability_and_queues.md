@@ -4,9 +4,10 @@
 Повысить надежность межсерверной доставки событий, push-уведомлений и внешних интеграций при сетевых сбоях и многопроцессном запуске.
 
 ## Подзадачи:
-- [ ] Добавить в `RedisRespClient` (`src/redis.ts`) автоматический reconnect с exponential backoff и повторную подписку Pub/Sub каналов (`subSocket`), а также общий lookup сессий в Redis между инстансами
-- [ ] Внедрить серверный WebSocket heartbeat (`ws.ping()` каждые 25–30 сек) и распределенный `presence` с TTL в `src/ws.ts`
-- [ ] Доработать Web Push (`src/push.ts`, `src/db/repository.ts`): загрузка подписок из PostgreSQL при старте, удаление из БД при `DELETE /users/me/push-subscribe` и шифрование payload по стандарту RFC 8291 (ECDH + HKDF + AES-128-GCM)
-- [ ] Вынести доставку вебхуков (`src/webhooks.ts`) и SMTP-писем (`src/mailer.ts`) в фоновую очередь с ретраями (exponential backoff) и фиксацией неуспешных доставок
+- [x] Добавить в `RedisRespClient` (`src/redis.ts`) автоматический reconnect с exponential backoff и повторную подписку Pub/Sub каналов (`subSocket`)
+- [x] Внедрить серверный WebSocket heartbeat (`ws.ping()` каждые 30 сек, Блок 2) и распределенный `presence` с TTL 90 сек в Redis в `src/ws.ts` (Блок 6)
+- [x] Доработать Web Push (`src/push.ts`, `src/db/repository.ts`): загрузка и удаление подписок в PostgreSQL (`loadPushSubscriptionsFromDb`, `deletePushSubscriptionInDb`), а также шифрование payload по стандарту RFC 8291 (`aes128gcm`: ECDH + HKDF-SHA256 + AES-128-GCM)
+- [x] Добавить фоновый механизм ретраев доставки вебхуков с экспоненциальным backoff при сбоях сети и HTTP 5xx/429/408 (`src/webhooks.ts`)
+- [ ] Добавить очередь с ретраями и хранением статусов для отправки SMTP-писем (`src/mailer.ts`) и общий lookup сессий между инстансами в Redis
 
-## Статус: НОВАЯ ЗАДАЧА
+## Статус: ВЫПОЛНЕНО В ОСНОВНОЙ ЧАСТИ (Блок 6)

@@ -6,7 +6,7 @@ import { requireAdmin, type AuthenticatedRequest } from './auth.ts';
 import { deleteWebhookInDb, syncWebhook, syncWebhookDelivery } from './db/repository.ts';
 import { logAction, registerAlertDispatcher } from './logging.ts';
 import { notifyAdminsSecurityAlertEmail } from './mailer.ts';
-import { db, nowIso } from './store.ts';
+import { db, nowIso, type WebhookRecord } from './store.ts';
 
 export const webhooksRouter = Router();
 
@@ -22,6 +22,7 @@ const SUPPORTED_EVENTS = new Set([
 
 const SUPPORTED_CHANNELS = new Set(['generic', 'slack', 'telegram']);
 const webhookChannels = new Map<number, string>();
+const MAX_DELIVERY_ATTEMPTS = 3;
 
 export function formatWebhookPayload(
   channel: string,
@@ -135,6 +136,69 @@ function recordDelivery(webhookId: number, event: string, statusCode: number | n
   }
 }
 
+function getWebhookRetryBaseMs(): number {
+  const raw = Number(process.env['KRUG_WEBHOOK_RETRY_MS'] || 250);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 250;
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status >= 500 || status === 429 || status === 408;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref();
+  });
+}
+
+async function deliverWebhookWithRetry(
+  hook: WebhookRecord,
+  event: string,
+  body: string,
+  headers: Record<string, string>
+): Promise<void> {
+  const baseMs = getWebhookRetryBaseMs();
+  let lastStatus: number | null = null;
+  let lastError: string | null = null;
+
+  for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt++) {
+    try {
+      const parsed = validateWebhookUrl(hook.url);
+      if (await resolvesToPrivateIp(parsed.hostname)) {
+        recordDelivery(hook.id, event, null, false, 'Blocked private DNS resolution');
+        return;
+      }
+      const res = await fetch(hook.url, {
+        method: 'POST',
+        headers,
+        body,
+        redirect: 'error',
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        recordDelivery(hook.id, event, res.status, true, null);
+        return;
+      }
+      lastStatus = res.status;
+      lastError = `HTTP ${res.status} (попытка ${attempt}/${MAX_DELIVERY_ATTEMPTS})`;
+      if (!isRetryableStatus(res.status)) {
+        recordDelivery(hook.id, event, res.status, false, `HTTP ${res.status}`);
+        return;
+      }
+    } catch (err) {
+      lastStatus = null;
+      lastError = `${err instanceof Error ? err.message : 'Network error'} (попытка ${attempt}/${MAX_DELIVERY_ATTEMPTS})`;
+    }
+
+    if (attempt < MAX_DELIVERY_ATTEMPTS) {
+      await sleep(baseMs * Math.pow(2, attempt - 1));
+    }
+  }
+
+  recordDelivery(hook.id, event, lastStatus, false, lastError);
+}
+
 export function dispatchWebhook(event: string, payload: unknown): void {
   if (event === 'security_alert' && typeof payload === 'object' && payload !== null) {
     const p = payload as { event?: string; details?: string };
@@ -154,21 +218,7 @@ export function dispatchWebhook(event: string, payload: unknown): void {
         .update(body)
         .digest('hex');
     }
-    (async () => {
-      const parsed = validateWebhookUrl(hook.url);
-      if (await resolvesToPrivateIp(parsed.hostname)) {
-        recordDelivery(hook.id, event, null, false, 'Blocked private DNS resolution');
-        return;
-      }
-      const res = await fetch(hook.url, {
-        method: 'POST',
-        headers,
-        body,
-        redirect: 'error',
-        signal: AbortSignal.timeout(4000),
-      });
-      recordDelivery(hook.id, event, res.status, res.ok, res.ok ? null : `HTTP ${res.status}`);
-    })().catch((err) => {
+    void deliverWebhookWithRetry(hook, event, body, headers).catch((err) => {
       recordDelivery(hook.id, event, null, false, err instanceof Error ? err.message : 'Network error');
     });
   }

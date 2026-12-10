@@ -119,9 +119,17 @@ describe('Block 2: Free Deploy Persistence, Security, WS & GraphQL Parity', () =
       }
     );
 
-    // Fail-fast in production without KRUG_FILE_ENCRYPTION_KEY
+    // Production defaults to persistent data/encryption.key when KRUG_FILE_ENCRYPTION_KEY is absent (Cloud Run / Docker)
+    // and enforces strict fail-fast when KRUG_REQUIRE_ENCRYPTION_KEY=1
     await withTempEnv(
-      { NODE_ENV: 'production', KRUG_FILE_ENCRYPTION_KEY: undefined },
+      { NODE_ENV: 'production', KRUG_FILE_ENCRYPTION_KEY: undefined, KRUG_REQUIRE_ENCRYPTION_KEY: undefined },
+      () => {
+        assert.doesNotThrow(() => validateProductionEncryptionConfig());
+        assert.doesNotThrow(() => createApp());
+      }
+    );
+    await withTempEnv(
+      { NODE_ENV: 'production', KRUG_FILE_ENCRYPTION_KEY: undefined, KRUG_REQUIRE_ENCRYPTION_KEY: '1' },
       () => {
         assert.throws(() => validateProductionEncryptionConfig(), /KRUG_FILE_ENCRYPTION_KEY/);
         assert.throws(() => createApp(), /KRUG_FILE_ENCRYPTION_KEY/);

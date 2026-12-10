@@ -816,6 +816,40 @@ export async function savePushSubscriptionInDb(
   }
 }
 
+export async function deletePushSubscriptionInDb(userId: number, endpoint?: string): Promise<void> {
+  if (!isDbPersistenceActive()) return;
+  try {
+    if (endpoint) {
+      await pgDb
+        .delete(pushSubscriptions)
+        .where(and(eq(pushSubscriptions.userId, userId), eq(pushSubscriptions.endpoint, endpoint)));
+    } else {
+      await pgDb.delete(pushSubscriptions).where(eq(pushSubscriptions.userId, userId));
+    }
+  } catch (error) {
+    console.error('Database push subscription delete failed:', error);
+  }
+}
+
+export async function loadPushSubscriptionsFromDb(): Promise<
+  Array<{ user_id: number; endpoint: string; p256dh: string; auth: string; user_agent: string; created_at: string }>
+> {
+  if (!isDbPersistenceActive()) return [];
+  try {
+    const rows = await pgDb.select().from(pushSubscriptions);
+    return rows.map((r) => ({
+      user_id: r.userId,
+      endpoint: r.endpoint,
+      p256dh: r.p256dh,
+      auth: r.auth,
+      user_agent: r.userAgent,
+      created_at: toIso(r.createdAt),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export async function searchMessagesRussianFts(chatId: number, query: string): Promise<number[]> {
   if (!isDbPersistenceActive()) return [];
   try {

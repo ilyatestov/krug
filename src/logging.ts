@@ -97,6 +97,48 @@ class MetricsCollector {
       },
     };
   }
+
+  toPrometheus(
+    wsConnections: number,
+    cacheStatsSnapshot: { hits: number; misses: number; size?: number; memory_entries?: number }
+  ): string {
+    const snap = this.snapshot();
+    const mem = process.memoryUsage();
+    const entriesCount = cacheStatsSnapshot.size ?? cacheStatsSnapshot.memory_entries ?? 0;
+    const lines = [
+      '# HELP krug_uptime_seconds Server uptime in seconds',
+      '# TYPE krug_uptime_seconds gauge',
+      `krug_uptime_seconds ${snap.uptime_seconds}`,
+      '# HELP krug_http_requests_total Total HTTP requests processed',
+      '# TYPE krug_http_requests_total counter',
+      `krug_http_requests_total ${snap.counters.requests_total || 0}`,
+      '# HELP krug_http_errors_4xx_total Total 4xx responses',
+      '# TYPE krug_http_errors_4xx_total counter',
+      `krug_http_errors_4xx_total ${snap.counters.errors_4xx || 0}`,
+      '# HELP krug_http_errors_5xx_total Total 5xx responses',
+      '# TYPE krug_http_errors_5xx_total counter',
+      `krug_http_errors_5xx_total ${snap.counters.errors_5xx || 0}`,
+      '# HELP krug_ws_connections Active WebSocket connections',
+      '# TYPE krug_ws_connections gauge',
+      `krug_ws_connections ${wsConnections}`,
+      '# HELP krug_process_resident_memory_bytes Process RSS in bytes',
+      '# TYPE krug_process_resident_memory_bytes gauge',
+      `krug_process_resident_memory_bytes ${mem.rss}`,
+      '# HELP krug_process_heap_used_bytes Process V8 heap used in bytes',
+      '# TYPE krug_process_heap_used_bytes gauge',
+      `krug_process_heap_used_bytes ${mem.heapUsed}`,
+      '# HELP krug_cache_hits_total In-memory cache hits',
+      '# TYPE krug_cache_hits_total counter',
+      `krug_cache_hits_total ${cacheStatsSnapshot.hits}`,
+      '# HELP krug_cache_misses_total In-memory cache misses',
+      '# TYPE krug_cache_misses_total counter',
+      `krug_cache_misses_total ${cacheStatsSnapshot.misses}`,
+      '# HELP krug_cache_entries Number of cached entries',
+      '# TYPE krug_cache_entries gauge',
+      `krug_cache_entries ${entriesCount}`,
+    ];
+    return `${lines.join('\n')}\n`;
+  }
 }
 
 export const metricsCollector = new MetricsCollector();

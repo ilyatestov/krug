@@ -12,6 +12,7 @@ const INSTANCE_ID = crypto.randomUUID();
 const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const PRESENCE_TTL_SECONDS = 90;
 let pubsubSubscribed = false;
 
 function parseCookieToken(cookieHeader: string | undefined): string {
@@ -50,11 +51,27 @@ export function isWsOriginAllowed(origin: string | undefined, req: IncomingMessa
 }
 
 function setPresence(userId: number, online: boolean): void {
+  const lastSeen = nowIso();
   db.presence.set(userId, {
     user_id: userId,
     is_online: online ? 1 : 0,
-    last_seen_at: nowIso(),
+    last_seen_at: lastSeen,
   });
+  const client = getRedisClient();
+  if (client) {
+    const key = `krug:presence:${userId}`;
+    if (online) {
+      void client
+        .set(
+          key,
+          JSON.stringify({ user_id: userId, is_online: 1, instance_id: INSTANCE_ID, last_seen_at: lastSeen }),
+          PRESENCE_TTL_SECONDS
+        )
+        .catch(() => {});
+    } else {
+      void client.del(key).catch(() => {});
+    }
+  }
 }
 
 function sendToUser(userId: number, payload: unknown): void {
@@ -143,6 +160,7 @@ export function attachWebSocket(server: HttpServer): void {
   ensureWsPubSubSubscription();
 
   const aliveSockets = new WeakSet<WebSocket>();
+  const socketUserIds = new WeakMap<WebSocket, number>();
   const heartbeat = setInterval(() => {
     for (const client of wss.clients) {
       if (!aliveSockets.has(client)) {
@@ -152,6 +170,11 @@ export function attachWebSocket(server: HttpServer): void {
       aliveSockets.delete(client);
       if (client.readyState === WebSocket.OPEN) {
         client.ping();
+      }
+    }
+    for (const [uid, set] of activeConnections.entries()) {
+      if (set.size > 0) {
+        setPresence(uid, true);
       }
     }
   }, WS_HEARTBEAT_INTERVAL_MS);
@@ -168,6 +191,8 @@ export function attachWebSocket(server: HttpServer): void {
     });
     ws.on('pong', () => {
       aliveSockets.add(ws);
+      const uid = socketUserIds.get(ws);
+      if (uid) setPresence(uid, true);
     });
 
     const url = new URL(req.url || '/ws', 'http://localhost');
@@ -179,6 +204,7 @@ export function attachWebSocket(server: HttpServer): void {
       return;
     }
 
+    socketUserIds.set(ws, userId);
     let sockets = activeConnections.get(userId);
     const first = !sockets || sockets.size === 0;
     if (!sockets) {
@@ -205,6 +231,7 @@ export function attachWebSocket(server: HttpServer): void {
         db.users.get(userId)?.role === 'admin' || isChatMember(chatId, userId);
 
       if (data.event === 'ping') {
+        setPresence(userId, true);
         ws.send(JSON.stringify({ event: 'pong' }));
       } else if (data.event === 'typing' && data.chat_id) {
         const chatId = Number(data.chat_id);

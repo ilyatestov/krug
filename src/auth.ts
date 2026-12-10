@@ -61,6 +61,23 @@ export function verifyPassword(password: string, storedHash: string, salt: strin
   return crypto.timingSafeEqual(computed, stored);
 }
 
+export function hashPasswordAsync(password: string, salt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    crypto.pbkdf2(password, salt, 120000, 32, 'sha256', (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey.toString('hex'));
+    });
+  });
+}
+
+export async function verifyPasswordAsync(password: string, storedHash: string, salt: string): Promise<boolean> {
+  const computedHex = await hashPasswordAsync(password, salt);
+  const computed = Buffer.from(computedHex, 'hex');
+  const stored = Buffer.from(storedHash, 'hex');
+  if (computed.length !== stored.length) return false;
+  return crypto.timingSafeEqual(computed, stored);
+}
+
 function generateToken(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
@@ -500,7 +517,7 @@ export function hasAnyAdmin(): boolean {
 
 // ---------------- Auth Endpoints ----------------
 
-authRouter.post('/register', (req: Request, res: Response) => {
+authRouter.post('/register', async (req: Request, res: Response) => {
   try {
     const username = validateUsername(sanitizeText(String(req.body?.username || '')));
     const password = validatePasswordStrength(String(req.body?.password || ''));
@@ -512,7 +529,7 @@ authRouter.post('/register', (req: Request, res: Response) => {
     }
 
     const salt = generateSalt();
-    const passwordHash = hashPassword(password, salt);
+    const passwordHash = await hashPasswordAsync(password, salt);
     const id = ++db.seq.user;
     const now = nowIso();
     const user: UserRecord = {
@@ -572,7 +589,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   const userId = db.usersByUsername.get(username);
   const user = userId ? db.users.get(userId) : undefined;
 
-  if (!user || !verifyPassword(password, user.password_hash, user.salt)) {
+  if (!user || !(await verifyPasswordAsync(password, user.password_hash, user.salt))) {
     logSecurityEvent('failed_login', `username=${username}`, user?.id || null, ip);
     res.status(401).json({ detail: 'Неверное имя пользователя или пароль' });
     return;
@@ -770,7 +787,7 @@ authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Res
   res.json({ message: 'Двухфакторная аутентификация включена' });
 });
 
-authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Response) => {
+authRouter.post('/2fa/disable', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
@@ -779,7 +796,7 @@ authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Re
   if (user.two_factor_enabled) {
     const password = String(req.body?.password || '');
     const code = String(req.query.code || req.body?.code || '').trim();
-    const passwordOk = password ? verifyPassword(password, user.password_hash, user.salt) : false;
+    const passwordOk = password ? await verifyPasswordAsync(password, user.password_hash, user.salt) : false;
     const totpOk = code && user.two_factor_secret ? verifyTotp(user.two_factor_secret, code) : false;
     if (!passwordOk && !totpOk) {
       logSecurityEvent('failed_2fa_disable', `username=${user.username}`, user.id, req.ip || '');

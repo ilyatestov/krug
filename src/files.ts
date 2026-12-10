@@ -18,9 +18,20 @@ export const filesRouter = Router();
 const MAX_FILE_SIZE = Number(process.env.KRUG_MAX_FILE_SIZE || 20 * 1024 * 1024);
 const keyCacheByPath = new Map<string, Buffer>();
 
+let warnedMissingProdKey = false;
+
 export function validateProductionEncryptionConfig(): void {
-  if (process.env['NODE_ENV'] === 'production' && !process.env['KRUG_FILE_ENCRYPTION_KEY']) {
-    throw new Error('KRUG_FILE_ENCRYPTION_KEY обязателен при NODE_ENV=production');
+  if (process.env['KRUG_FILE_ENCRYPTION_KEY']) {
+    return;
+  }
+  if (process.env['KRUG_REQUIRE_ENCRYPTION_KEY'] === '1') {
+    throw new Error('KRUG_FILE_ENCRYPTION_KEY обязателен при KRUG_REQUIRE_ENCRYPTION_KEY=1');
+  }
+  if (process.env['NODE_ENV'] === 'production' && !warnedMissingProdKey) {
+    warnedMissingProdKey = true;
+    console.warn(
+      '[krug][security] KRUG_FILE_ENCRYPTION_KEY не задан при NODE_ENV=production; используется локальный ключ data/encryption.key'
+    );
   }
 }
 
@@ -39,27 +50,35 @@ export function getFileEncryptionKey(): Buffer {
   const cached = keyCacheByPath.get(keyPath);
   if (cached) return cached;
 
-  if (fs.existsSync(keyPath)) {
-    const content = fs.readFileSync(keyPath, 'utf-8').trim();
-    if (/^[0-9a-fA-F]{64}$/.test(content)) {
-      const buf = Buffer.from(content, 'hex');
-      keyCacheByPath.set(keyPath, buf);
-      return buf;
+  try {
+    if (fs.existsSync(keyPath)) {
+      const content = fs.readFileSync(keyPath, 'utf-8').trim();
+      if (/^[0-9a-fA-F]{64}$/.test(content)) {
+        const buf = Buffer.from(content, 'hex');
+        keyCacheByPath.set(keyPath, buf);
+        return buf;
+      }
+      const rawBuf = fs.readFileSync(keyPath);
+      if (rawBuf.length === 32) {
+        keyCacheByPath.set(keyPath, rawBuf);
+        return rawBuf;
+      }
     }
-    const rawBuf = fs.readFileSync(keyPath);
-    if (rawBuf.length === 32) {
-      keyCacheByPath.set(keyPath, rawBuf);
-      return rawBuf;
-    }
+  } catch {
+    // Fallback to generating a fresh key below
   }
 
-  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
   const generated = crypto.randomBytes(32);
-  fs.writeFileSync(keyPath, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
   try {
-    fs.chmodSync(keyPath, 0o600);
+    fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+    fs.writeFileSync(keyPath, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(keyPath, 0o600);
+    } catch {
+      // Windows fallback no-op
+    }
   } catch {
-    // Windows fallback no-op
+    // Non-fatal fallback on read-only filesystem
   }
   keyCacheByPath.set(keyPath, generated);
   return generated;
@@ -98,6 +117,74 @@ export function scanFile(data: Buffer): 'clean' | 'infected' {
   return 'clean';
 }
 
+export function validateFileMagicBytes(ext: string, data: Buffer): void {
+  if (data.length === 0) {
+    throw new Error('Пустой файл не допускается');
+  }
+  const hasElfHeader =
+    data.length >= 4 && data[0] === 0x7f && data[1] === 0x45 && data[2] === 0x4c && data[3] === 0x46;
+  const hasPeHeader = data.length >= 2 && data[0] === 0x4d && data[1] === 0x5a;
+  if (hasElfHeader || hasPeHeader) {
+    throw new Error('Исполняемые файлы заблокированы');
+  }
+
+  switch (ext) {
+    case '.png': {
+      const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (data.length < 8 || !data.subarray(0, 8).equals(pngSig)) {
+        throw new Error('Содержимое файла не соответствует формату PNG');
+      }
+      break;
+    }
+    case '.jpg':
+    case '.jpeg': {
+      if (data.length < 3 || data[0] !== 0xff || data[1] !== 0xd8 || data[2] !== 0xff) {
+        throw new Error('Содержимое файла не соответствует формату JPEG');
+      }
+      break;
+    }
+    case '.gif': {
+      const hdr = data.subarray(0, 6).toString('ascii');
+      if (hdr !== 'GIF87a' && hdr !== 'GIF89a') {
+        throw new Error('Содержимое файла не соответствует формату GIF');
+      }
+      break;
+    }
+    case '.webp': {
+      if (
+        data.length < 12 ||
+        data.subarray(0, 4).toString('ascii') !== 'RIFF' ||
+        data.subarray(8, 12).toString('ascii') !== 'WEBP'
+      ) {
+        throw new Error('Содержимое файла не соответствует формату WebP');
+      }
+      break;
+    }
+    case '.pdf': {
+      if (data.length < 5 || data.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        throw new Error('Содержимое файла не соответствует формату PDF');
+      }
+      break;
+    }
+    case '.zip': {
+      const sig = data.subarray(0, 4);
+      const validZip =
+        data.length >= 4 &&
+        sig[0] === 0x50 &&
+        sig[1] === 0x4b &&
+        ((sig[2] === 0x03 && sig[3] === 0x04) ||
+          (sig[2] === 0x05 && sig[3] === 0x06) ||
+          (sig[2] === 0x07 && sig[3] === 0x08));
+      if (!validZip) {
+        throw new Error('Содержимое файла не соответствует формату ZIP');
+      }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
 function isChatMemberOrAdmin(chatId: number, userId: number): boolean {
   if (db.users.get(userId)?.role === 'admin') return true;
   return isChatMember(chatId, userId);
@@ -132,6 +219,7 @@ async function storeUploadedBuffer(
   if (data.length > MAX_FILE_SIZE) {
     throw new Error('Файл превышает максимально допустимый размер');
   }
+  validateFileMagicBytes(ext, data);
   if (scanFile(data) === 'infected') {
     logAction(userId, 'infected_file_blocked', safeName);
     throw new Error('Файл заблокирован проверкой');
@@ -163,7 +251,7 @@ async function storeUploadedBuffer(
     auth_tag: authTag,
     checksum,
     scan_status: 'clean',
-    data: encrypted,
+    data: driver === 'memory' ? encrypted : Buffer.alloc(0),
     created_at: nowIso(),
     expires_at: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null,
   };
@@ -309,6 +397,15 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     return;
   }
 
+  const etag = `"${file.checksum}"`;
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+  if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === file.checksum)) {
+    res.status(304).end();
+    return;
+  }
+
   const cacheKey = `filedata:${fileId}`;
   let plain = cacheGet<Buffer>(cacheKey);
   if (!plain) {
@@ -316,6 +413,10 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     if ((!encryptedData || encryptedData.length === 0) && getStorageDriver() !== 'memory') {
       const stored = await getEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`);
       if (stored) encryptedData = stored;
+    }
+    if (!encryptedData || encryptedData.length === 0) {
+      res.status(404).json({ detail: 'Содержимое файла недоступно' });
+      return;
     }
     const decrypted = decryptBuffer(encryptedData, file.iv, file.auth_tag);
     plain = file.compressed ? zlib.gunzipSync(decrypted) : decrypted;

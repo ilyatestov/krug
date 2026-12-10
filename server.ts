@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,16 @@ function parseTrustProxy(raw: string | undefined): boolean | number | string {
 
 export function createApp() {
   validateProductionEncryptionConfig();
-  restoreLatestBackupIfEmpty();
+  try {
+    const restored = restoreLatestBackupIfEmpty();
+    if (restored.restored) {
+      console.log(
+        `[krug][persistence] Restored ${restored.restored_users} users, ${restored.restored_chats} chats, ${restored.restored_messages} messages from ${restored.source}`
+      );
+    }
+  } catch (err) {
+    console.warn('[krug][persistence] Failed to auto-restore backup on startup:', err);
+  }
 
   const app = express();
   app.set('trust proxy', parseTrustProxy(process.env.KRUG_TRUST_PROXY));
@@ -73,7 +83,10 @@ export function createApp() {
     })
   );
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const incomingId = String(req.headers['x-request-id'] || '').trim();
+    const requestId = /^[A-Za-z0-9_.-]{1,64}$/.test(incomingId) ? incomingId : crypto.randomUUID();
+    res.setHeader('X-Request-Id', requestId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
@@ -146,6 +159,21 @@ export function createApp() {
       cache: cacheStats(),
     });
   });
+
+  app.get(
+    '/metrics/prometheus',
+    (req: Request, res: Response, next: NextFunction) => {
+      if (process.env['KRUG_PUBLIC_PROMETHEUS'] === '1') {
+        next();
+        return;
+      }
+      requireAdmin(req, res, next);
+    },
+    (_req: Request, res: Response) => {
+      res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
+      res.send(metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats()));
+    }
+  );
 
   // Serve frontend static assets at / and /ui
   app.use('/ui', express.static(FRONTEND_DIR));

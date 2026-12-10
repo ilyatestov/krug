@@ -4,7 +4,12 @@ import path from 'node:path';
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
 import { getDataDir, isAutoPersistenceEnabled } from './backup.ts';
-import { savePushSubscriptionInDb } from './db/repository.ts';
+import {
+  deletePushSubscriptionInDb,
+  isDbPersistenceActive,
+  loadPushSubscriptionsFromDb,
+  savePushSubscriptionInDb,
+} from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, nowIso } from './store.ts';
 
@@ -27,6 +32,7 @@ interface VapidKeyPair {
 const subscriptions = new Map<string, PushSubscriptionEntry>();
 const vapidCacheByPath = new Map<string, VapidKeyPair>();
 let subsLoadedFromDisk = false;
+let subsLoadedFromDb = false;
 
 export function getVapidPath(): string {
   return path.join(getDataDir(), 'vapid.json');
@@ -51,6 +57,18 @@ function ensureSubscriptionsLoaded(): void {
     }
   } catch {
     // Non-fatal
+  }
+}
+
+async function ensureSubscriptionsLoadedAsync(): Promise<void> {
+  ensureSubscriptionsLoaded();
+  if (subsLoadedFromDb || !isDbPersistenceActive()) return;
+  subsLoadedFromDb = true;
+  const dbRows = await loadPushSubscriptionsFromDb();
+  for (const r of dbRows) {
+    if (r.endpoint && !subscriptions.has(r.endpoint)) {
+      subscriptions.set(r.endpoint, r);
+    }
   }
 }
 
@@ -97,12 +115,16 @@ function getVapidKeys(): VapidKeyPair {
   const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const pair: VapidKeyPair = { publicKey: rawPublic, privateKeyPem: privatePem };
 
-  fs.mkdirSync(path.dirname(vapidPath), { recursive: true });
-  fs.writeFileSync(vapidPath, JSON.stringify(pair, null, 2), { encoding: 'utf-8', mode: 0o600 });
   try {
-    fs.chmodSync(vapidPath, 0o600);
+    fs.mkdirSync(path.dirname(vapidPath), { recursive: true });
+    fs.writeFileSync(vapidPath, JSON.stringify(pair, null, 2), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(vapidPath, 0o600);
+    } catch {
+      // Windows fallback no-op
+    }
   } catch {
-    // Windows fallback no-op
+    // Non-fatal fallback on read-only filesystem
   }
   vapidCacheByPath.set(vapidPath, pair);
   return pair;
@@ -130,6 +152,55 @@ export function createVapidJwt(audience: string, subject = 'mailto:admin@krug.lo
   return `${unsigned}.${sig.toString('base64url')}`;
 }
 
+export function canEncryptWebPush(p256dhB64Url: string, authB64Url: string): boolean {
+  try {
+    const uaPublic = Buffer.from(p256dhB64Url, 'base64url');
+    const authSecret = Buffer.from(authB64Url, 'base64url');
+    return uaPublic.length === 65 && uaPublic[0] === 0x04 && authSecret.length === 16;
+  } catch {
+    return false;
+  }
+}
+
+export function encryptWebPushPayload(plaintext: Buffer, p256dhB64Url: string, authB64Url: string): Buffer {
+  const uaPublic = Buffer.from(p256dhB64Url, 'base64url');
+  const authSecret = Buffer.from(authB64Url, 'base64url');
+  if (uaPublic.length !== 65 || uaPublic[0] !== 0x04) {
+    throw new Error('Некорректный P-256 публичный ключ подписки');
+  }
+  if (authSecret.length !== 16) {
+    throw new Error('Некорректный auth-секрет подписки Web Push');
+  }
+
+  const ecdh = crypto.createECDH('prime256v1');
+  ecdh.generateKeys();
+  const asPublic = ecdh.getPublicKey(null, 'uncompressed');
+  const sharedSecret = ecdh.computeSecret(uaPublic);
+  const salt = crypto.randomBytes(16);
+
+  const keyInfo = Buffer.concat([Buffer.from('WebPush: info\x00', 'ascii'), uaPublic, asPublic]);
+  const ikm = Buffer.from(crypto.hkdfSync('sha256', sharedSecret, authSecret, keyInfo, 32));
+  const cek = Buffer.from(
+    crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\x00', 'ascii'), 16)
+  );
+  const nonce = Buffer.from(
+    crypto.hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\x00', 'ascii'), 12)
+  );
+
+  const paddedPlaintext = Buffer.concat([plaintext, Buffer.from([0x02])]);
+  const cipher = crypto.createCipheriv('aes-128-gcm', cek, nonce);
+  const encrypted = Buffer.concat([cipher.update(paddedPlaintext), cipher.final()]);
+  const authTag = cipher.getAuthTag();
+
+  const header = Buffer.alloc(16 + 4 + 1 + asPublic.length);
+  salt.copy(header, 0);
+  header.writeUInt32BE(4096, 16);
+  header.writeUInt8(asPublic.length, 20);
+  asPublic.copy(header, 21);
+
+  return Buffer.concat([header, encrypted, authTag]);
+}
+
 export function getUserPushSubscriptions(userId: number): PushSubscriptionEntry[] {
   ensureSubscriptionsLoaded();
   return Array.from(subscriptions.values()).filter((s) => s.user_id === userId);
@@ -138,6 +209,7 @@ export function getUserPushSubscriptions(userId: number): PushSubscriptionEntry[
 export function clearPushSubscriptions(): void {
   subscriptions.clear();
   subsLoadedFromDisk = true;
+  subsLoadedFromDb = true;
 }
 
 export async function dispatchWebPushToUser(
@@ -147,24 +219,48 @@ export async function dispatchWebPushToUser(
   const user = db.users.get(userId);
   if (user && (!user.notify_enabled || !user.notify_push)) return 0;
 
+  await ensureSubscriptionsLoadedAsync();
   const targets = getUserPushSubscriptions(userId);
   if (targets.length === 0) return 0;
 
   const keys = getVapidKeys();
+  const jsonPayload = Buffer.from(JSON.stringify(notification), 'utf-8');
   let sent = 0;
+
   for (const sub of targets) {
     try {
       const endpointUrl = new URL(sub.endpoint);
       if (endpointUrl.protocol !== 'https:' && endpointUrl.protocol !== 'http:') continue;
       const jwt = createVapidJwt(endpointUrl.origin);
-      const res = await fetch(sub.endpoint, {
-        method: 'POST',
-        headers: {
+
+      let headers: Record<string, string>;
+      let body: BodyInit;
+
+      if (canEncryptWebPush(sub.p256dh, sub.auth)) {
+        const encryptedBody = encryptWebPushPayload(jsonPayload, sub.p256dh, sub.auth);
+        const bytes = new Uint8Array(encryptedBody.byteLength);
+        bytes.set(encryptedBody);
+        headers = {
+          TTL: '120',
+          Urgency: 'normal',
+          Authorization: `vapid t=${jwt}, k=${keys.publicKey}`,
+          'Content-Type': 'application/octet-stream',
+          'Content-Encoding': 'aes128gcm',
+        };
+        body = bytes;
+      } else {
+        headers = {
           TTL: '120',
           Authorization: `vapid t=${jwt}, k=${keys.publicKey}`,
           'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(notification),
+        };
+        body = jsonPayload.toString('utf-8');
+      }
+
+      const res = await fetch(sub.endpoint, {
+        method: 'POST',
+        headers,
+        body,
         signal: AbortSignal.timeout(4000),
       });
       if (res.ok || res.status === 201) {
@@ -172,6 +268,7 @@ export async function dispatchWebPushToUser(
       } else if (res.status === 404 || res.status === 410) {
         subscriptions.delete(sub.endpoint);
         persistPushSubscriptions();
+        await deletePushSubscriptionInDb(userId, sub.endpoint);
       }
     } catch {
       // Non-fatal push delivery error
@@ -185,7 +282,7 @@ pushRouter.get('/users/me/push-vapid-key', requireUser, (_req: AuthenticatedRequ
 });
 
 pushRouter.post('/users/me/push-subscribe', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  ensureSubscriptionsLoaded();
+  await ensureSubscriptionsLoadedAsync();
   const endpoint = String(req.body?.endpoint || '').trim();
   const p256dh = String(req.body?.keys?.p256dh || req.body?.p256dh || '').trim();
   const auth = String(req.body?.keys?.auth || req.body?.auth || '').trim();
@@ -219,8 +316,8 @@ pushRouter.post('/users/me/push-subscribe', requireUser, async (req: Authenticat
   res.json({ message: 'Подписка Web Push сохранена', total_subscriptions: getUserPushSubscriptions(req.userId!).length });
 });
 
-pushRouter.delete('/users/me/push-subscribe', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  ensureSubscriptionsLoaded();
+pushRouter.delete('/users/me/push-subscribe', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  await ensureSubscriptionsLoadedAsync();
   const endpoint = String(req.body?.endpoint || req.query.endpoint || '').trim();
   if (endpoint) {
     subscriptions.delete(endpoint);
@@ -230,10 +327,12 @@ pushRouter.delete('/users/me/push-subscribe', requireUser, (req: AuthenticatedRe
     }
   }
   persistPushSubscriptions();
+  await deletePushSubscriptionInDb(req.userId!, endpoint || undefined);
   res.json({ message: 'Подписка Web Push отключена' });
 });
 
 pushRouter.post('/users/me/push-test', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  await ensureSubscriptionsLoadedAsync();
   const subs = getUserPushSubscriptions(req.userId!);
   const delivered = await dispatchWebPushToUser(req.userId!, {
     title: 'Круг',
