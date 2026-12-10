@@ -1,0 +1,62 @@
+name: release-apk
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions: { contents: write }
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      KRUG_SERVER_URL: ${{ vars.KRUG_SERVER_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci && npm test
+      - name: PWA icons
+        run: |
+          magick favicon.ico[0] -resize 192x192 frontend/icon-192.png
+          magick favicon.ico[0] -resize 512x512 frontend/icon-512.png
+          node -e "const f='frontend/manifest.json',m=require('./'+f);m.icons=[{src:'icon-192.png',sizes:'192x192',type:'image/png'},{src:'icon-512.png',sizes:'512x512',type:'image/png'},{src:'icon-512.png',sizes:'512x512',type:'image/png',purpose:'maskable'}];require('fs').writeFileSync(f,JSON.stringify(m,null,2))"
+      - run: npm i @capacitor/core@9 @capacitor/android@9 && npm i -D @capacitor/cli@9
+      - run: npx cap add android && npx cap sync android
+      - name: Keystore
+        if: env.HAS_KEYSTORE == 'true'
+        run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/krug.keystore
+      - name: Signing config
+        if: env.HAS_KEYSTORE == 'true'
+        run: |
+          cat >> android/app/build.gradle <<'EOF'
+          android {
+            signingConfigs { release {
+              storeFile file("krug.keystore")
+              storePassword System.getenv("KS_PASS")
+              keyAlias System.getenv("KS_ALIAS")
+              keyPassword System.getenv("KEY_PASS")
+            } }
+            buildTypes { release { signingConfig signingConfigs.release } }
+          }
+          EOF
+      - name: Build
+        working-directory: android
+        env:
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          if [ "$HAS_KEYSTORE" = "true" ]; then ./gradlew assembleRelease; else ./gradlew assembleDebug; fi
+      - run: |
+          f=$(find android/app/build/outputs/apk -name "*.apk" | head -1)
+          mv "$f" "krug-${{ github.ref_name || 'dev' }}.apk"
+      - uses: actions/upload-artifact@v4
+        with: { name: krug-apk, path: krug-*.apk }
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: krug-*.apk
+          generate_release_notes: true
