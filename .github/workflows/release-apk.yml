@@ -1,62 +1,133 @@
-name: release-apk
+name: Build & Release Android APK
+
 on:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
   workflow_dispatch:
-permissions: { contents: write }
+    inputs:
+      server_url:
+        description: 'Default Krug server URL compiled into APK'
+        required: false
+        default: 'https://krug-studio.ai.studio'
+      publish_release:
+        description: 'Create GitHub Release with APK on manual run'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
 jobs:
-  apk:
+  build-apk:
     runs-on: ubuntu-latest
-    env:
-      HAS_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
-      KRUG_SERVER_URL: ${{ vars.KRUG_SERVER_URL }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 21 }
-      - run: npm ci && npm test
-      - name: PWA icons
-        run: |
-          magick favicon.ico[0] -resize 192x192 frontend/icon-192.png
-          magick favicon.ico[0] -resize 512x512 frontend/icon-512.png
-          node -e "const f='frontend/manifest.json',m=require('./'+f);m.icons=[{src:'icon-192.png',sizes:'192x192',type:'image/png'},{src:'icon-512.png',sizes:'512x512',type:'image/png'},{src:'icon-512.png',sizes:'512x512',type:'image/png',purpose:'maskable'}];require('fs').writeFileSync(f,JSON.stringify(m,null,2))"
-      - run: npm i @capacitor/core@9 @capacitor/android@9 && npm i -D @capacitor/cli@9
-      - run: npx cap add android && npx cap sync android
-      - name: Keystore
-        if: env.HAS_KEYSTORE == 'true'
-        run: echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/app/krug.keystore
-      - name: Signing config
-        if: env.HAS_KEYSTORE == 'true'
-        run: |
-          cat >> android/app/build.gradle <<'EOF'
-          android {
-            signingConfigs { release {
-              storeFile file("krug.keystore")
-              storePassword System.getenv("KS_PASS")
-              keyAlias System.getenv("KS_ALIAS")
-              keyPassword System.getenv("KEY_PASS")
-            } }
-            buildTypes { release { signingConfig signingConfigs.release } }
-          }
-          EOF
-      - name: Build
-        working-directory: android
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Prepare version, server URL, and signing keystore
+        id: meta
         env:
+          INPUT_SERVER_URL: ${{ inputs.server_url }}
+          VAR_SERVER_URL: ${{ vars.KRUG_SERVER_URL }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          chmod +x gradlew
-          if [ "$HAS_KEYSTORE" = "true" ]; then ./gradlew assembleRelease; else ./gradlew assembleDebug; fi
-      - run: |
-          f=$(find android/app/build/outputs/apk -name "*.apk" | head -1)
-          mv "$f" "krug-${{ github.ref_name || 'dev' }}.apk"
-      - uses: actions/upload-artifact@v4
-        with: { name: krug-apk, path: krug-*.apk }
-      - uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            RAW_TAG="${GITHUB_REF_NAME#v}"
+            VERSION_NAME="${RAW_TAG}"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+          else
+            VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+            RELEASE_TAG="v${VERSION_NAME}"
+          fi
+          VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          SERVER_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-https://krug-studio.ai.studio}}"
+
+          KEYSTORE_PATH="${RUNNER_TEMP}/krug-release.keystore"
+          if [ -n "${KS_B64}" ]; then
+            printf '%s' "${KS_B64}" | base64 --decode > "${KEYSTORE_PATH}"
+            FINAL_KS_PASS="${KS_PASS}"
+            FINAL_ALIAS="${KS_ALIAS:-krug}"
+            FINAL_KEY_PASS="${KEY_PASS:-${KS_PASS}}"
+          else
+            FINAL_KS_PASS="krug-ci-keystore"
+            FINAL_ALIAS="krug"
+            FINAL_KEY_PASS="krug-ci-keystore"
+            keytool -genkeypair -v \
+              -keystore "${KEYSTORE_PATH}" \
+              -storepass "${FINAL_KS_PASS}" \
+              -alias "${FINAL_ALIAS}" \
+              -keypass "${FINAL_KEY_PASS}" \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=Krug Chat, OU=Mobile, O=Krug, L=Moscow, S=Moscow, C=RU"
+          fi
+
+          {
+            echo "VERSION_NAME=${VERSION_NAME}"
+            echo "VERSION_CODE=${VERSION_CODE}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+            echo "SERVER_URL=${SERVER_URL}"
+            echo "KEYSTORE_PATH=${KEYSTORE_PATH}"
+          } >> "${GITHUB_ENV}"
+          echo "::add-mask::${FINAL_KS_PASS}"
+          echo "::add-mask::${FINAL_KEY_PASS}"
+          {
+            echo "FINAL_KS_PASS=${FINAL_KS_PASS}"
+            echo "FINAL_ALIAS=${FINAL_ALIAS}"
+            echo "FINAL_KEY_PASS=${FINAL_KEY_PASS}"
+          } >> "${GITHUB_ENV}"
+
+      - name: Build Debug and Signed Release APKs
+        working-directory: android
+        run: |
+          gradle --no-daemon assembleDebug assembleRelease \
+            -PKRUG_SERVER_URL="${SERVER_URL}" \
+            -PKRUG_VERSION_NAME="${VERSION_NAME}" \
+            -PKRUG_VERSION_CODE="${VERSION_CODE}" \
+            -PKRUG_KEYSTORE_PATH="${KEYSTORE_PATH}" \
+            -PKRUG_KEYSTORE_PASSWORD="${FINAL_KS_PASS}" \
+            -PKRUG_KEY_ALIAS="${FINAL_ALIAS}" \
+            -PKRUG_KEY_PASSWORD="${FINAL_KEY_PASS}"
+
+      - name: Package APKs and SHA-256 checksums
+        run: |
+          mkdir -p dist-apk
+          cp android/app/build/outputs/apk/release/app-release.apk "dist-apk/krug-v${VERSION_NAME}.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "dist-apk/krug-v${VERSION_NAME}-debug.apk"
+          (cd dist-apk && sha256sum krug-*.apk > SHA256SUMS.txt)
+          ls -lh dist-apk
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
         with:
-          files: krug-*.apk
+          name: krug-android-apk
+          path: dist-apk/
+
+      - name: Publish APK to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "Круг ${GITHUB_REF_NAME:-v${{ env.VERSION_NAME }}}"
           generate_release_notes: true
+          files: |
+            dist-apk/krug-v${{ env.VERSION_NAME }}.apk
+            dist-apk/krug-v${{ env.VERSION_NAME }}-debug.apk
+            dist-apk/SHA256SUMS.txt

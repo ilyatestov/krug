@@ -1,5 +1,20 @@
-const CACHE_NAME = 'krug-shell-v1';
-const SHELL_ASSETS = ['/', '/index.html', '/app.js', '/manifest.json'];
+const CACHE_NAME = 'krug-shell-v2';
+const SHELL_ASSETS = [
+  '/',
+  '/index.html',
+  '/app.js',
+  '/manifest.json',
+  '/favicon.ico',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/icon-maskable-192.png',
+  '/icon-maskable-512.png',
+  '/apple-touch-icon.png',
+];
+
+function isIconAsset(pathname) {
+  return /\.(png|ico)$/i.test(pathname);
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -24,14 +39,39 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (!SHELL_ASSETS.includes(url.pathname)) return;
 
+  if (isIconAsset(url.pathname)) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(req)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+        }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(async () => {
+        const matched = await caches.match(req);
+        if (matched) return matched;
+        if (req.mode === 'navigate') {
+          return (await caches.match('/')) || (await caches.match('/index.html'));
+        }
+        return Response.error();
+      })
   );
 });
 
@@ -54,6 +94,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(data.title || 'Круг', {
       body: data.body || '',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
       tag: data.tag || 'krug-msg',
       data: { url: data.url || '/' },
     })
@@ -77,4 +119,3 @@ self.addEventListener('notificationclick', (event) => {
     })
   );
 });
-

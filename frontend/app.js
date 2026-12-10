@@ -33,6 +33,7 @@
   const googleLoginBtn = $("googleLoginBtn");
   const extraOAuthBtns = $("extraOAuthBtns");
   const logoutBtn = $("logoutBtn");
+  const installPwaBtn = $("installPwaBtn");
   const themeBtn = $("themeBtn");
   const adminBtn = $("adminBtn");
   const newChatBtn = $("newChatBtn");
@@ -154,6 +155,7 @@
     closeModal();
     appEl.style.display = "none";
     appEl.classList.remove("chat-open");
+    mobileBackBtn.classList.remove("visible");
     authSection.style.display = "block";
     logoutBtn.classList.add("hidden");
     adminBtn.classList.add("hidden");
@@ -434,6 +436,7 @@
   async function selectChat(chatId) {
     currentChatId = chatId;
     appEl.classList.add("chat-open");
+    mobileBackBtn.classList.add("visible");
     renderChatList();
     try {
       currentChatInfo = await api(`/chats/${chatId}`);
@@ -505,6 +508,18 @@
           img.style.cssText = "max-width:100%;border-radius:8px;display:block;margin:0 auto";
           body.appendChild(img);
         });
+      } else if (window.KrugAndroid && typeof window.KrugAndroid.saveBase64File === "function") {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const raw = typeof reader.result === "string" ? reader.result : "";
+          const commaIdx = raw.indexOf(",");
+          const b64 = commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
+          if (b64) {
+            window.KrugAndroid.saveBase64File(file.filename, file.mime_type || "application/octet-stream", b64);
+          }
+          URL.revokeObjectURL(url);
+        };
+        reader.readAsDataURL(blob);
       } else {
         const a = document.createElement("a");
         a.href = url;
@@ -723,6 +738,7 @@
 
   mobileBackBtn.addEventListener("click", () => {
     appEl.classList.remove("chat-open");
+    mobileBackBtn.classList.remove("visible");
   });
 
   themeBtn.addEventListener("click", async () => {
@@ -1213,6 +1229,15 @@
         stack.appendChild(card);
       }
 
+      if (window.KrugAndroid && typeof window.KrugAndroid.openServerSettings === "function") {
+        const srvBtn = document.createElement("button");
+        srvBtn.type = "button";
+        srvBtn.className = "secondary";
+        srvBtn.textContent = "Адрес сервера (Android)";
+        srvBtn.addEventListener("click", () => window.KrugAndroid.openServerSettings());
+        stack.appendChild(srvBtn);
+      }
+
       body.appendChild(stack);
     });
   });
@@ -1418,8 +1443,88 @@
     }
   });
 
+  // PWA install prompt & Safari fallback
+  let deferredInstallPrompt = null;
+
+  function isStandalonePwa() {
+    return (
+      (typeof window.matchMedia === "function" && window.matchMedia("(display-mode: standalone)").matches) ||
+      window.navigator.standalone === true
+    );
+  }
+
+  function isIosBrowser() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
+  }
+
+  function updatePwaInstallButton() {
+    if (!installPwaBtn) return;
+    if (isStandalonePwa()) {
+      installPwaBtn.classList.add("hidden");
+      return;
+    }
+    const shouldShow = Boolean(deferredInstallPrompt) || isIosBrowser();
+    installPwaBtn.classList.toggle("hidden", !shouldShow);
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    updatePwaInstallButton();
+  });
+
+  window.addEventListener("appinstalled", () => {
+    deferredInstallPrompt = null;
+    updatePwaInstallButton();
+    showToast("Приложение «Круг» установлено");
+  });
+
+  if (installPwaBtn) {
+    installPwaBtn.addEventListener("click", async () => {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        try {
+          await deferredInstallPrompt.userChoice;
+        } catch {}
+        deferredInstallPrompt = null;
+        updatePwaInstallButton();
+        return;
+      }
+      if (isIosBrowser()) {
+        openModal("Установить «Круг» на iOS", (body) => {
+          const stack = document.createElement("div");
+          stack.className = "stack";
+          const step1 = document.createElement("div");
+          step1.className = "card-item";
+          step1.textContent = "1. Нажмите кнопку «Поделиться» в нижней или верхней панели Safari.";
+          const step2 = document.createElement("div");
+          step2.className = "card-item";
+          step2.textContent = "2. Выберите пункт «На экран „Домой“» (Add to Home Screen).";
+          stack.append(step1, step2);
+          body.appendChild(stack);
+        });
+      }
+    });
+  }
+
+  updatePwaInstallButton();
+
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }
+
+  if (
+    authSection &&
+    window.KrugAndroid &&
+    typeof window.KrugAndroid.openServerSettings === "function"
+  ) {
+    const srvAuthBtn = document.createElement("button");
+    srvAuthBtn.type = "button";
+    srvAuthBtn.className = "secondary sm";
+    srvAuthBtn.style.marginTop = ".5rem";
+    srvAuthBtn.textContent = "Адрес сервера (Android)";
+    srvAuthBtn.addEventListener("click", () => window.KrugAndroid.openServerSettings());
+    authSection.appendChild(srvAuthBtn);
   }
 
   // Check existing cookie session on load

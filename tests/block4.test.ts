@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+
+function readPngDimensions(filePath: string): { width: number; height: number } {
+  const buf = fs.readFileSync(filePath);
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  assert.ok(buf.subarray(0, 8).equals(pngSig), `Invalid PNG signature: ${filePath}`);
+  assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `Missing IHDR: ${filePath}`);
+  return {
+    width: buf.readUInt32BE(16),
+    height: buf.readUInt32BE(20),
+  };
+}
+
+describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases Pipeline', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const androidDir = path.join(root, 'android');
+  const resDir = path.join(androidDir, 'app', 'src', 'main', 'res');
+
+  it('provides valid Android Gradle configuration, manifest, resources, and adaptive/legacy icons', () => {
+    const expectedFiles = [
+      'settings.gradle',
+      'build.gradle',
+      'gradle.properties',
+      'app/build.gradle',
+      'app/proguard-rules.pro',
+      'app/src/main/AndroidManifest.xml',
+      'app/src/main/res/values/colors.xml',
+      'app/src/main/res/values/strings.xml',
+      'app/src/main/res/values/styles.xml',
+      'app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+      'app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml',
+      'app/src/main/java/com/krug/chat/MainActivity.java',
+    ];
+    for (const rel of expectedFiles) {
+      assert.ok(fs.existsSync(path.join(androidDir, rel)), `Missing Android file: ${rel}`);
+    }
+
+    const expectedSizes: Array<[string, number]> = [
+      ['mipmap-mdpi', 48],
+      ['mipmap-hdpi', 72],
+      ['mipmap-xhdpi', 96],
+      ['mipmap-xxhdpi', 144],
+      ['mipmap-xxxhdpi', 192],
+    ];
+    for (const [folder, size] of expectedSizes) {
+      assert.deepEqual(readPngDimensions(path.join(resDir, folder, 'ic_launcher.png')), {
+        width: size,
+        height: size,
+      });
+      assert.deepEqual(readPngDimensions(path.join(resDir, folder, 'ic_launcher_round.png')), {
+        width: size,
+        height: size,
+      });
+    }
+    assert.deepEqual(readPngDimensions(path.join(resDir, 'drawable', 'ic_launcher_foreground.png')), {
+      width: 432,
+      height: 432,
+    });
+  });
+
+  it('implements MainActivity WebView capabilities and frontend KrugAndroid bridge safely', () => {
+    const appGradle = fs.readFileSync(path.join(androidDir, 'app/build.gradle'), 'utf-8');
+    assert.ok(appGradle.includes('buildConfig true'));
+    assert.ok(appGradle.includes('KRUG_SERVER_URL'));
+    assert.ok(appGradle.includes('compileSdk 35'));
+    assert.ok(appGradle.includes('applicationId "com.krug.chat"'));
+
+    const manifest = fs.readFileSync(path.join(androidDir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
+    assert.ok(manifest.includes('android.permission.INTERNET'));
+    assert.ok(manifest.includes('android:usesCleartextTraffic="true"'));
+    assert.ok(manifest.includes('android.intent.action.MAIN'));
+
+    const javaSrc = fs.readFileSync(
+      path.join(androidDir, 'app/src/main/java/com/krug/chat/MainActivity.java'),
+      'utf-8'
+    );
+    assert.ok(javaSrc.includes('setJavaScriptEnabled(true)'));
+    assert.ok(javaSrc.includes('setDomStorageEnabled(true)'));
+    assert.ok(javaSrc.includes('CookieManager.getInstance()'));
+    assert.ok(javaSrc.includes('onShowFileChooser'));
+    assert.ok(javaSrc.includes('addJavascriptInterface(new KrugAndroidBridge(), "KrugAndroid")'));
+    assert.ok(javaSrc.includes('saveBase64File'));
+    assert.ok(javaSrc.includes('openServerSettings'));
+    assert.ok(javaSrc.includes('TextUtils.htmlEncode'));
+
+    const appJs = fs.readFileSync(path.join(root, 'frontend/app.js'), 'utf-8');
+    assert.ok(appJs.includes('window.KrugAndroid'));
+    assert.ok(appJs.includes('saveBase64File'));
+    assert.ok(appJs.includes('openServerSettings'));
+  });
+
+  it('configures free GitHub Actions APK release workflow and ignores keystores/build artifacts', () => {
+    const wfPath = path.join(root, '.github/workflows/release-apk.yml');
+    assert.ok(fs.existsSync(wfPath));
+    const wf = fs.readFileSync(wfPath, 'utf-8');
+    assert.ok(wf.includes("tags:"));
+    assert.ok(wf.includes("'v*'"));
+    assert.ok(wf.includes('actions/setup-java@v4'));
+    assert.ok(wf.includes('android-actions/setup-android@v3'));
+    assert.ok(wf.includes('gradle/actions/setup-gradle@v4'));
+    assert.ok(wf.includes('assembleDebug assembleRelease'));
+    assert.ok(wf.includes('softprops/action-gh-release@v2'));
+    assert.ok(wf.includes('ANDROID_KEYSTORE_BASE64'));
+
+    const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf-8');
+    assert.ok(gitignore.includes('*.keystore'));
+    assert.ok(gitignore.includes('*.jks'));
+    assert.ok(gitignore.includes('android/app/build/'));
+    assert.ok(gitignore.includes('android/.gradle/'));
+  });
+});

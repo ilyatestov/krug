@@ -19,6 +19,14 @@
    - В `src/ws.ts` добавлены лимит `maxPayload` (64 КБ), проверка `Origin` на handshake и серверный heartbeat `ping/pong` каждые 30 с; в `frontend/app.js` добавлен экспоненциальный reconnect (`500 мс * 2^n`, до 30 с).
    - `sendMessage` в `src/graphql.ts` использует общий код `createChatMessage()` с REST (лимит 4000 символов, уведомления, push, `enrichMessage`).
 6. **Задача 24 (CI/CD и контейнеризация)**: добавлены `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `package-lock.json` и `npm run test:coverage`.
+7. **Иконки и PWA (Блок 3 — реализовано)**:
+   - Из `favicon.ico` сгенерированы `frontend/icon-192.png` (192×192), `frontend/icon-512.png` (512×512), `frontend/icon-maskable-192.png` и `frontend/icon-maskable-512.png` (safe-zone маска на фоне `#0B172D`), `frontend/apple-touch-icon.png` (180×180) и многоразмерный `frontend/favicon.ico` (16/32/48).
+   - В `frontend/manifest.json` прописаны `id`, `start_url`, `scope`, `display: "standalone"` и раздельные иконки `purpose: "any"` / `"maskable"`.
+   - В `frontend/sw.js` обновлена версия кэша до `krug-shell-v2`, добавлено предкэширование иконок и защита от кэширования ошибочных ответов с сохранением Web Push (`push`, `notificationclick`).
+   - В `frontend/index.html` и `frontend/app.js` добавлены PWA-метатеги, логотип в шапке и кнопка установки (`beforeinstallprompt` + инструкция для iOS Safari), а также скрыта кнопка `← Чаты` на экране входа.
+8. **Android APK и GitHub Releases пайплайн (Блок 4 — реализовано)**:
+   - Добавлен Android Gradle-проект (`android/`) на AndroidX/WebView без лишних npm-зависимостей: адаптивные и legacy-иконки (`mipmap-*`, `ic_launcher_foreground.png`), постоянные cookie-сессии, выбор файлов для загрузки (`onShowFileChooser`), мост сохранения blob-файлов (`KrugAndroid.saveBase64File`), аппаратная кнопка «Назад» и диалог смены URL сервера (`KrugAndroid.openServerSettings`).
+   - Добавлен бесплатный CI-пайплайн `.github/workflows/release-apk.yml` (JDK 17, Android SDK, Gradle 8.9): собирает signed release и debug APK при создании тега `v*` или ручном запуске и публикует их вместе с `SHA256SUMS.txt` в GitHub Releases.
 
 ## 3. Запланированный бэклог (Задачи 25–29)
 

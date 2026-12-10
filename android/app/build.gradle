@@ -1,0 +1,73 @@
+plugins {
+    id 'com.android.application'
+}
+
+def defaultServerUrl = (project.findProperty("KRUG_SERVER_URL")
+        ?: System.getenv("KRUG_SERVER_URL")
+        ?: "https://krug-studio.ai.studio").toString().replace('"', '')
+def appVersionCode = Integer.parseInt((project.findProperty("KRUG_VERSION_CODE")
+        ?: System.getenv("KRUG_VERSION_CODE")
+        ?: "1").toString())
+def appVersionName = (project.findProperty("KRUG_VERSION_NAME")
+        ?: System.getenv("KRUG_VERSION_NAME")
+        ?: "1.0.0").toString().replace('"', '')
+
+def ksPath = (project.findProperty("KRUG_KEYSTORE_PATH")
+        ?: System.getenv("KRUG_KEYSTORE_PATH")
+        ?: "").toString()
+def ksFile = ksPath ? file(ksPath) : null
+def hasReleaseKeystore = ksFile != null && ksFile.exists()
+
+android {
+    namespace 'com.krug.chat'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.krug.chat"
+        minSdk 24
+        targetSdk 35
+        versionCode appVersionCode
+        versionName appVersionName
+
+        buildConfigField "String", "KRUG_SERVER_URL", "\"${defaultServerUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile ksFile
+                storePassword((project.findProperty("KRUG_KEYSTORE_PASSWORD") ?: System.getenv("KRUG_KEYSTORE_PASSWORD") ?: "").toString())
+                keyAlias((project.findProperty("KRUG_KEY_ALIAS") ?: System.getenv("KRUG_KEY_ALIAS") ?: "krug").toString())
+                keyPassword((project.findProperty("KRUG_KEY_PASSWORD") ?: System.getenv("KRUG_KEY_PASSWORD") ?: "").toString())
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-debug"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
