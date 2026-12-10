@@ -1,5 +1,6 @@
 import { Router, type Response } from 'express';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
+import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDeleteByPrefix, cacheGet, cacheSet, makeKey } from './cache.ts';
 import {
   deleteChatInDb,
@@ -40,6 +41,16 @@ import { broadcastChat, notifyNewMessage } from './ws.ts';
 export const chatRouter = Router();
 
 const VALID_CHAT_KINDS = new Set(['direct', 'group', 'topic']);
+export const MAX_MESSAGE_LENGTH = 4000;
+
+export class ChatActionError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function getChatRole(chatId: number, userId: number): string | null {
   return getChatMember(chatId, userId)?.role ?? null;
@@ -90,6 +101,113 @@ export function enrichMessage(m: MessageRecord) {
       : null,
     reactions: reactionCounts,
   };
+}
+
+export interface CreateChatMessageInput {
+  chatId: number;
+  userId: number;
+  body?: unknown;
+  msgType?: unknown;
+  fileId?: number | null;
+  replyTo?: number | null;
+}
+
+export function createChatMessage(input: CreateChatMessageInput) {
+  const { chatId, userId } = input;
+  if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
+    throw new ChatActionError(403, 'Доступ запрещен');
+  }
+
+  const fileId = input.fileId !== undefined && input.fileId !== null ? Number(input.fileId) : null;
+  if (fileId !== null) {
+    const f = db.files.get(fileId);
+    if (!f || (f.uploader_id !== userId && f.chat_id !== chatId && !isSystemAdmin(userId))) {
+      throw new ChatActionError(403, 'Недопустимый идентификатор вложения');
+    }
+  }
+
+  const replyTo = input.replyTo !== undefined && input.replyTo !== null ? Number(input.replyTo) : null;
+  if (replyTo !== null) {
+    const replyTarget = db.messages.get(replyTo);
+    if (!replyTarget || replyTarget.chat_id !== chatId || replyTarget.is_deleted) {
+      throw new ChatActionError(400, 'Целевое сообщение для ответа не найдено в этом чате');
+    }
+  }
+
+  const rawBody = input.body !== undefined && input.body !== null ? String(input.body) : '';
+  const body = rawBody ? sanitizeText(rawBody) : (fileId ? '📎 Файл' : '');
+  if (!body) {
+    throw new ChatActionError(400, 'Сообщение не может быть пустым');
+  }
+  if (body.length > MAX_MESSAGE_LENGTH) {
+    throw new ChatActionError(400, `Сообщение слишком длинное (максимум ${MAX_MESSAGE_LENGTH} символов)`);
+  }
+
+  const now = nowIso();
+  const messageId = ++db.seq.message;
+  const msg: MessageRecord = {
+    id: messageId,
+    chat_id: chatId,
+    sender_id: userId,
+    body,
+    msg_type: fileId ? String(input.msgType || 'file') : String(input.msgType || 'text'),
+    file_id: fileId,
+    reply_to: replyTo,
+    created_at: now,
+    edited_at: null,
+    read_at: null,
+    delivered_at: now,
+    is_deleted: 0,
+    deleted_by: null,
+  };
+  addMessage(msg);
+  syncMessage(msg);
+
+  const chat = db.chats.get(chatId);
+  if (chat) {
+    chat.updated_at = now;
+    syncChat(chat);
+  }
+
+  const sender = db.users.get(userId);
+  const senderName = sender?.display_name || sender?.username || `#${userId}`;
+  const members = getChatMembers(chatId);
+  const recipientIds: number[] = [];
+
+  for (const m of members) {
+    if (m.user_id !== userId) {
+      recipientIds.push(m.user_id);
+      const memberUser = db.users.get(m.user_id);
+      if (!memberUser || memberUser.notify_enabled) {
+        const notif = {
+          id: ++db.seq.notification,
+          user_id: m.user_id,
+          type: 'message',
+          chat_id: chatId,
+          message_id: messageId,
+          text: `Новое сообщение в чате #${chatId}`,
+          is_read: 0,
+          created_at: now,
+        };
+        db.notifications.push(notif);
+        syncNotification(notif);
+        void dispatchWebPushToUser(m.user_id, {
+          title: chat?.title || 'Круг',
+          body: `${senderName}: ${body.slice(0, 120)}`,
+          url: '/',
+          tag: `chat-${chatId}`,
+        }).catch(() => {});
+      }
+    }
+  }
+
+  notifyMentionEmails(chatId, senderName, body, recipientIds);
+  invalidateChatCache(chatId);
+  const payload = enrichMessage(msg);
+  notifyNewMessage(chatId, payload, userId);
+  dispatchWebhook('new_message', payload);
+  schedulePersistenceFlush(true);
+  return payload;
 }
 
 chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -146,6 +264,7 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
       }
     }
     invalidateChatCache(chatId);
+    schedulePersistenceFlush(true);
     logAction(userId, 'chat_created', `chat_id=${chatId}`, req.ip || '');
     dispatchWebhook('chat_created', chat);
     res.json(chat);
@@ -254,6 +373,7 @@ chatRouter.put('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
     chat.updated_at = nowIso();
     syncChat(chat);
     invalidateChatCache(chatId);
+    schedulePersistenceFlush();
     logAction(userId, 'chat_updated', `chat_id=${chatId}`, req.ip || '');
     res.json(chat);
   } catch (err) {
@@ -271,6 +391,7 @@ chatRouter.delete('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Res
   deleteChatMessages(chatId);
   deleteChatInDb(chatId);
   invalidateChatCache(chatId);
+  schedulePersistenceFlush(true);
   logAction(userId, 'chat_deleted', `chat_id=${chatId}`, req.ip || '');
   res.json({ message: 'Чат удален' });
 });
@@ -284,6 +405,7 @@ chatRouter.post('/:chat_id/archive', requireUser, (req: AuthenticatedRequest, re
     syncChat(chat);
   }
   invalidateChatCache(chatId);
+  schedulePersistenceFlush();
   res.json({ message: 'Чат архивирован' });
 });
 
@@ -296,6 +418,7 @@ chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, 
     syncChat(chat);
   }
   invalidateChatCache(chatId);
+  schedulePersistenceFlush();
   res.json({ message: 'Чат восстановлен из архива' });
 });
 
@@ -352,6 +475,7 @@ chatRouter.post('/:chat_id/members', requireUser, (req: AuthenticatedRequest, re
     db.notifications.push(notif);
     syncNotification(notif);
     invalidateChatCache(chatId);
+    schedulePersistenceFlush();
     logAction(req.userId!, 'member_added', `chat_id=${chatId} user=${targetUserId}`, req.ip || '');
     dispatchWebhook('member_added', { chat_id: chatId, user_id: targetUserId });
   }
@@ -375,6 +499,7 @@ chatRouter.put('/:chat_id/members/:target_user_id/role', requireUser, (req: Auth
   member.role = role;
   syncChatMember(member);
   invalidateChatCache(chatId);
+  schedulePersistenceFlush();
   logAction(req.userId!, 'member_role_changed', `chat_id=${chatId} user=${targetUserId} role=${role}`, req.ip || '');
   res.json({ message: 'Роль обновлена' });
 });
@@ -395,6 +520,7 @@ chatRouter.delete('/:chat_id/members/:target_user_id', requireUser, (req: Authen
   removeChatMember(chatId, targetUserId);
   deleteChatMemberInDb(chatId, targetUserId);
   invalidateChatCache(chatId);
+  schedulePersistenceFlush();
   logAction(userId, 'member_removed', `chat_id=${chatId} user=${targetUserId}`, req.ip || '');
   res.json({ message: 'Участник удален' });
 });
@@ -402,103 +528,21 @@ chatRouter.delete('/:chat_id/members/:target_user_id', requireUser, (req: Authen
 chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
-
   try {
-    const fileId = req.body?.file_id ? Number(req.body.file_id) : null;
-    if (fileId !== null) {
-      const f = db.files.get(fileId);
-      if (!f || (f.uploader_id !== userId && f.chat_id !== chatId && !isSystemAdmin(userId))) {
-        res.status(403).json({ detail: 'Недопустимый идентификатор вложения' });
-        return;
-      }
-    }
-
-    const replyTo = req.body?.reply_to ? Number(req.body.reply_to) : null;
-    if (replyTo !== null) {
-      const replyTarget = db.messages.get(replyTo);
-      if (!replyTarget || replyTarget.chat_id !== chatId || replyTarget.is_deleted) {
-        res.status(400).json({ detail: 'Целевое сообщение для ответа не найдено в этом чате' });
-        return;
-      }
-    }
-
-    const rawBody = String(req.body?.body || '');
-    const body = rawBody ? sanitizeText(rawBody) : (fileId ? '📎 Файл' : '');
-    if (!body) {
-      res.status(400).json({ detail: 'Сообщение не может быть пустым' });
-      return;
-    }
-    if (body.length > 4000) {
-      res.status(400).json({ detail: 'Сообщение слишком длинное (максимум 4000 символов)' });
-      return;
-    }
-
-    const now = nowIso();
-    const messageId = ++db.seq.message;
-    const msg: MessageRecord = {
-      id: messageId,
-      chat_id: chatId,
-      sender_id: userId,
-      body,
-      msg_type: fileId ? String(req.body?.msg_type || 'file') : String(req.body?.msg_type || 'text'),
-      file_id: fileId,
-      reply_to: replyTo,
-      created_at: now,
-      edited_at: null,
-      read_at: null,
-      delivered_at: now,
-      is_deleted: 0,
-      deleted_by: null,
-    };
-    addMessage(msg);
-    syncMessage(msg);
-
-    const chat = db.chats.get(chatId);
-    if (chat) {
-      chat.updated_at = now;
-      syncChat(chat);
-    }
-
-    const sender = db.users.get(userId);
-    const senderName = sender?.display_name || sender?.username || `#${userId}`;
-    const members = getChatMembers(chatId);
-    const recipientIds: number[] = [];
-
-    for (const m of members) {
-      if (m.user_id !== userId) {
-        recipientIds.push(m.user_id);
-        const memberUser = db.users.get(m.user_id);
-        if (!memberUser || memberUser.notify_enabled) {
-          const notif = {
-            id: ++db.seq.notification,
-            user_id: m.user_id,
-            type: 'message',
-            chat_id: chatId,
-            message_id: messageId,
-            text: `Новое сообщение в чате #${chatId}`,
-            is_read: 0,
-            created_at: now,
-          };
-          db.notifications.push(notif);
-          syncNotification(notif);
-          void dispatchWebPushToUser(m.user_id, {
-            title: chat?.title || 'Круг',
-            body: `${senderName}: ${body.slice(0, 120)}`,
-            url: '/',
-            tag: `chat-${chatId}`,
-          }).catch(() => {});
-        }
-      }
-    }
-
-    notifyMentionEmails(chatId, senderName, body, recipientIds);
-    invalidateChatCache(chatId);
-    const payload = enrichMessage(msg);
-    notifyNewMessage(chatId, payload, userId);
-    dispatchWebhook('new_message', payload);
+    const payload = createChatMessage({
+      chatId,
+      userId,
+      body: req.body?.body,
+      msgType: req.body?.msg_type,
+      fileId: req.body?.file_id ? Number(req.body.file_id) : null,
+      replyTo: req.body?.reply_to ? Number(req.body.reply_to) : null,
+    });
     res.json(payload);
   } catch (err) {
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка отправки' });
   }
 });
@@ -598,6 +642,7 @@ chatRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: Authenticat
   if (deleted > 0) {
     invalidateChatCache(chatId);
     broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: ids }, 0);
+    schedulePersistenceFlush();
     logAction(userId, 'messages_bulk_deleted', `chat_id=${chatId} count=${deleted}`, req.ip || '');
   }
   res.json({ deleted });
@@ -636,6 +681,7 @@ chatRouter.put('/:chat_id/messages/:message_id', requireUser, (req: Authenticate
     invalidateChatCache(chatId);
     const enriched = enrichMessage(msg);
     broadcastChat(chatId, { event: 'message_edited', chat_id: chatId, message: enriched }, 0);
+    schedulePersistenceFlush();
     res.json(enriched);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка редактирования' });
@@ -677,6 +723,7 @@ chatRouter.delete('/:chat_id/messages/:message_id', requireUser, (req: Authentic
   syncMessage(msg);
   invalidateChatCache(chatId);
   broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
+  schedulePersistenceFlush();
   logAction(userId, 'message_deleted', `chat_id=${chatId} message_id=${messageId}`, req.ip || '');
   res.json({ message: 'Сообщение удалено' });
 });
@@ -708,6 +755,7 @@ chatRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedReque
   }
   if (marked > 0) {
     broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: ids }, userId);
+    schedulePersistenceFlush();
   }
   res.json({ marked });
 });
@@ -732,5 +780,6 @@ chatRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: A
   syncReaction(messageId, userId, emoji, added);
   const enriched = enrichMessage(msg);
   broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
+  schedulePersistenceFlush();
   res.json({ message: 'Реакция обновлена', reactions: enriched.reactions });
 });

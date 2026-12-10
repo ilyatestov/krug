@@ -5,11 +5,15 @@ import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
 import { authRouter, globalRateLimiter, requireAdmin } from './src/auth.ts';
-import { startAutomaticBackupScheduler } from './src/backup.ts';
+import {
+  flushPersistenceSync,
+  restoreLatestBackupIfEmpty,
+  startAutomaticBackupScheduler,
+} from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
 import { chatRouter } from './src/chat.ts';
 import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
-import { filesRouter } from './src/files.ts';
+import { filesRouter, validateProductionEncryptionConfig } from './src/files.ts';
 import { graphqlRouter } from './src/graphql.ts';
 import { logAction, metricsCollector } from './src/logging.ts';
 import { oauthRouter } from './src/oauth.ts';
@@ -22,9 +26,20 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const FRONTEND_DIR = path.join(__dirname, 'frontend');
 
+function parseTrustProxy(raw: string | undefined): boolean | number | string {
+  const val = String(raw || '').trim();
+  if (!val || val === '0' || val.toLowerCase() === 'false') return false;
+  if (val.toLowerCase() === 'true') return 1;
+  if (/^\d+$/.test(val)) return Number(val);
+  return val;
+}
+
 export function createApp() {
+  validateProductionEncryptionConfig();
+  restoreLatestBackupIfEmpty();
+
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy', parseTrustProxy(process.env.KRUG_TRUST_PROXY));
 
   const allowedOriginsEnv = (process.env.KRUG_ALLOWED_ORIGINS || '')
     .split(',')
@@ -32,15 +47,29 @@ export function createApp() {
     .filter((s) => s && s !== '*');
 
   app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin) return callback(null, true);
-        if (allowedOriginsEnv.length === 0 || allowedOriginsEnv.includes(origin)) {
-          return callback(null, true);
+    cors((req, callback) => {
+      const origin = req.headers.origin;
+      if (!origin) {
+        callback(null, { origin: false });
+        return;
+      }
+      if (allowedOriginsEnv.length > 0) {
+        const allowed = allowedOriginsEnv.includes(origin);
+        callback(null, { origin: allowed, credentials: allowed });
+        return;
+      }
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+        .split(',')[0]
+        .trim();
+      let sameOrigin = false;
+      if (reqHost) {
+        try {
+          sameOrigin = new URL(origin).host === reqHost;
+        } catch {
+          sameOrigin = false;
         }
-        return callback(null, false);
-      },
-      credentials: true,
+      }
+      callback(null, { origin: sameOrigin, credentials: sameOrigin });
     })
   );
 
@@ -150,6 +179,14 @@ if (isMain) {
   const server = http.createServer(app);
   attachWebSocket(server);
   startAutomaticBackupScheduler();
+
+  const shutdown = () => {
+    flushPersistenceSync();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
 
   server.listen(PORT, HOST, () => {
     console.log(`Krug server listening on http://${HOST}:${PORT}`);

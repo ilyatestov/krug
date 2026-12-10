@@ -1,11 +1,12 @@
 import { Router, type Response } from 'express';
 import { buildSchema, graphql } from 'graphql';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
-import { syncChat, syncChatMember, syncMessage } from './db/repository.ts';
+import { schedulePersistenceFlush } from './backup.ts';
+import { createChatMessage } from './chat.ts';
+import { syncChat, syncChatMember } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   addChatMember,
-  addMessage,
   db,
   getChatMessages,
   getUserChatIds,
@@ -13,7 +14,6 @@ import {
   nowIso,
 } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
-import { notifyNewMessage } from './ws.ts';
 
 export const graphqlRouter = Router();
 
@@ -38,7 +38,11 @@ const schema = buildSchema(`
     id: Int!
     chat_id: Int!
     sender_id: Int!
+    sender_username: String
     body: String!
+    msg_type: String
+    file_id: Int
+    reply_to: Int
     created_at: String!
   }
 
@@ -155,44 +159,17 @@ graphqlRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Resp
       };
       addChatMember(ownerMember);
       syncChatMember(ownerMember);
+      schedulePersistenceFlush(true);
       logAction(userId, 'graphql_chat_created', `chat_id=${id}`);
       dispatchWebhook('chat_created', chat);
       return chat;
     },
     sendMessage: (args: { chatId: number; body: string }) => {
-      const isAdmin = db.users.get(userId)?.role === 'admin';
-      if (!isChatMember(args.chatId, userId) && !isAdmin) {
-        throw new Error('Доступ запрещен');
-      }
-      const body = sanitizeText(args.body);
-      if (!body) throw new Error('Сообщение не может быть пустым');
-      const now = nowIso();
-      const id = ++db.seq.message;
-      const msg = {
-        id,
-        chat_id: args.chatId,
-        sender_id: userId,
-        body,
-        msg_type: 'text',
-        file_id: null,
-        reply_to: null,
-        created_at: now,
-        edited_at: null,
-        read_at: null,
-        delivered_at: now,
-        is_deleted: 0,
-        deleted_by: null,
-      };
-      addMessage(msg);
-      syncMessage(msg);
-      const chat = db.chats.get(args.chatId);
-      if (chat) {
-        chat.updated_at = now;
-        syncChat(chat);
-      }
-      notifyNewMessage(args.chatId, msg, userId);
-      dispatchWebhook('new_message', msg);
-      return msg;
+      return createChatMessage({
+        chatId: args.chatId,
+        userId,
+        body: args.body,
+      });
     },
   };
 

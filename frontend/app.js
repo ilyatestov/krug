@@ -7,6 +7,8 @@
   let showArchived = 0;
   let replyToMsg = null;
   let ws = null;
+  let wsReconnectTimer = null;
+  let wsReconnectAttempt = 0;
   let typingTimer = null;
   let lastTypingSentAt = 0;
   let offlineQueue = [];
@@ -136,8 +138,16 @@
     currentChatInfo = null;
     chats = [];
     replyToMsg = null;
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
+    wsReconnectAttempt = 0;
     if (ws) {
-      try { ws.close(); } catch {}
+      try {
+        ws.onclose = null;
+        ws.close();
+      } catch {}
       ws = null;
     }
     wsStatusEl.classList.add("off");
@@ -163,13 +173,23 @@
   }
 
   function connectWs() {
+    if (wsReconnectTimer) {
+      clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = null;
+    }
     if (ws) {
-      try { ws.close(); } catch {}
+      try {
+        ws.onclose = null;
+        ws.close();
+      } catch {}
     }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const qs = inMemoryToken ? `?token=${encodeURIComponent(inMemoryToken)}` : "";
     ws = new WebSocket(`${proto}//${location.host}/ws${qs}`);
-    ws.onopen = () => wsStatusEl.classList.remove("off");
+    ws.onopen = () => {
+      wsReconnectAttempt = 0;
+      wsStatusEl.classList.remove("off");
+    };
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data);
@@ -191,9 +211,17 @@
         }
       } catch {}
     };
-    ws.onclose = () => {
+    ws.onclose = (evt) => {
       ws = null;
       wsStatusEl.classList.add("off");
+      if (currentUser && (!evt || evt.code !== 4401)) {
+        const delayMs = Math.min(30000, 500 * Math.pow(2, wsReconnectAttempt));
+        wsReconnectAttempt += 1;
+        wsReconnectTimer = setTimeout(() => {
+          wsReconnectTimer = null;
+          if (currentUser) connectWs();
+        }, delayMs);
+      }
     };
   }
 

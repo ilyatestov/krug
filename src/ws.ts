@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
-import type { Server as HttpServer } from 'node:http';
+import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateSession } from './auth.ts';
+import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
 import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store.ts';
@@ -9,6 +10,8 @@ import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store
 const activeConnections = new Map<number, Set<WebSocket>>();
 const INSTANCE_ID = crypto.randomUUID();
 const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
+const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
+const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 let pubsubSubscribed = false;
 
 function parseCookieToken(cookieHeader: string | undefined): string {
@@ -20,6 +23,30 @@ function parseCookieToken(cookieHeader: string | undefined): string {
     }
   }
   return '';
+}
+
+function getAllowedOrigins(): string[] {
+  return (process.env['KRUG_ALLOWED_ORIGINS'] || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '*');
+}
+
+export function isWsOriginAllowed(origin: string | undefined, req: IncomingMessage): boolean {
+  if (!origin) return true;
+  const allowedOrigins = getAllowedOrigins();
+  if (allowedOrigins.length > 0) {
+    return allowedOrigins.includes(origin);
+  }
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
+  if (!reqHost) return false;
+  try {
+    return new URL(origin).host === reqHost;
+  } catch {
+    return false;
+  }
 }
 
 function setPresence(userId: number, online: boolean): void {
@@ -101,10 +128,48 @@ export function notifyNewMessage(chatId: number, message: unknown, senderId: num
 }
 
 export function attachWebSocket(server: HttpServer): void {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: WS_MAX_PAYLOAD_BYTES,
+    verifyClient: (info, done) => {
+      if (!isWsOriginAllowed(info.origin, info.req)) {
+        done(false, 403, 'Forbidden Origin');
+        return;
+      }
+      done(true);
+    },
+  });
   ensureWsPubSubSubscription();
 
+  const aliveSockets = new WeakSet<WebSocket>();
+  const heartbeat = setInterval(() => {
+    for (const client of wss.clients) {
+      if (!aliveSockets.has(client)) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.delete(client);
+      if (client.readyState === WebSocket.OPEN) {
+        client.ping();
+      }
+    }
+  }, WS_HEARTBEAT_INTERVAL_MS);
+  heartbeat.unref();
+
+  wss.on('close', () => {
+    clearInterval(heartbeat);
+  });
+
   wss.on('connection', (ws, req) => {
+    aliveSockets.add(ws);
+    ws.on('error', () => {
+      // Swallow socket-level protocol/payload errors so oversized frames do not crash the process
+    });
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+    });
+
     const url = new URL(req.url || '/ws', 'http://localhost');
     const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
     const userId = validateSession(token);
@@ -178,6 +243,9 @@ export function attachWebSocket(server: HttpServer): void {
         if (member) {
           member.last_read_at = now;
           syncChatMember(member);
+        }
+        if (marked > 0 || member) {
+          schedulePersistenceFlush();
         }
         ws.send(JSON.stringify({ event: 'read_ok', marked }));
         broadcastChat(

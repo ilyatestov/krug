@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
+import { getDataDir, isAutoPersistenceEnabled } from './backup.ts';
 import { savePushSubscriptionInDb } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, nowIso } from './store.ts';
@@ -16,30 +19,101 @@ export interface PushSubscriptionEntry {
   created_at: string;
 }
 
-const subscriptions = new Map<string, PushSubscriptionEntry>();
+interface VapidKeyPair {
+  publicKey: string;
+  privateKeyPem: string;
+}
 
-function initVapidKeys(): { publicKey: string; privateKeyPem: string } {
+const subscriptions = new Map<string, PushSubscriptionEntry>();
+const vapidCacheByPath = new Map<string, VapidKeyPair>();
+let subsLoadedFromDisk = false;
+
+export function getVapidPath(): string {
+  return path.join(getDataDir(), 'vapid.json');
+}
+
+function getPushSubscriptionsPath(): string {
+  return path.join(getDataDir(), 'push-subscriptions.json');
+}
+
+function ensureSubscriptionsLoaded(): void {
+  if (subsLoadedFromDisk || !isAutoPersistenceEnabled()) return;
+  subsLoadedFromDisk = true;
+  const subPath = getPushSubscriptionsPath();
+  try {
+    if (fs.existsSync(subPath)) {
+      const rows = JSON.parse(fs.readFileSync(subPath, 'utf-8')) as PushSubscriptionEntry[];
+      if (Array.isArray(rows)) {
+        for (const r of rows) {
+          if (r && r.endpoint) subscriptions.set(r.endpoint, r);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function persistPushSubscriptions(): void {
+  if (!isAutoPersistenceEnabled()) return;
+  const subPath = getPushSubscriptionsPath();
+  try {
+    fs.mkdirSync(path.dirname(subPath), { recursive: true });
+    fs.writeFileSync(subPath, JSON.stringify(Array.from(subscriptions.values())), { encoding: 'utf-8', mode: 0o600 });
+  } catch {
+    // Non-fatal
+  }
+}
+
+function getVapidKeys(): VapidKeyPair {
   const envPub = process.env['KRUG_VAPID_PUBLIC_KEY'];
   const envPriv = process.env['KRUG_VAPID_PRIVATE_KEY'];
   if (envPub && envPriv) {
     return { publicKey: envPub, privateKeyPem: envPriv };
   }
+
+  const vapidPath = getVapidPath();
+  const cached = vapidCacheByPath.get(vapidPath);
+  if (cached) return cached;
+
+  if (fs.existsSync(vapidPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(vapidPath, 'utf-8')) as Partial<VapidKeyPair>;
+      if (parsed.publicKey && parsed.privateKeyPem) {
+        const loaded = { publicKey: parsed.publicKey, privateKeyPem: parsed.privateKeyPem };
+        vapidCacheByPath.set(vapidPath, loaded);
+        return loaded;
+      }
+    } catch {
+      // Regenerate if corrupt
+    }
+  }
+
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwk = publicKey.export({ format: 'jwk' }) as { x: string; y: string };
   const xBuf = Buffer.from(jwk.x, 'base64url');
   const yBuf = Buffer.from(jwk.y, 'base64url');
   const rawPublic = Buffer.concat([Buffer.from([0x04]), xBuf, yBuf]).toString('base64url');
   const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
-  return { publicKey: rawPublic, privateKeyPem: privatePem };
+  const pair: VapidKeyPair = { publicKey: rawPublic, privateKeyPem: privatePem };
+
+  fs.mkdirSync(path.dirname(vapidPath), { recursive: true });
+  fs.writeFileSync(vapidPath, JSON.stringify(pair, null, 2), { encoding: 'utf-8', mode: 0o600 });
+  try {
+    fs.chmodSync(vapidPath, 0o600);
+  } catch {
+    // Windows fallback no-op
+  }
+  vapidCacheByPath.set(vapidPath, pair);
+  return pair;
 }
 
-const VAPID_KEYS = initVapidKeys();
-
 export function getVapidPublicKey(): string {
-  return VAPID_KEYS.publicKey;
+  return getVapidKeys().publicKey;
 }
 
 export function createVapidJwt(audience: string, subject = 'mailto:admin@krug.local'): string {
+  const keys = getVapidKeys();
   const header = Buffer.from(JSON.stringify({ typ: 'JWT', alg: 'ES256' })).toString('base64url');
   const payload = Buffer.from(
     JSON.stringify({
@@ -50,18 +124,20 @@ export function createVapidJwt(audience: string, subject = 'mailto:admin@krug.lo
   ).toString('base64url');
   const unsigned = `${header}.${payload}`;
   const sig = crypto.sign('sha256', Buffer.from(unsigned), {
-    key: VAPID_KEYS.privateKeyPem,
+    key: keys.privateKeyPem,
     dsaEncoding: 'ieee-p1363',
   });
   return `${unsigned}.${sig.toString('base64url')}`;
 }
 
 export function getUserPushSubscriptions(userId: number): PushSubscriptionEntry[] {
+  ensureSubscriptionsLoaded();
   return Array.from(subscriptions.values()).filter((s) => s.user_id === userId);
 }
 
 export function clearPushSubscriptions(): void {
   subscriptions.clear();
+  subsLoadedFromDisk = true;
 }
 
 export async function dispatchWebPushToUser(
@@ -74,6 +150,7 @@ export async function dispatchWebPushToUser(
   const targets = getUserPushSubscriptions(userId);
   if (targets.length === 0) return 0;
 
+  const keys = getVapidKeys();
   let sent = 0;
   for (const sub of targets) {
     try {
@@ -84,7 +161,7 @@ export async function dispatchWebPushToUser(
         method: 'POST',
         headers: {
           TTL: '120',
-          Authorization: `vapid t=${jwt}, k=${VAPID_KEYS.publicKey}`,
+          Authorization: `vapid t=${jwt}, k=${keys.publicKey}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(notification),
@@ -94,6 +171,7 @@ export async function dispatchWebPushToUser(
         sent += 1;
       } else if (res.status === 404 || res.status === 410) {
         subscriptions.delete(sub.endpoint);
+        persistPushSubscriptions();
       }
     } catch {
       // Non-fatal push delivery error
@@ -107,6 +185,7 @@ pushRouter.get('/users/me/push-vapid-key', requireUser, (_req: AuthenticatedRequ
 });
 
 pushRouter.post('/users/me/push-subscribe', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  ensureSubscriptionsLoaded();
   const endpoint = String(req.body?.endpoint || '').trim();
   const p256dh = String(req.body?.keys?.p256dh || req.body?.p256dh || '').trim();
   const auth = String(req.body?.keys?.auth || req.body?.auth || '').trim();
@@ -134,12 +213,14 @@ pushRouter.post('/users/me/push-subscribe', requireUser, async (req: Authenticat
     created_at: nowIso(),
   };
   subscriptions.set(endpoint, entry);
+  persistPushSubscriptions();
   await savePushSubscriptionInDb(req.userId!, endpoint, p256dh, auth, ua).catch(() => {});
   logAction(req.userId!, 'push_subscribed', `endpoint=${endpoint.slice(0, 80)}`, req.ip || '');
   res.json({ message: 'Подписка Web Push сохранена', total_subscriptions: getUserPushSubscriptions(req.userId!).length });
 });
 
 pushRouter.delete('/users/me/push-subscribe', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  ensureSubscriptionsLoaded();
   const endpoint = String(req.body?.endpoint || req.query.endpoint || '').trim();
   if (endpoint) {
     subscriptions.delete(endpoint);
@@ -148,6 +229,7 @@ pushRouter.delete('/users/me/push-subscribe', requireUser, (req: AuthenticatedRe
       if (s.user_id === req.userId!) subscriptions.delete(k);
     }
   }
+  persistPushSubscriptions();
   res.json({ message: 'Подписка Web Push отключена' });
 });
 

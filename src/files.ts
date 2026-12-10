@@ -1,9 +1,11 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
+import { getDataDir, schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
 import { deleteFileInDb, syncFile } from './db/repository.ts';
 import { logAction } from './logging.ts';
@@ -14,15 +16,54 @@ import { dispatchWebhook } from './webhooks.ts';
 export const filesRouter = Router();
 
 const MAX_FILE_SIZE = Number(process.env.KRUG_MAX_FILE_SIZE || 20 * 1024 * 1024);
+const keyCacheByPath = new Map<string, Buffer>();
 
-function getFileEncryptionKey(): Buffer {
-  const raw = process.env.KRUG_FILE_ENCRYPTION_KEY;
+export function validateProductionEncryptionConfig(): void {
+  if (process.env['NODE_ENV'] === 'production' && !process.env['KRUG_FILE_ENCRYPTION_KEY']) {
+    throw new Error('KRUG_FILE_ENCRYPTION_KEY обязателен при NODE_ENV=production');
+  }
+}
+
+export function getEncryptionKeyPath(): string {
+  return path.join(getDataDir(), 'encryption.key');
+}
+
+export function getFileEncryptionKey(): Buffer {
+  const raw = process.env['KRUG_FILE_ENCRYPTION_KEY'];
   if (raw) {
     return crypto.createHash('sha256').update(raw).digest();
   }
-  return ephemeralKey;
+  validateProductionEncryptionConfig();
+
+  const keyPath = getEncryptionKeyPath();
+  const cached = keyCacheByPath.get(keyPath);
+  if (cached) return cached;
+
+  if (fs.existsSync(keyPath)) {
+    const content = fs.readFileSync(keyPath, 'utf-8').trim();
+    if (/^[0-9a-fA-F]{64}$/.test(content)) {
+      const buf = Buffer.from(content, 'hex');
+      keyCacheByPath.set(keyPath, buf);
+      return buf;
+    }
+    const rawBuf = fs.readFileSync(keyPath);
+    if (rawBuf.length === 32) {
+      keyCacheByPath.set(keyPath, rawBuf);
+      return rawBuf;
+    }
+  }
+
+  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+  const generated = crypto.randomBytes(32);
+  fs.writeFileSync(keyPath, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
+  try {
+    fs.chmodSync(keyPath, 0o600);
+  } catch {
+    // Windows fallback no-op
+  }
+  keyCacheByPath.set(keyPath, generated);
+  return generated;
 }
-const ephemeralKey = crypto.randomBytes(32);
 
 const ALLOWED_EXTENSIONS = new Set([
   '.txt', '.md', '.csv', '.json', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
@@ -128,6 +169,7 @@ async function storeUploadedBuffer(
   };
   db.files.set(id, record);
   syncFile(record, driver === 'memory' ? null : storageKey);
+  schedulePersistenceFlush(true);
   const info = {
     id: record.id,
     filename: record.filename,
@@ -155,6 +197,9 @@ export function pruneExpiredFiles(): number {
       cacheDelete(`filedata:${id}`);
       removed += 1;
     }
+  }
+  if (removed > 0) {
+    schedulePersistenceFlush();
   }
   return removed;
 }
@@ -306,6 +351,7 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
   deleteFileInDb(fileId);
   void deleteEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
   cacheDelete(`filedata:${fileId}`);
+  schedulePersistenceFlush(true);
   dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
   logAction(userId, 'file_deleted', `file_id=${fileId}`, req.ip || '');
   res.json({ message: 'Файл удален' });

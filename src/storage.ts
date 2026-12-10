@@ -1,11 +1,14 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
+import { getDataDir } from './backup.ts';
 
 export type StorageDriver = 'memory' | 'fs' | 'object';
 
-const STORAGE_DIR = path.resolve(process.env['KRUG_STORAGE_DIR'] || path.join(os.tmpdir(), 'krug-objects'));
 const memoryObjects = new Map<string, Buffer>();
+
+export function getStorageDir(): string {
+  return path.resolve(process.env['KRUG_STORAGE_DIR'] || path.join(getDataDir(), 'objects'));
+}
 
 export function getStorageDriver(): StorageDriver {
   const raw = String(process.env['KRUG_STORAGE_DRIVER'] || '').toLowerCase();
@@ -15,12 +18,13 @@ export function getStorageDriver(): StorageDriver {
 }
 
 function safeObjectPath(storageKey: string): string {
+  const storageDir = getStorageDir();
   const cleaned = storageKey.replace(/[^A-Za-z0-9_.-]/g, '_');
   if (!cleaned) {
     throw new Error('Некорректный ключ хранилища');
   }
-  const target = path.resolve(STORAGE_DIR, cleaned);
-  if (!target.startsWith(STORAGE_DIR + path.sep)) {
+  const target = path.resolve(storageDir, cleaned);
+  if (!target.startsWith(storageDir + path.sep)) {
     throw new Error('Недопустимый путь объекта хранилища');
   }
   return target;
@@ -49,7 +53,7 @@ export async function putEncryptedObject(storageKey: string, encryptedPayload: B
   }
 
   if (driver === 'fs') {
-    fs.mkdirSync(STORAGE_DIR, { recursive: true });
+    fs.mkdirSync(getStorageDir(), { recursive: true });
     const target = safeObjectPath(storageKey);
     fs.writeFileSync(target, encryptedPayload);
     return storageKey;

@@ -2,16 +2,23 @@
 
 ## 1. Базовая функциональность и тесты (Задачи 01–20)
 
-Основной сервер (`server.ts`, `src/*`), PWA-клиент (`frontend/*`), API-контракты, базовая безопасность, кэширование и снимки бэкапов реализованы и проверяются наборами `tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts` и `tsc --noEmit`.
+Основной сервер (`server.ts`, `src/*`), PWA-клиент (`frontend/*`), API-контракты, базовая безопасность, кэширование и снимки бэкапов реализованы и проверяются наборами `tests/unit.test.ts`, `tests/krug.test.ts`, `tests/perf.test.ts`, `tests/block2.test.ts` и `tsc --noEmit`.
 
-## 2. Статус инфраструктурного этапа (Задачи 21–24)
+## 2. Статус инфраструктурного этапа (Задачи 21–24) и бесплатной персистентности
 
-1. **Задача 21 (БД и миграции)**: схема Drizzle ORM (`src/db/schema.ts`), ленивый пул `pg` (`src/db/index.ts`), репозиторий и миграции (`src/db/repository.ts`, `src/db/migrate.ts`) реализованы и включаются только при наличии `SQL_*` переменных окружения. Персистентность на живом бесплатном деплое и работа без платной внешней БД требуют отдельной проверки и доработки (авто-восстановление бэкапа / локальная файловая/SQLite-персистентность — Блок 2).
-2. **Задача 22 (Redis и хранилище файлов)**: опциональный TCP RESP2-клиент Redis (`src/redis.ts`), распределенный rate limiter и Pub/Sub шина (`src/ws.ts`), а также файловый storage-драйвер (`src/storage.ts`) работают при заданных env с fallback в память. Проверено локальными мок-тестами (`tests/tasks21_24.test.ts`), без реального Redis-кластера в прод-среде.
-3. **Задача 23 (OAuth 2.0 / OIDC, Web Push и оповещения)**: маршруты Firebase/GitHub/OIDC (`src/oauth.ts`), VAPID Web Push (`src/push.ts`, `frontend/sw.js`), SMTP (`src/mailer.ts`) и форматирование вебхуков для Slack/Telegram (`src/webhooks.ts`) реализованы. Сохранение VAPID-ключей между рестартами и адаптация входа под Android WebView планируются в следующих блоках.
-4. **Задача 24 (CI/CD и контейнеризация)**: добавлены `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `package-lock.json` и скрипт `npm run test:coverage`.
-   - Прогон Playwright E2E (`tests/e2e/krug.e2e.spec.ts`) в CI требует установки `@playwright/test` или очистки неиспользуемой конфигурации (запланировано в Блоке 5).
-   - Зеленый статус GitHub Actions CI на `main` подтверждается после пуша `package-lock.json` и синхронизации workflow.
+1. **Бесплатная персистентность без внешней БД (Блок 2 — реализовано)**:
+   - Встроенная локальная персистентность работает при `$0` стоимости без PostgreSQL/Cloud SQL/Redis: снимки состояния сохраняются через `node:sqlite` (`./data/krug.sqlite`) и атомарные JSON-снимки (`./data/backups/krug-auto-latest.json`), а при старте сервера автоматически восстанавливаются функцией `restoreLatestBackupIfEmpty()` (управляется `KRUG_AUTO_RESTORE`, по умолчанию включено вне тестового прогона).
+   - Ключ шифрования файлов (`data/encryption.key`, права `0600`) и VAPID-ключи Web Push (`data/vapid.json`, права `0600`) генерируются один раз и сохраняются между перезапусками; в `NODE_ENV=production` без `KRUG_FILE_ENCRYPTION_KEY` сервер завершается с ошибкой (fail-fast).
+2. **Опциональный PostgreSQL (Задача 21)**: схема Drizzle ORM (`src/db/schema.ts`), ленивый пул `pg` (`src/db/index.ts`), репозиторий и миграции (`src/db/repository.ts`, `src/db/migrate.ts`) включаются только при наличии `SQL_*` переменных окружения и не обязательны для работы «Круга». Внешняя платная БД/Cloud SQL в бесплатной конфигурации не используется.
+3. **Задача 22 (Redis и хранилище файлов)**: опциональный TCP RESP2-клиент Redis (`src/redis.ts`), распределенный rate limiter и Pub/Sub шина (`src/ws.ts`), а также файловый storage-драйвер (`src/storage.ts`, каталог по умолчанию `./data/objects`) работают при заданных env с fallback в память.
+4. **Задача 23 (OAuth 2.0 / OIDC, Web Push и оповещения)**: маршруты Firebase/GitHub/OIDC (`src/oauth.ts`), VAPID Web Push (`src/push.ts`, `frontend/sw.js`), SMTP (`src/mailer.ts`) и форматирование вебхуков для Slack/Telegram (`src/webhooks.ts`) реализованы. Основной путь авторизации — логин/пароль + TOTP 2FA.
+5. **Безопасность, WebSocket и GraphQL (Блок 2 — реализовано)**:
+   - CORS без `KRUG_ALLOWED_ORIGINS` разрешает `credentials` только для same-origin и не отражает чужие `Origin`.
+   - `trust proxy` включается исключительно через `KRUG_TRUST_PROXY`.
+   - `/auth/claim-admin` без `KRUG_ADMIN_PASSWORD` разрешен только первому пользователю при инициализации с записью предупреждения в лог безопасности.
+   - В `src/ws.ts` добавлены лимит `maxPayload` (64 КБ), проверка `Origin` на handshake и серверный heartbeat `ping/pong` каждые 30 с; в `frontend/app.js` добавлен экспоненциальный reconnect (`500 мс * 2^n`, до 30 с).
+   - `sendMessage` в `src/graphql.ts` использует общий код `createChatMessage()` с REST (лимит 4000 символов, уведомления, push, `enrichMessage`).
+6. **Задача 24 (CI/CD и контейнеризация)**: добавлены `Dockerfile`, `docker-compose.yml`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `package-lock.json` и `npm run test:coverage`.
 
 ## 3. Запланированный бэклог (Задачи 25–29)
 

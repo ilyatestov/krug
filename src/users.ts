@@ -13,6 +13,7 @@ import {
   loadBackupSnapshotFromDisk,
   restoreStoreSnapshot,
   saveBackupSnapshotToDisk,
+  schedulePersistenceFlush,
 } from './backup.ts';
 import { cacheClear, flushWriteBehind } from './cache.ts';
 import { syncNotification, syncUser } from './db/repository.ts';
@@ -68,6 +69,7 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       return;
     }
     syncUser(user);
+    schedulePersistenceFlush();
     logAction(user.id, 'profile_updated', '', req.ip || '');
     res.json({ message: 'Профиль обновлен' });
   } catch (err) {
@@ -85,6 +87,7 @@ usersRouter.put('/users/me/privacy', requireUser, (req: AuthenticatedRequest, re
   if (req.body?.show_phone !== undefined) user.privacy_show_phone = req.body.show_phone ? 1 : 0;
   if (req.body?.online_visible !== undefined) user.privacy_online_visible = req.body.online_visible ? 1 : 0;
   syncUser(user);
+  schedulePersistenceFlush();
   res.json({ message: 'Настройки приватности сохранены' });
 });
 
@@ -98,6 +101,7 @@ usersRouter.put('/users/me/notifications', requireUser, (req: AuthenticatedReque
   if (req.body?.push !== undefined) user.notify_push = req.body.push ? 1 : 0;
   if (req.body?.email !== undefined) user.notify_email = req.body.email ? 1 : 0;
   syncUser(user);
+  schedulePersistenceFlush();
   res.json({ message: 'Настройки уведомлений сохранены' });
 });
 
@@ -111,6 +115,7 @@ usersRouter.put('/users/me/theme', requireUser, (req: AuthenticatedRequest, res:
   if (user) {
     user.theme = theme;
     syncUser(user);
+    schedulePersistenceFlush();
   }
   res.json({ message: `Тема изменена на ${theme}` });
 });
@@ -309,6 +314,7 @@ usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedR
   }
   user.role = role;
   syncUser(user);
+  schedulePersistenceFlush(true);
   logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, req.ip || '');
   res.json({ message: `Роль обновлена: ${role}` });
 });
@@ -330,6 +336,7 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: Authenticate
   if (block) {
     destroyUserSessions(targetId);
   }
+  schedulePersistenceFlush(true);
   logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, req.ip || '');
   res.json({ message: block ? 'Пользователь заблокирован' : 'Пользователь разблокирован' });
 });
@@ -337,6 +344,7 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: Authenticate
 usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const count = destroyUserSessions(targetId);
+  schedulePersistenceFlush();
   logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, req.ip || '');
   res.json({ revoked: count });
 });

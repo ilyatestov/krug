@@ -8,6 +8,7 @@ import {
   nowIso,
   type UserRecord,
 } from './store.ts';
+import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete, cacheGet, cacheSet, getRedisClient, makeKey } from './cache.ts';
 import {
   deleteSessionInDb,
@@ -542,6 +543,7 @@ authRouter.post('/register', (req: Request, res: Response) => {
     db.usersByUsername.set(username, id);
     syncUser(user);
     ensureWelcomeChatForUser(id);
+    schedulePersistenceFlush(true);
 
     logAction(id, 'register', `username=${username}`, req.ip || '');
     res.json({
@@ -598,6 +600,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   user.last_login_at = now;
   syncUser(user);
   db.presence.set(user.id, { user_id: user.id, is_online: 1, last_seen_at: now });
+  schedulePersistenceFlush(true);
   logAction(user.id, 'login', '', ip);
 
   res.json({
@@ -619,6 +622,7 @@ authRouter.post('/logout', requireUser, (req: AuthenticatedRequest, res: Respons
     db.presence.set(userId, { user_id: userId, is_online: 0, last_seen_at: nowIso() });
   }
   clearSessionCookie(req, res);
+  schedulePersistenceFlush();
   logAction(userId, 'logout', '', req.ip || '');
   res.json({ message: 'Выход выполнен успешно' });
 });
@@ -645,7 +649,7 @@ authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) =>
     notify_push: user.notify_push,
     notify_email: user.notify_email,
     two_factor_enabled: user.two_factor_enabled,
-    can_claim_admin: !hasAnyAdmin(),
+    can_claim_admin: !hasAnyAdmin() && (Boolean(process.env.KRUG_ADMIN_PASSWORD) || user.id === 1),
     created_at: user.created_at,
     last_login_at: user.last_login_at,
   });
@@ -669,13 +673,30 @@ authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Re
       res.status(403).json({ detail: 'Неверный пароль администратора' });
       return;
     }
-  } else if (hasAnyAdmin()) {
-    res.status(403).json({ detail: 'Администратор уже назначен' });
-    return;
+  } else {
+    if (hasAnyAdmin()) {
+      res.status(403).json({ detail: 'Администратор уже назначен' });
+      return;
+    }
+    const isProduction = process.env['NODE_ENV'] === 'production';
+    const firstChat = db.chats.get(1);
+    const isFirstChatCreator = Boolean(firstChat && firstChat.created_by === user.id);
+    const allowedInBootstrap = isProduction
+      ? db.users.size === 1 && user.id === 1
+      : db.users.size === 1 ||
+        (db.users.size <= 2 && (user.id === 1 || isFirstChatCreator));
+    if (!allowedInBootstrap) {
+      logSecurityEvent('failed_admin_claim', 'non_empty_store_without_password', user.id, req.ip || '');
+      res.status(403).json({ detail: 'Для получения прав администратора задайте KRUG_ADMIN_PASSWORD' });
+      return;
+    }
+    console.warn(`[krug][security] /auth/claim-admin executed without KRUG_ADMIN_PASSWORD by user #${user.id} (${user.username})`);
+    logSecurityEvent('admin_claimed_without_password', `username=${user.username}`, user.id, req.ip || '');
   }
 
   user.role = 'admin';
   syncUser(user);
+  schedulePersistenceFlush(true);
   logAction(user.id, 'admin_claimed', `username=${user.username}`, req.ip || '');
   res.json({ message: 'Права администратора назначены', role: user.role });
 });
@@ -710,6 +731,7 @@ authRouter.delete('/sessions/:session_id', requireUser, (req: AuthenticatedReque
   db.sessionsByTokenHash.delete(session.token_hash);
   cacheDelete(makeKey('session', session.token_hash));
   deleteSessionInDb(session.token_hash);
+  schedulePersistenceFlush();
   logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, req.ip || '');
   res.json({ message: 'Сессия завершена' });
 });
@@ -723,6 +745,7 @@ authRouter.post('/2fa/setup', requireUser, (req: AuthenticatedRequest, res: Resp
   const secret = generateTotpSecret();
   user.two_factor_secret = secret;
   syncUser(user);
+  schedulePersistenceFlush();
   res.json({
     secret,
     otpauth: `otpauth://totp/Krug:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Krug`,
@@ -742,6 +765,7 @@ authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Res
   }
   user.two_factor_enabled = 1;
   syncUser(user);
+  schedulePersistenceFlush(true);
   logAction(user.id, '2fa_enabled', '', req.ip || '');
   res.json({ message: 'Двухфакторная аутентификация включена' });
 });
@@ -766,6 +790,7 @@ authRouter.post('/2fa/disable', requireUser, (req: AuthenticatedRequest, res: Re
   user.two_factor_enabled = 0;
   user.two_factor_secret = null;
   syncUser(user);
+  schedulePersistenceFlush(true);
   logAction(user.id, '2fa_disabled', '', req.ip || '');
   res.json({ message: 'Двухфакторная аутентификация отключена' });
 });

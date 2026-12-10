@@ -1,10 +1,39 @@
 import fs from 'node:fs';
-import os from 'node:os';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { db, nowIso, rebuildIndexes, resetStore, type FileRecord } from './store.ts';
+import { db, nowIso, rebuildIndexes, resetStore, type FileRecord, type SessionRecord } from './store.ts';
 
-const BACKUP_DIR = path.resolve(process.env.KRUG_BACKUP_DIR || path.join(os.tmpdir(), 'krug-backups'));
+const require = createRequire(import.meta.url);
 const MAX_SNAPSHOTS = 10;
+const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
+
+export function getDataDir(): string {
+  return path.resolve(process.env['KRUG_DATA_DIR'] || path.join(process.cwd(), 'data'));
+}
+
+export function getBackupDir(): string {
+  return path.resolve(process.env['KRUG_BACKUP_DIR'] || path.join(getDataDir(), 'backups'));
+}
+
+export function getSqlitePath(): string {
+  return path.resolve(process.env['KRUG_SQLITE_PATH'] || path.join(getDataDir(), 'krug.sqlite'));
+}
+
+function isRunningUnderTestRunner(): boolean {
+  return process.argv.some((arg) => arg.includes('.test.'));
+}
+
+export function isAutoPersistenceEnabled(): boolean {
+  if (process.env['KRUG_AUTO_PERSIST'] === '0') return false;
+  if (process.env['KRUG_AUTO_PERSIST'] === '1') return true;
+  return !isRunningUnderTestRunner();
+}
+
+export function isAutoRestoreEnabled(): boolean {
+  if (process.env['KRUG_AUTO_RESTORE'] === '0') return false;
+  if (process.env['KRUG_AUTO_RESTORE'] === '1') return true;
+  return !isRunningUnderTestRunner();
+}
 
 export interface SerializedFileRecord extends Omit<FileRecord, 'iv' | 'auth_tag' | 'data'> {
   iv_b64: string;
@@ -16,6 +45,7 @@ export interface StoreSnapshot {
   version: number;
   created_at: string;
   users: Array<[number, ReturnType<typeof db.users.get>]>;
+  sessions?: Array<[number, SessionRecord]>;
   chats: Array<[number, ReturnType<typeof db.chats.get>]>;
   chatMembers: typeof db.chatMembers;
   messages: Array<[number, ReturnType<typeof db.messages.get>]>;
@@ -31,10 +61,11 @@ export interface StoreSnapshot {
 }
 
 function safeBackupPath(filename: string): string | null {
+  const backupDir = getBackupDir();
   const base = path.basename(filename || '');
   if (!/^[A-Za-z0-9_.-]+\.json$/.test(base)) return null;
-  const target = path.resolve(BACKUP_DIR, base);
-  if (!target.startsWith(BACKUP_DIR + path.sep)) return null;
+  const target = path.resolve(backupDir, base);
+  if (!target.startsWith(backupDir + path.sep)) return null;
   return target;
 }
 
@@ -53,10 +84,16 @@ export function exportStoreSnapshot(): StoreSnapshot {
     ]);
   }
 
+  const now = Date.now();
+  const activeSessions = Array.from(db.sessions.entries()).filter(
+    ([, s]) => s && s.expires_at > now
+  );
+
   return {
     version: 1,
     created_at: nowIso(),
     users: Array.from(db.users.entries()),
+    sessions: activeSessions,
     chats: Array.from(db.chats.entries()),
     chatMembers: [...db.chatMembers],
     messages: Array.from(db.messages.entries()),
@@ -91,11 +128,21 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
     }
   }
   const now = Date.now();
+  let maxSessionId = Number(snap.seq.session || 0);
+  if (Array.isArray(snap.sessions)) {
+    for (const [sid, s] of snap.sessions) {
+      if (s && s.expires_at > now && db.users.has(s.user_id)) {
+        db.sessions.set(sid, { ...s });
+        db.sessionsByTokenHash.set(s.token_hash, sid);
+        if (sid > maxSessionId) maxSessionId = sid;
+      }
+    }
+  }
   for (const [sid, s] of previousSessions) {
-    if (s.expires_at > now && db.users.has(s.user_id)) {
+    if (s.expires_at > now && db.users.has(s.user_id) && !db.sessionsByTokenHash.has(s.token_hash)) {
       db.sessions.set(sid, s);
       db.sessionsByTokenHash.set(s.token_hash, sid);
-      if (sid > db.seq.session) db.seq.session = sid;
+      if (sid > maxSessionId) maxSessionId = sid;
     }
   }
   for (const [id, c] of snap.chats) {
@@ -147,7 +194,7 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
   }
   db.seq = {
     user: Number(snap.seq.user || 0),
-    session: Math.max(db.seq.session, Number(snap.seq.session || 0)),
+    session: maxSessionId,
     chat: Number(snap.seq.chat || 0),
     message: Number(snap.seq.message || 0),
     messageEdit: Number(snap.seq.messageEdit || 0),
@@ -167,8 +214,70 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
   };
 }
 
+function writeSnapshotAtomically(target: string, payload: string): void {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmpPath = `${target}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+  fs.renameSync(tmpPath, target);
+}
+
+function saveSnapshotToSqlite(snapshot: StoreSnapshot, payload: string): boolean {
+  if (process.env['KRUG_SQLITE_ENABLED'] === '0') return false;
+  try {
+    const sqlite = require('node:sqlite') as typeof import('node:sqlite');
+    const sqlitePath = getSqlitePath();
+    fs.mkdirSync(path.dirname(sqlitePath), { recursive: true });
+    const conn = new sqlite.DatabaseSync(sqlitePath);
+    try {
+      conn.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        CREATE TABLE IF NOT EXISTS krug_state (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          updated_at TEXT NOT NULL,
+          payload TEXT NOT NULL
+        );
+      `);
+      conn
+        .prepare(
+          'INSERT INTO krug_state (id, updated_at, payload) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload'
+        )
+        .run(snapshot.created_at, payload);
+    } finally {
+      conn.close();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadLatestSnapshotFromSqlite(): StoreSnapshot | null {
+  if (process.env['KRUG_SQLITE_ENABLED'] === '0') return null;
+  const sqlitePath = getSqlitePath();
+  if (!fs.existsSync(sqlitePath)) return null;
+  try {
+    const sqlite = require('node:sqlite') as typeof import('node:sqlite');
+    const conn = new sqlite.DatabaseSync(sqlitePath);
+    try {
+      const table = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='krug_state'")
+        .get() as { name?: string } | undefined;
+      if (!table?.name) return null;
+      const row = conn.prepare('SELECT payload FROM krug_state WHERE id = 1').get() as { payload?: string } | undefined;
+      if (!row?.payload) return null;
+      return JSON.parse(row.payload) as StoreSnapshot;
+    } finally {
+      conn.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
 export function saveBackupSnapshotToDisk(customName?: string): { filename: string; bytes: number; created_at: string } {
-  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  const backupDir = getBackupDir();
+  fs.mkdirSync(backupDir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const candidate = customName || `krug-backup-${stamp}.json`;
   const target = safeBackupPath(candidate);
@@ -177,12 +286,12 @@ export function saveBackupSnapshotToDisk(customName?: string): { filename: strin
   }
   const snapshot = exportStoreSnapshot();
   const payload = JSON.stringify(snapshot);
-  fs.writeFileSync(target, payload, 'utf-8');
+  writeSnapshotAtomically(target, payload);
 
-  // Prune old snapshots beyond MAX_SNAPSHOTS
+  // Prune old timestamped snapshots beyond MAX_SNAPSHOTS
   const files = fs
-    .readdirSync(BACKUP_DIR)
-    .filter((f) => f.endsWith('.json'))
+    .readdirSync(backupDir)
+    .filter((f) => f.endsWith('.json') && f !== AUTO_BACKUP_FILENAME)
     .sort();
   while (files.length > MAX_SNAPSHOTS) {
     const oldest = files.shift();
@@ -201,17 +310,18 @@ export function saveBackupSnapshotToDisk(customName?: string): { filename: strin
 
 export function listBackupSnapshots(): Array<{ filename: string; bytes: number; modified_at: string }> {
   try {
-    if (!fs.existsSync(BACKUP_DIR)) return [];
+    const backupDir = getBackupDir();
+    if (!fs.existsSync(backupDir)) return [];
     return fs
-      .readdirSync(BACKUP_DIR)
+      .readdirSync(backupDir)
       .filter((f) => f.endsWith('.json'))
-      .sort()
-      .reverse()
       .map((filename) => {
         const p = safeBackupPath(filename)!;
         const st = fs.statSync(p);
-        return { filename, bytes: st.size, modified_at: st.mtime.toISOString() };
-      });
+        return { filename, bytes: st.size, modified_at: st.mtime.toISOString(), mtimeMs: st.mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs || b.filename.localeCompare(a.filename))
+      .map(({ filename, bytes, modified_at }) => ({ filename, bytes, modified_at }));
   } catch {
     return [];
   }
@@ -225,6 +335,96 @@ export function loadBackupSnapshotFromDisk(filename: string): StoreSnapshot {
   return JSON.parse(fs.readFileSync(target, 'utf-8')) as StoreSnapshot;
 }
 
+let flushTimer: NodeJS.Timeout | null = null;
+
+export function flushPersistenceSync(): void {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (db.users.size === 0 && db.chats.size === 0 && db.messages.size === 0) {
+    return;
+  }
+  try {
+    const snapshot = exportStoreSnapshot();
+    const payload = JSON.stringify(snapshot);
+    saveSnapshotToSqlite(snapshot, payload);
+    const autoTarget = safeBackupPath(AUTO_BACKUP_FILENAME);
+    if (autoTarget) {
+      writeSnapshotAtomically(autoTarget, payload);
+    }
+  } catch {
+    // Non-fatal persistence error
+  }
+}
+
+export function schedulePersistenceFlush(immediate = false): void {
+  if (!isAutoPersistenceEnabled()) return;
+  if (immediate) {
+    flushPersistenceSync();
+    return;
+  }
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    flushPersistenceSync();
+  }, 150);
+  flushTimer.unref();
+}
+
+export function restoreLatestBackupIfEmpty(): {
+  restored: boolean;
+  source: string | null;
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+} {
+  if (!isAutoRestoreEnabled()) {
+    return { restored: false, source: null, restored_users: 0, restored_chats: 0, restored_messages: 0 };
+  }
+  if (db.users.size > 0 || db.chats.size > 0) {
+    return { restored: false, source: null, restored_users: 0, restored_chats: 0, restored_messages: 0 };
+  }
+
+  const candidates: Array<{ source: string; createdAtMs: number; snapshot: StoreSnapshot }> = [];
+
+  const sqliteSnap = loadLatestSnapshotFromSqlite();
+  if (sqliteSnap && Array.isArray(sqliteSnap.users) && sqliteSnap.users.length > 0) {
+    candidates.push({
+      source: 'sqlite',
+      createdAtMs: Date.parse(sqliteSnap.created_at || '') || 0,
+      snapshot: sqliteSnap,
+    });
+  }
+
+  for (const item of listBackupSnapshots()) {
+    try {
+      const snap = loadBackupSnapshotFromDisk(item.filename);
+      if (snap && Array.isArray(snap.users) && snap.users.length > 0) {
+        candidates.push({
+          source: item.filename,
+          createdAtMs: Date.parse(snap.created_at || '') || Date.parse(item.modified_at) || 0,
+          snapshot: snap,
+        });
+      }
+    } catch {
+      // Skip malformed backup file
+    }
+  }
+
+  candidates.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  for (const candidate of candidates) {
+    try {
+      const stats = restoreStoreSnapshot(candidate.snapshot);
+      return { restored: true, source: candidate.source, ...stats };
+    } catch {
+      // Try older backup
+    }
+  }
+
+  return { restored: false, source: null, restored_users: 0, restored_chats: 0, restored_messages: 0 };
+}
+
 let schedulerTimer: NodeJS.Timeout | null = null;
 
 export function startAutomaticBackupScheduler(intervalMs = 5 * 60 * 1000): void {
@@ -233,6 +433,7 @@ export function startAutomaticBackupScheduler(intervalMs = 5 * 60 * 1000): void 
     if (db.users.size > 0 || db.chats.size > 0) {
       try {
         saveBackupSnapshotToDisk();
+        flushPersistenceSync();
       } catch {
         // Non-fatal background backup failure
       }
