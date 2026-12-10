@@ -9,7 +9,14 @@ interface CacheEntry {
   expiresAt: number;
 }
 
-const FILE_CACHE_DIR = path.resolve(process.env.KRUG_CACHE_DIR || path.join(os.tmpdir(), 'krug-cache'));
+function resolveCacheDir(raw: string | undefined): string {
+  const v = String(raw || '').trim();
+  return path.resolve(
+    v && (path.isAbsolute(v) || v.includes('/') || v.includes('\\')) ? v : path.join(os.tmpdir(), 'krug-cache')
+  );
+}
+
+const FILE_CACHE_DIR = resolveCacheDir(process.env.KRUG_CACHE_DIR);
 const store = new Map<string, CacheEntry | number>();
 const writeBehindQueue = new Map<string, { value: unknown; ttlSeconds: number; persist: (v: unknown) => void }>();
 
@@ -17,7 +24,8 @@ let redisClient: RedisRespClient | null = null;
 let configuredRedisUrl = process.env['KRUG_REDIS_URL'] || '';
 
 export function initRedisClient(url = process.env['KRUG_REDIS_URL'] || ''): RedisRespClient | null {
-  configuredRedisUrl = url.trim();
+  const candidate = url.trim();
+  configuredRedisUrl = /^rediss?:\/\//i.test(candidate) ? candidate : '';
   if (redisClient) {
     redisClient.close();
     redisClient = null;

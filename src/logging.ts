@@ -4,7 +4,12 @@ import path from 'node:path';
 import { syncAuditLog } from './db/repository.ts';
 import { db, nowIso, type AuditLogRecord } from './store.ts';
 
-const LOG_DIR = path.resolve(process.env.KRUG_LOG_DIR || path.join(os.tmpdir(), 'krug-logs'));
+function resolveDir(raw: string | undefined, fallback: string): string {
+  const v = String(raw || '').trim();
+  return path.resolve(v && (path.isAbsolute(v) || v.includes('/') || v.includes('\\')) ? v : fallback);
+}
+
+const LOG_DIR = resolveDir(process.env.KRUG_LOG_DIR, path.join(os.tmpdir(), 'krug-logs'));
 const MAIN_LOG_FILE = path.join(LOG_DIR, 'krug.log');
 const MAX_LOG_BYTES = 1024 * 1024; // 1 MB rotation
 const MAX_ROTATED = 3;

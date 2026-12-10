@@ -44,6 +44,7 @@ export interface ChatRecord {
   created_by: number;
   created_at: string;
   updated_at: string | null;
+  pinned_message_id?: number | null;
 }
 
 export interface ChatMemberRecord {
@@ -52,6 +53,7 @@ export interface ChatMemberRecord {
   role: string;
   joined_at: string;
   last_read_at: string | null;
+  muted?: number;
 }
 
 export interface MessageRecord {
@@ -62,6 +64,7 @@ export interface MessageRecord {
   msg_type: string;
   file_id: number | null;
   reply_to: number | null;
+  forwarded_from?: number | null;
   created_at: string;
   edited_at: string | null;
   read_at: string | null;

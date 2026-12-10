@@ -54,7 +54,7 @@ export function createApp() {
   const allowedOriginsEnv = (process.env.KRUG_ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => s && s !== '*');
+    .filter((s) => /^https?:\/\//i.test(s));
 
   app.use(
     cors((req, callback) => {

@@ -37,7 +37,10 @@ function getOAuthProvidersConfig() {
       scope: 'read:user user:email',
     },
     oidc: {
-      enabled: Boolean(process.env['KRUG_OIDC_CLIENT_ID'] && process.env['KRUG_OIDC_AUTH_URL']),
+      enabled: Boolean(
+        process.env['KRUG_OIDC_CLIENT_ID'] &&
+          /^https?:\/\//i.test(String(process.env['KRUG_OIDC_AUTH_URL'] || '').trim())
+      ),
       clientId: process.env['KRUG_OIDC_CLIENT_ID'] || '',
       authorizeUrl: process.env['KRUG_OIDC_AUTH_URL'] || '',
       tokenUrl: process.env['KRUG_OIDC_TOKEN_URL'] || '',
@@ -148,7 +151,8 @@ oauthRouter.get('/oauth/:provider/start', (req: Request, res: Response) => {
   }
   const p = cfg[provider];
   const state = issueOAuthState(provider, null);
-  const baseOrigin = process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`;
+  const appUrlRaw = String(process.env['APP_URL'] || '').trim();
+  const baseOrigin = /^https?:\/\//i.test(appUrlRaw) ? appUrlRaw.replace(/\/+$/, '') : `${req.protocol}://${req.get('host')}`;
   const redirectUri = `${baseOrigin}/auth/oauth/${provider}/callback`;
 
   if (!p.enabled) {
@@ -215,7 +219,8 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
       ? process.env['KRUG_GITHUB_CLIENT_SECRET'] || ''
       : process.env['KRUG_OIDC_CLIENT_SECRET'] || '';
 
-  const baseOrigin = process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`;
+  const appUrlRaw = String(process.env['APP_URL'] || '').trim();
+  const baseOrigin = /^https?:\/\//i.test(appUrlRaw) ? appUrlRaw.replace(/\/+$/, '') : `${req.protocol}://${req.get('host')}`;
   const redirectUri = `${baseOrigin}/auth/oauth/${provider}/callback`;
 
   try {

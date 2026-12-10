@@ -7,16 +7,24 @@ const require = createRequire(import.meta.url);
 const MAX_SNAPSHOTS = 10;
 const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
 
+function resolveConfiguredPath(envVal: string | undefined, fallback: string): string {
+  const raw = String(envVal || '').trim();
+  if (raw && (path.isAbsolute(raw) || raw.includes('/') || raw.includes('\\'))) {
+    return path.resolve(raw);
+  }
+  return path.resolve(fallback);
+}
+
 export function getDataDir(): string {
-  return path.resolve(process.env['KRUG_DATA_DIR'] || path.join(process.cwd(), 'data'));
+  return resolveConfiguredPath(process.env['KRUG_DATA_DIR'], path.join(process.cwd(), 'data'));
 }
 
 export function getBackupDir(): string {
-  return path.resolve(process.env['KRUG_BACKUP_DIR'] || path.join(getDataDir(), 'backups'));
+  return resolveConfiguredPath(process.env['KRUG_BACKUP_DIR'], path.join(getDataDir(), 'backups'));
 }
 
 export function getSqlitePath(): string {
-  return path.resolve(process.env['KRUG_SQLITE_PATH'] || path.join(getDataDir(), 'krug.sqlite'));
+  return resolveConfiguredPath(process.env['KRUG_SQLITE_PATH'], path.join(getDataDir(), 'krug.sqlite'));
 }
 
 function isRunningUnderTestRunner(): boolean {
@@ -71,7 +79,7 @@ function safeBackupPath(filename: string): string | null {
 
 export function exportStoreSnapshot(): StoreSnapshot {
   const files: Array<[number, SerializedFileRecord]> = [];
-  const storageDir = path.resolve(process.env['KRUG_STORAGE_DIR'] || path.join(getDataDir(), 'objects'));
+  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
   for (const [id, f] of db.files.entries()) {
     const { iv, auth_tag, data, ...rest } = f;
     let exportData = data;

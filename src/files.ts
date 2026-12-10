@@ -10,12 +10,20 @@ import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
 import { deleteFileInDb, syncFile } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { deleteEncryptedObject, getEncryptedObject, getStorageDriver, putEncryptedObject } from './storage.ts';
-import { db, isChatMember, nowIso } from './store.ts';
+import { db, getChatMessages, getUserChatIds, isChatMember, nowIso } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 
 export const filesRouter = Router();
 
-const MAX_FILE_SIZE = Number(process.env.KRUG_MAX_FILE_SIZE || 20 * 1024 * 1024);
+function resolveMaxFileSize(): number {
+  const parsed = Number(process.env['KRUG_MAX_FILE_SIZE']);
+  if (Number.isFinite(parsed) && parsed >= 1024) {
+    return parsed;
+  }
+  return 20 * 1024 * 1024;
+}
+
+const MAX_FILE_SIZE = resolveMaxFileSize();
 const keyCacheByPath = new Map<string, Buffer>();
 
 let warnedMissingProdKey = false;
@@ -102,6 +110,22 @@ const uploadMiddleware = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: MAX_FILE_SIZE },
 });
+
+function wrapMulter(mw: ReturnType<typeof uploadMiddleware.single> | ReturnType<typeof uploadMiddleware.array>) {
+  return (req: AuthenticatedRequest, res: Response, next: (err?: unknown) => void) => {
+    mw(req, res, (err: unknown) => {
+      if (err) {
+        if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({ detail: 'Файл превышает максимально допустимый размер' });
+          return;
+        }
+        res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки файла' });
+        return;
+      }
+      next();
+    });
+  };
+}
 
 function safeFilename(filename: string): string {
   const base = path.basename(filename || 'file');
@@ -292,7 +316,7 @@ export function pruneExpiredFiles(): number {
   return removed;
 }
 
-filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), async (req: AuthenticatedRequest, res: Response) => {
+filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upload')), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : (req.body?.chat_id !== undefined ? Number(req.body.chat_id) : null);
   const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
@@ -321,7 +345,7 @@ filesRouter.post('/upload', requireUser, uploadMiddleware.single('upload'), asyn
   }
 });
 
-filesRouter.post('/upload/multiple', requireUser, uploadMiddleware.array('uploads', 10), async (req: AuthenticatedRequest, res: Response) => {
+filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.array('uploads', 10)), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
   const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
@@ -387,10 +411,19 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   }
 
   const isAdmin = db.users.get(userId)?.role === 'admin';
-  const allowed =
+  let allowed =
     file.uploader_id === userId ||
     isAdmin ||
     (file.chat_id !== null && isChatMemberOrAdmin(file.chat_id, userId));
+
+  if (!allowed) {
+    for (const cid of getUserChatIds(userId)) {
+      if (getChatMessages(cid).some((m) => !m.is_deleted && m.file_id === fileId)) {
+        allowed = true;
+        break;
+      }
+    }
+  }
 
   if (!allowed) {
     res.status(403).json({ detail: 'Доступ запрещен' });

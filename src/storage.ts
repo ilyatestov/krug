@@ -6,15 +6,26 @@ export type StorageDriver = 'memory' | 'fs' | 'object';
 
 const memoryObjects = new Map<string, Buffer>();
 
+function isExplicitPath(raw: string | undefined): boolean {
+  const val = String(raw || '').trim();
+  return Boolean(val) && (path.isAbsolute(val) || val.includes('/') || val.includes('\\'));
+}
+
 export function getStorageDir(): string {
-  return path.resolve(process.env['KRUG_STORAGE_DIR'] || path.join(getDataDir(), 'objects'));
+  const dirEnv = process.env['KRUG_STORAGE_DIR'];
+  return path.resolve(isExplicitPath(dirEnv) ? dirEnv! : path.join(getDataDir(), 'objects'));
 }
 
 export function getStorageDriver(): StorageDriver {
   const raw = String(process.env['KRUG_STORAGE_DRIVER'] || '').toLowerCase();
   if (raw === 'object' || raw === 's3' || raw === 'gcs') return 'object';
-  if (raw === 'fs' || process.env['KRUG_STORAGE_DIR']) return 'fs';
+  if (raw === 'fs' || isExplicitPath(process.env['KRUG_STORAGE_DIR'])) return 'fs';
   return 'memory';
+}
+
+function getHttpObjectEndpoint(): string {
+  const raw = String(process.env['KRUG_OBJECT_STORE_ENDPOINT'] || '').trim();
+  return /^https?:\/\//i.test(raw) ? raw.replace(/\/+$/, '') : '';
 }
 
 function safeObjectPath(storageKey: string): string {
@@ -32,8 +43,8 @@ function safeObjectPath(storageKey: string): string {
 
 export async function putEncryptedObject(storageKey: string, encryptedPayload: Buffer): Promise<string> {
   const driver = getStorageDriver();
-  if (driver === 'object' && process.env['KRUG_OBJECT_STORE_ENDPOINT']) {
-    const endpoint = process.env['KRUG_OBJECT_STORE_ENDPOINT'].replace(/\/+$/, '');
+  const endpoint = getHttpObjectEndpoint();
+  if (driver === 'object' && endpoint) {
     const bucket = encodeURIComponent(process.env['KRUG_OBJECT_BUCKET'] || 'krug-files');
     const headers: Record<string, string> = { 'Content-Type': 'application/octet-stream' };
     if (process.env['KRUG_OBJECT_TOKEN']) {
@@ -65,9 +76,9 @@ export async function putEncryptedObject(storageKey: string, encryptedPayload: B
 
 export async function getEncryptedObject(storageKey: string): Promise<Buffer | null> {
   const driver = getStorageDriver();
-  if (driver === 'object' && process.env['KRUG_OBJECT_STORE_ENDPOINT']) {
+  const endpoint = getHttpObjectEndpoint();
+  if (driver === 'object' && endpoint) {
     if (memoryObjects.has(storageKey)) return memoryObjects.get(storageKey)!;
-    const endpoint = process.env['KRUG_OBJECT_STORE_ENDPOINT'].replace(/\/+$/, '');
     const bucket = encodeURIComponent(process.env['KRUG_OBJECT_BUCKET'] || 'krug-files');
     const headers: Record<string, string> = {};
     if (process.env['KRUG_OBJECT_TOKEN']) {
@@ -93,8 +104,8 @@ export async function getEncryptedObject(storageKey: string): Promise<Buffer | n
 export async function deleteEncryptedObject(storageKey: string): Promise<void> {
   memoryObjects.delete(storageKey);
   const driver = getStorageDriver();
-  if (driver === 'object' && process.env['KRUG_OBJECT_STORE_ENDPOINT']) {
-    const endpoint = process.env['KRUG_OBJECT_STORE_ENDPOINT'].replace(/\/+$/, '');
+  const endpoint = getHttpObjectEndpoint();
+  if (driver === 'object' && endpoint) {
     const bucket = encodeURIComponent(process.env['KRUG_OBJECT_BUCKET'] || 'krug-files');
     const headers: Record<string, string> = {};
     if (process.env['KRUG_OBJECT_TOKEN']) {

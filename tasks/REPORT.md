@@ -38,11 +38,15 @@
    - В `src/ws.ts` добавлена синхронизация online-присутствия пользователей в Redis (`krug:presence:<id>`) с TTL 90 с и очисткой при отключении.
    - В `src/push.ts` и `src/db/repository.ts` реализовано шифрование полезной нагрузки Web Push по стандарту RFC 8291 (`Content-Encoding: aes128gcm`, ECDH + HKDF-SHA256 + AES-128-GCM), а также загрузка и удаление подписок в PostgreSQL.
    - В `src/webhooks.ts` добавлена фоновая очередь ретраев с экспоненциальным backoff (до 3 попыток) при сетевых сбоях и кодах 5xx/429/408 (`tests/block6.test.ts`).
+11. **Модульный фронтенд, безопасный Markdown, предпросмотр медиа и мессенджер-UX (Блок 7 — реализовано)**:
+   - Клиентский код декомпозирован на нативные ES-модули `frontend/format.js` (безопасный Markdown, защита URL/XSS, форматирование размеров, черновики) и `frontend/ui.js` (тосты, жизненный цикл модальных окон с очисткой `blob:` URL, `XMLHttpRequest.upload.onprogress`, модальный предпросмотр изображений, аудио, видео, PDF и текста через `?preview=1`).
+   - На бэкенде (`src/store.ts`, `src/chat.ts`, `src/files.ts`) добавлены `POST /chats/:chat_id/pin` (с WS-событием `chat_pinned`), `POST /chats/:chat_id/mute` (с подавлением уведомлений и Web Push для заглушенного чата) и `POST /chats/:chat_id/messages/:message_id/forward` с расширенным ACL доступа к пересланным вложениям и корректной обработкой ошибок Multer (`413`/`400`).
+   - Усилена валидация переменных окружения (`server.ts`, `src/ws.ts`, `src/files.ts`, `src/storage.ts`, `src/cache.ts`, `src/backup.ts`, `src/logging.ts`, `src/oauth.ts`) от некорректных/неформатных значений и добавлена подгрузка истории `before_id` («Показать ранние сообщения»), индикатор черновиков в списке чатов и закрепленный баннер (`tests/block7.test.ts`, 43/43 автотеста по итогам Блока 7).
 
 ## 3. Запланированный бэклог (Задачи 25–29)
 
 - `tasks/task_25_async_auth_and_sql_pagination.md` — Прямая SQL-пагинация PostgreSQL (частично выполнено в Блоке 5)
 - `tasks/task_26_realtime_reliability_and_queues.md` — Ретраи SMTP и общий lookup сессий в Redis (основная часть выполнена в Блоке 6)
 - `tasks/task_27_security_hardening_and_media.md` — Потоковый upload, квоты и retention файлов (частично выполнено в Блоке 5)
-- `tasks/task_28_frontend_architecture_and_ux.md` — Модульный фронтенд, виртуализация ленты, Markdown и UX мессенджера
+- `tasks/task_28_frontend_architecture_and_ux.md` — Модульный фронтенд, виртуализация ленты, Markdown и UX мессенджера (основная часть выполнена в Блоке 7)
 - `tasks/task_29_observability_and_dx.md` — OpenAPI 3.1 и Playwright/PG job в CI (частично выполнено в Блоке 5)

@@ -30,7 +30,7 @@ function getAllowedOrigins(): string[] {
   return (process.env['KRUG_ALLOWED_ORIGINS'] || '')
     .split(',')
     .map((s) => s.trim())
-    .filter((s) => s && s !== '*');
+    .filter((s) => /^https?:\/\//i.test(s));
 }
 
 export function isWsOriginAllowed(origin: string | undefined, req: IncomingMessage): boolean {

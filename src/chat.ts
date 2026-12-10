@@ -110,6 +110,8 @@ export interface CreateChatMessageInput {
   msgType?: unknown;
   fileId?: number | null;
   replyTo?: number | null;
+  forwardedFrom?: number | null;
+  allowForwardedFile?: boolean;
 }
 
 export function createChatMessage(input: CreateChatMessageInput) {
@@ -121,7 +123,11 @@ export function createChatMessage(input: CreateChatMessageInput) {
   const fileId = input.fileId !== undefined && input.fileId !== null ? Number(input.fileId) : null;
   if (fileId !== null) {
     const f = db.files.get(fileId);
-    if (!f || (f.uploader_id !== userId && f.chat_id !== chatId && !isSystemAdmin(userId))) {
+    const forwardedAllowed =
+      Boolean(input.allowForwardedFile) &&
+      f &&
+      (f.uploader_id === userId || isSystemAdmin(userId) || (f.chat_id !== null && isChatMember(f.chat_id, userId)));
+    if (!f || (!forwardedAllowed && f.uploader_id !== userId && f.chat_id !== chatId && !isSystemAdmin(userId))) {
       throw new ChatActionError(403, 'Недопустимый идентификатор вложения');
     }
   }
@@ -145,6 +151,8 @@ export function createChatMessage(input: CreateChatMessageInput) {
 
   const now = nowIso();
   const messageId = ++db.seq.message;
+  const forwardedFrom =
+    input.forwardedFrom !== undefined && input.forwardedFrom !== null ? Number(input.forwardedFrom) : null;
   const msg: MessageRecord = {
     id: messageId,
     chat_id: chatId,
@@ -153,6 +161,7 @@ export function createChatMessage(input: CreateChatMessageInput) {
     msg_type: fileId ? String(input.msgType || 'file') : String(input.msgType || 'text'),
     file_id: fileId,
     reply_to: replyTo,
+    forwarded_from: forwardedFrom,
     created_at: now,
     edited_at: null,
     read_at: null,
@@ -176,6 +185,9 @@ export function createChatMessage(input: CreateChatMessageInput) {
 
   for (const m of members) {
     if (m.user_id !== userId) {
+      if (m.muted === 1) {
+        continue;
+      }
       recipientIds.push(m.user_id);
       const memberUser = db.users.get(m.user_id);
       if (!memberUser || memberUser.notify_enabled) {
@@ -310,6 +322,7 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const paged = items.slice((page - 1) * perPage, page * perPage).map((c) => ({
     chat: c,
     member_count: getChatMembers(c.id).length,
+    muted: getChatMember(c.id, userId)?.muted || 0,
   }));
 
   const payload = { items: paged, page, per_page: perPage, total };
@@ -317,15 +330,29 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   res.json(payload);
 });
 
+function buildPinnedPreview(chat: ChatRecord) {
+  if (!chat.pinned_message_id) return null;
+  const pinned = db.messages.get(chat.pinned_message_id);
+  if (!pinned || pinned.chat_id !== chat.id || pinned.is_deleted) return null;
+  const sender = db.users.get(pinned.sender_id);
+  return {
+    id: pinned.id,
+    body: pinned.body.slice(0, 160),
+    sender_username: sender ? sender.display_name || sender.username : null,
+    created_at: pinned.created_at,
+  };
+}
+
 chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
   if (!ensureChatMember(chatId, userId, res)) return;
 
+  const myMuted = getChatMember(chatId, userId)?.muted || 0;
   const cacheKey = `chat:${chatId}:info`;
   const cached = cacheGet<Record<string, unknown>>(cacheKey);
   if (cached) {
-    res.json({ ...cached, my_role: getChatRole(chatId, userId) });
+    res.json({ ...cached, my_role: getChatRole(chatId, userId), muted: myMuted });
     return;
   }
 
@@ -348,9 +375,13 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
     };
   });
 
-  const payload = { ...chat, members };
+  const payload = {
+    ...chat,
+    members,
+    pinned_message: buildPinnedPreview(chat),
+  };
   cacheSet(cacheKey, payload, 120);
-  res.json({ ...payload, my_role: getChatRole(chatId, userId) });
+  res.json({ ...payload, my_role: getChatRole(chatId, userId), muted: myMuted });
 });
 
 chatRouter.put('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -420,6 +451,69 @@ chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, 
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   res.json({ message: 'Чат восстановлен из архива' });
+});
+
+chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const chat = db.chats.get(chatId);
+  if (!chat) {
+    res.status(404).json({ detail: 'Чат не найден' });
+    return;
+  }
+  if (chat.kind !== 'direct' && !ensureChatAdmin(chatId, userId, res)) {
+    return;
+  }
+
+  const rawId = req.body?.message_id;
+  if (rawId === null || rawId === undefined || rawId === '') {
+    chat.pinned_message_id = null;
+    chat.updated_at = nowIso();
+    syncChat(chat);
+    invalidateChatCache(chatId);
+    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+    schedulePersistenceFlush();
+    logAction(userId, 'message_unpinned', `chat_id=${chatId}`, req.ip || '');
+    res.json({ pinned_message_id: null, pinned_message: null });
+    return;
+  }
+
+  const messageId = Number(rawId);
+  const msg = db.messages.get(messageId);
+  if (!msg || msg.chat_id !== chatId || msg.is_deleted) {
+    res.status(404).json({ detail: 'Сообщение для закрепления не найдено в этом чате' });
+    return;
+  }
+
+  chat.pinned_message_id = messageId;
+  chat.updated_at = nowIso();
+  syncChat(chat);
+  const pinnedMessage = buildPinnedPreview(chat);
+  invalidateChatCache(chatId);
+  broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: messageId, pinned_message: pinnedMessage }, 0);
+  schedulePersistenceFlush();
+  logAction(userId, 'message_pinned', `chat_id=${chatId} message_id=${messageId}`, req.ip || '');
+  res.json({ pinned_message_id: messageId, pinned_message: pinnedMessage });
+});
+
+chatRouter.post('/:chat_id/mute', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const member = getChatMember(chatId, userId);
+  if (!member) {
+    res.status(404).json({ detail: 'Участник чата не найден' });
+    return;
+  }
+  const nextMuted = req.body?.muted === undefined ? (member.muted ? 0 : 1) : (req.body.muted ? 1 : 0);
+  member.muted = nextMuted;
+  syncChatMember(member);
+  invalidateChatCache(chatId);
+  schedulePersistenceFlush();
+  res.json({ chat_id: chatId, muted: nextMuted });
 });
 
 chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -793,4 +887,48 @@ chatRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: A
   broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
   schedulePersistenceFlush();
   res.json({ message: 'Реакция обновлена', reactions: enriched.reactions });
+});
+
+chatRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const messageId = Number(req.params.message_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const targetChatId = Number(req.body?.target_chat_id);
+  if (!Number.isFinite(targetChatId) || targetChatId <= 0) {
+    res.status(400).json({ detail: 'Укажите корректный target_chat_id' });
+    return;
+  }
+  if (!ensureChatMember(targetChatId, userId, res)) return;
+
+  const sourceMsg = db.messages.get(messageId);
+  if (!sourceMsg || sourceMsg.chat_id !== chatId || sourceMsg.is_deleted) {
+    res.status(404).json({ detail: 'Сообщение для пересылки не найдено' });
+    return;
+  }
+
+  const origSender = db.users.get(sourceMsg.sender_id);
+  const origName = origSender?.display_name || origSender?.username || `#${sourceMsg.sender_id}`;
+  const forwardedBody = `↪ Переслано от ${origName}:\n${sourceMsg.body}`.slice(0, MAX_MESSAGE_LENGTH);
+
+  try {
+    const created = createChatMessage({
+      chatId: targetChatId,
+      userId,
+      body: forwardedBody,
+      msgType: sourceMsg.file_id ? sourceMsg.msg_type : 'text',
+      fileId: sourceMsg.file_id,
+      forwardedFrom: sourceMsg.id,
+      allowForwardedFile: true,
+    });
+    logAction(userId, 'message_forwarded', `from=${chatId}:${messageId} to=${targetChatId}`, req.ip || '');
+    res.json(created);
+  } catch (err) {
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка пересылки сообщения' });
+  }
 });
