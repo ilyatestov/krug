@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, desc, eq, ilike, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, lt, lte, sql } from 'drizzle-orm';
 import { db as pgDb, isDatabaseConfigured } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import {
@@ -161,6 +161,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           topic: c.topic,
           is_private: c.isPrivate,
           is_archived: c.isArchived,
+          pinned_message_id: c.pinnedMessageId ?? null,
           created_by: c.createdBy,
           created_at: toIso(c.createdAt),
           updated_at: toIsoOrNull(c.updatedAt),
@@ -174,6 +175,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           chat_id: m.chatId,
           user_id: m.userId,
           role: m.role,
+          muted: m.muted ?? 0,
           joined_at: toIso(m.joinedAt),
           last_read_at: toIsoOrNull(m.lastReadAt),
         });
@@ -191,6 +193,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           stored_size: f.storedSize,
           compressed: f.compressed,
           encrypted: f.encrypted,
+          key_id: f.keyId || 'v1',
           iv: Buffer.from(f.ivB64, 'base64'),
           auth_tag: Buffer.from(f.authTagB64, 'base64'),
           checksum: f.checksum,
@@ -212,6 +215,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           msg_type: m.msgType,
           file_id: m.fileId,
           reply_to: m.replyTo,
+          forwarded_from: m.forwardedFrom ?? null,
           created_at: toIso(m.createdAt),
           edited_at: toIsoOrNull(m.editedAt),
           read_at: toIsoOrNull(m.readAt),
@@ -571,6 +575,7 @@ export function syncChat(chat: ChatRecord): void {
         topic: chat.topic,
         isPrivate: chat.is_private,
         isArchived: chat.is_archived,
+        pinnedMessageId: chat.pinned_message_id ?? null,
         createdBy: chat.created_by,
         createdAt: new Date(chat.created_at),
         updatedAt: chat.updated_at ? new Date(chat.updated_at) : null,
@@ -583,6 +588,7 @@ export function syncChat(chat: ChatRecord): void {
           topic: chat.topic,
           isPrivate: chat.is_private,
           isArchived: chat.is_archived,
+          pinnedMessageId: chat.pinned_message_id ?? null,
           updatedAt: chat.updated_at ? new Date(chat.updated_at) : new Date(),
         },
       });
@@ -603,6 +609,7 @@ export function syncChatMember(member: ChatMemberRecord): void {
         chatId: member.chat_id,
         userId: member.user_id,
         role: member.role,
+        muted: member.muted ?? 0,
         joinedAt: new Date(member.joined_at),
         lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
       })
@@ -610,6 +617,7 @@ export function syncChatMember(member: ChatMemberRecord): void {
         target: [chatMembers.chatId, chatMembers.userId],
         set: {
           role: member.role,
+          muted: member.muted ?? 0,
           lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
         },
       });
@@ -634,6 +642,7 @@ export function syncMessage(msg: MessageRecord): void {
         msgType: msg.msg_type,
         fileId: msg.file_id,
         replyTo: msg.reply_to,
+        forwardedFrom: msg.forwarded_from ?? null,
         createdAt: new Date(msg.created_at),
         editedAt: msg.edited_at ? new Date(msg.edited_at) : null,
         readAt: msg.read_at ? new Date(msg.read_at) : null,
@@ -694,6 +703,7 @@ export function syncFile(file: FileRecord, storageKey?: string | null): void {
         storedSize: file.stored_size,
         compressed: file.compressed,
         encrypted: file.encrypted,
+        keyId: file.key_id || 'v1',
         ivB64: file.iv.toString('base64'),
         authTagB64: file.auth_tag.toString('base64'),
         checksum: file.checksum,
@@ -703,7 +713,17 @@ export function syncFile(file: FileRecord, storageKey?: string | null): void {
         createdAt: new Date(file.created_at),
         expiresAt: file.expires_at ? new Date(file.expires_at) : null,
       })
-      .onConflictDoNothing();
+      .onConflictDoUpdate({
+        target: files.id,
+        set: {
+          storedSize: file.stored_size,
+          keyId: file.key_id || 'v1',
+          ivB64: file.iv.toString('base64'),
+          authTagB64: file.auth_tag.toString('base64'),
+          storageKey: storageKey || null,
+          dataB64: storageKey ? null : file.data.toString('base64'),
+        },
+      });
   });
 }
 
@@ -871,5 +891,101 @@ export async function searchMessagesRussianFts(chatId: number, query: string): P
   } catch (error) {
     console.error('Full-text search failed:', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+
+export interface DbMessagesQueryOptions {
+  chatId: number;
+  limit: number;
+  offset?: number;
+  beforeId?: number | null;
+  afterId?: number | null;
+  order?: 'asc' | 'desc';
+  senderId?: number | null;
+  dateFrom?: string | null;
+  dateTo?: string | null;
+}
+
+export async function queryChatMessagesFromDb(opts: DbMessagesQueryOptions): Promise<MessageRecord[] | null> {
+  if (!isDbPersistenceActive()) return null;
+  try {
+    const conditions = [eq(messages.chatId, opts.chatId), eq(messages.isDeleted, 0)];
+    if (opts.beforeId !== undefined && opts.beforeId !== null) {
+      conditions.push(lt(messages.id, opts.beforeId));
+    }
+    if (opts.afterId !== undefined && opts.afterId !== null) {
+      conditions.push(gt(messages.id, opts.afterId));
+    }
+    if (opts.senderId !== undefined && opts.senderId !== null && Number.isFinite(opts.senderId)) {
+      conditions.push(eq(messages.senderId, opts.senderId));
+    }
+    if (opts.dateFrom) {
+      const fromDate = new Date(opts.dateFrom);
+      if (!Number.isNaN(fromDate.getTime())) {
+        conditions.push(gte(messages.createdAt, fromDate));
+      }
+    }
+    if (opts.dateTo) {
+      const toDate = new Date(opts.dateTo);
+      if (!Number.isNaN(toDate.getTime())) {
+        conditions.push(lte(messages.createdAt, toDate));
+      }
+    }
+
+    const orderExpr = opts.order === 'asc' ? asc(messages.id) : desc(messages.id);
+    const limit = Math.min(200, Math.max(1, Number(opts.limit || 50)));
+    const offset = Math.max(0, Number(opts.offset || 0));
+
+    const rows = await pgDb
+      .select()
+      .from(messages)
+      .where(and(...conditions))
+      .orderBy(orderExpr)
+      .limit(limit)
+      .offset(offset);
+
+    return rows.map((m) => ({
+      id: m.id,
+      chat_id: m.chatId,
+      sender_id: m.senderId,
+      body: m.body,
+      msg_type: m.msgType,
+      file_id: m.fileId,
+      reply_to: m.replyTo,
+      forwarded_from: m.forwardedFrom ?? null,
+      created_at: toIso(m.createdAt),
+      edited_at: toIsoOrNull(m.editedAt),
+      read_at: toIsoOrNull(m.readAt),
+      delivered_at: toIsoOrNull(m.deliveredAt),
+      is_deleted: m.isDeleted,
+      deleted_by: m.deletedBy,
+    }));
+  } catch (error) {
+    console.error('Direct SQL message query failed:', error);
+    return null;
+  }
+}
+
+export async function queryAuditLogFromDb(opts: { limit: number; userId?: number }): Promise<AuditLogRecord[] | null> {
+  if (!isDbPersistenceActive()) return null;
+  try {
+    const limit = Math.min(1000, Math.max(1, Number(opts.limit || 100)));
+    const hasUser = opts.userId !== undefined && Number.isFinite(opts.userId);
+    const baseQuery = pgDb.select().from(auditLog);
+    const rows = hasUser
+      ? await baseQuery.where(eq(auditLog.userId, opts.userId!)).orderBy(desc(auditLog.id)).limit(limit)
+      : await baseQuery.orderBy(desc(auditLog.id)).limit(limit);
+
+    return rows.map((a) => ({
+      id: a.id,
+      user_id: a.userId,
+      action: a.action,
+      details: a.details,
+      ip_address: a.ipAddress,
+      created_at: toIso(a.createdAt),
+    }));
+  } catch (error) {
+    console.error('Direct SQL audit query failed:', error);
+    return null;
   }
 }

@@ -6,6 +6,7 @@ import {
   deleteChatInDb,
   deleteChatMemberInDb,
   isDbPersistenceActive,
+  queryChatMessagesFromDb,
   searchMessagesRussianFts,
   syncChat,
   syncChatMember,
@@ -641,7 +642,7 @@ chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, r
   }
 });
 
-chatRouter.get('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   if (!ensureChatMember(chatId, req.userId!, res)) return;
 
@@ -663,6 +664,24 @@ chatRouter.get('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, re
   const senderId = req.query.sender_id !== undefined ? Number(req.query.sender_id) : null;
   const dateFrom = req.query.date_from ? String(req.query.date_from) : null;
   const dateTo = req.query.date_to ? String(req.query.date_to) : null;
+
+  if (isDbPersistenceActive()) {
+    const dbRows = await queryChatMessagesFromDb({
+      chatId,
+      limit: perPage,
+      offset,
+      beforeId,
+      afterId,
+      order,
+      senderId,
+      dateFrom,
+      dateTo,
+    });
+    if (dbRows !== null) {
+      res.json(dbRows.map(enrichMessage));
+      return;
+    }
+  }
 
   const list = getChatMessages(chatId).filter((m) => {
     if (m.is_deleted) return false;

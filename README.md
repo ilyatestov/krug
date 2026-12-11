@@ -25,6 +25,7 @@ npm start
 
 После запуска:
 - Веб-клиент и PWA: `http://localhost:3000/`
+- Интерактивная документация API (OpenAPI 3.1): `http://localhost:3000/api/docs` (`/openapi.yaml`)
 - Проверка работоспособности: `http://localhost:3000/health`
 
 ## Скрипты `package.json`
@@ -40,16 +41,16 @@ npm start
 
 ## Основные возможности
 
-- **Чаты и сообщения**: групповые, личные (`direct`) и тематические (`topic`) чаты, ответы, реакции, редактирование с историей, статусы доставки/прочтения (`✓` / `✓✓`), поиск, массовое удаление.
-- **Реальное время и PWA**: WebSocket (`/ws`), индикатор набора текста, онлайн-статус, Service Worker (`frontend/sw.js`), локальная очередь при офлайне.
-- **Файлы**: загрузка, gzip-сжатие, шифрование AES-256-GCM, проверка расширений и EICAR-сигнатур, подключаемый драйвер хранения (`memory` / `fs` / объектный HTTP endpoint).
-- **Безопасность**: PBKDF2-HMAC-SHA256 пароли с солью, `HttpOnly` cookie и Bearer-сессии, RFC 6238 TOTP 2FA, защита от XSS/CSRF/SSRF, rate limiting, аудит и резервные копии (`/admin/backup`).
-- **Опциональные интеграции (через env)**: PostgreSQL / Drizzle ORM (`SQL_*`), Redis (`KRUG_REDIS_URL`), Google Firebase Auth / GitHub / OIDC, Web Push (VAPID), SMTP и вебхуки (Generic / Slack / Telegram).
+- **Чаты и сообщения**: групповые, личные (`direct`) и тематические (`topic`) чаты, ответы, реакции, редактирование с историей, закрепление (`pin`), пересылка (`forward`), отключение уведомлений (`mute`), статусы доставки/прочтения (`✓` / `✓✓`), поиск, массовое удаление и cursor-пагинация.
+- **Реальное время и PWA**: WebSocket (`/ws`) с экспоненциальным reconnect и heartbeat, индикатор набора текста, онлайн-присутствие, нативные ES-модули (`api.js`, `format.js`, `ui.js`, `app.js`) с оконной виртуализацией ленты, Service Worker (`frontend/sw.js`) и персистентная офлайн-очередь в `localStorage`.
+- **Файлы**: потоковая загрузка и шифрование `AES-256-GCM`, проверка magic bytes и EICAR-сигнатур, кольцо ключей и ротация (`POST /files/rotate-keys`), квоты и TTL-очистка, потоковая расшифровка (`fs`), `ETag`/`304`, подключаемый драйвер хранения (`memory` / `fs` / объектный HTTP endpoint).
+- **Безопасность и наблюдаемость**: PBKDF2-HMAC-SHA256 пароли с солью, `HttpOnly` cookie и Bearer-сессии, RFC 6238 TOTP 2FA, защита от XSS/CSRF/SSRF, rate limiting, аудит, резервные копии (`/admin/backup`), `X-Request-Id`, OpenAPI 3.1 (`/api/docs`) и Prometheus (`/metrics/prometheus`).
+- **Опциональные интеграции (через env)**: PostgreSQL / Drizzle ORM (`SQL_*`), Redis (`KRUG_REDIS_URL`), Google Firebase Auth / GitHub / OIDC, Web Push (VAPID, RFC 8291), SMTP с очередью ретраев и вебхуки (Generic / Slack / Telegram).
 
 ## Документация
 
 - [Подробная инструкция по установке и запуску](docs/INSTALL.md)
 - [Архитектура и рекомендации](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md)
-- [Документация API](docs/api_documentation.md)
+- [Документация API](docs/api_documentation.md) и [OpenAPI 3.1 YAML](docs/openapi.yaml)
 - [Тестирование и производительность](docs/testing_and_performance.md)
 - [Отчет по задачам (`tasks/`)](tasks/REPORT.md)

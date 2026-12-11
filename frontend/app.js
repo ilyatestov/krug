@@ -1,7 +1,19 @@
 import {
+  clearToken,
+  createApiClient,
+  getAuthHeaders,
+  getToken,
+  setToken,
+} from '/api.js';
+import {
+  DEFAULT_MESSAGE_WINDOW,
+  computeMessageWindow,
+  enqueueOfflineMessage,
   formatBytes,
   getFilePreviewKind,
   readChatDraft,
+  readOfflineQueue,
+  removeOfflineMessagesByIds,
   renderSafeMarkdownHtml,
   writeChatDraft,
 } from '/format.js';
@@ -12,7 +24,6 @@ import {
   uploadFileWithProgress,
 } from '/ui.js';
 
-let inMemoryToken = '';
 let currentUser = null;
 let currentChatId = null;
 let currentChatInfo = null;
@@ -27,6 +38,9 @@ let lastTypingSentAt = 0;
 let offlineQueue = [];
 let oldestLoadedId = null;
 let hasMoreOlder = false;
+let loadedMessages = [];
+let windowEnd = null;
+let isSearchView = false;
 const renderMetrics = { chatsMs: 0, messagesMs: 0 };
 const thumbUrlCache = new Map();
 
@@ -93,40 +107,11 @@ const { openModal, closeModal } = createModalController(modalBackdrop, modalTitl
 const savedTheme = localStorage.getItem('krug_theme') || 'light';
 document.documentElement.setAttribute('data-theme', savedTheme);
 
-async function api(path, options = {}) {
-  const isForm = options.body instanceof FormData;
-  const headers = Object.assign(
-    { 'X-Requested-With': 'XMLHttpRequest' },
-    isForm ? {} : { 'Content-Type': 'application/json' },
-    options.headers || {}
-  );
-  if (inMemoryToken) {
-    headers['Authorization'] = `Bearer ${inMemoryToken}`;
-  }
-  const res = await fetch(
-    path,
-    Object.assign({}, options, {
-      headers,
-      credentials: 'same-origin',
-    })
-  );
-  let data = null;
-  try {
-    data = await res.json();
-  } catch {
-    data = null;
-  }
-  if (!res.ok) {
-    if (res.status === 401 && currentUser && !path.startsWith('/auth/login')) {
-      clearSession();
-    }
-    const err = new Error((data && (data.detail || data.error || data.message)) || `Ошибка ${res.status}`);
-    err.data = data;
-    err.status = res.status;
-    throw err;
-  }
-  return data;
-}
+const api = createApiClient({
+  onUnauthorized: () => {
+    if (currentUser) clearSession();
+  },
+});
 
 function formatTime(iso) {
   if (!iso) return '';
@@ -150,7 +135,7 @@ function clearThumbCache() {
 }
 
 function clearSession() {
-  inMemoryToken = '';
+  clearToken();
   currentUser = null;
   currentChatId = null;
   currentChatInfo = null;
@@ -158,6 +143,9 @@ function clearSession() {
   replyToMsg = null;
   oldestLoadedId = null;
   hasMoreOlder = false;
+  loadedMessages = [];
+  windowEnd = null;
+  isSearchView = false;
   clearThumbCache();
   if (wsReconnectTimer) {
     clearTimeout(wsReconnectTimer);
@@ -238,11 +226,13 @@ function connectWs() {
     } catch {}
   }
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const qs = inMemoryToken ? `?token=${encodeURIComponent(inMemoryToken)}` : '';
+  const token = getToken();
+  const qs = token ? `?token=${encodeURIComponent(token)}` : '';
   ws = new WebSocket(`${proto}//${location.host}/ws${qs}`);
   ws.onopen = () => {
     wsReconnectAttempt = 0;
     wsStatusEl.classList.remove('off');
+    void flushOfflineQueue();
   };
   ws.onmessage = (evt) => {
     try {
@@ -301,8 +291,13 @@ async function initSession() {
       localStorage.setItem('krug_theme', currentUser.theme);
     }
     showApp();
+    offlineQueue = readOfflineQueue(localStorage, currentUser.id);
+    updateOfflineBanner();
     connectWs();
     await Promise.all([loadChats(), loadNotifications()]);
+    if (navigator.onLine && offlineQueue.length > 0) {
+      void flushOfflineQueue();
+    }
   } catch {
     clearSession();
   }
@@ -332,7 +327,7 @@ async function handleAuth(isRegister) {
         totp_code: totpCode || undefined,
       }),
     });
-    inMemoryToken = data.token;
+    setToken(data.token);
     pInput.value = '';
     totpInput.value = '';
     totpWrap.classList.add('hidden');
@@ -375,7 +370,7 @@ async function handleGoogleLogin() {
       method: 'POST',
       body: JSON.stringify({ idToken }),
     });
-    inMemoryToken = data.token;
+    setToken(data.token);
     await initSession();
   } catch (err) {
     firebaseClientAuthPromise = null;
@@ -516,6 +511,9 @@ async function selectChat(chatId) {
   currentChatId = chatId;
   oldestLoadedId = null;
   hasMoreOlder = false;
+  loadedMessages = [];
+  windowEnd = null;
+  isSearchView = false;
   appEl.classList.add('chat-open');
   mobileBackBtn.classList.add('visible');
   if (currentUser) {
@@ -546,7 +544,7 @@ async function markRead(messageIds) {
   } catch {}
 }
 
-function ensureOlderButton() {
+function ensureOlderButton(hiddenInMemory = 0) {
   let wrap = document.getElementById('loadOlderWrap');
   if (!wrap) {
     wrap = document.createElement('div');
@@ -555,42 +553,101 @@ function ensureOlderButton() {
     btn.id = 'loadOlderBtn';
     btn.type = 'button';
     btn.className = 'secondary sm';
-    btn.textContent = 'Показать ранние сообщения';
     btn.addEventListener('click', loadOlderMessages);
     wrap.appendChild(btn);
     messagesEl.prepend(wrap);
   }
-  wrap.style.display = hasMoreOlder ? 'flex' : 'none';
+  const btn = document.getElementById('loadOlderBtn');
+  if (btn) {
+    btn.textContent =
+      hiddenInMemory > 0
+        ? `Показать ранние сообщения (в памяти: ${hiddenInMemory})`
+        : 'Показать ранние сообщения';
+  }
+  wrap.style.display = hiddenInMemory > 0 || hasMoreOlder ? 'flex' : 'none';
+}
+
+function ensureNewerButton(hiddenNewer = 0) {
+  let wrap = document.getElementById('loadNewerWrap');
+  if (hiddenNewer <= 0) {
+    if (wrap) wrap.style.display = 'none';
+    return;
+  }
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'loadNewerWrap';
+    wrap.style.cssText = 'display:flex;justify-content:center;padding:.35rem 0';
+    const btn = document.createElement('button');
+    btn.id = 'loadNewerBtn';
+    btn.type = 'button';
+    btn.className = 'secondary sm';
+    btn.addEventListener('click', () => {
+      windowEnd = null;
+      renderMessageWindow({ scrollTo: 'bottom' });
+    });
+    wrap.appendChild(btn);
+    messagesEl.appendChild(wrap);
+  }
+  const btn = document.getElementById('loadNewerBtn');
+  if (btn) {
+    btn.textContent = `К последним сообщениям (скрыто: ${hiddenNewer})`;
+  }
+  wrap.style.display = 'flex';
+  messagesEl.appendChild(wrap);
+}
+
+function renderMessageWindow({ scrollTo = 'bottom', preserveScrollFromBottom = null } = {}) {
+  const win = computeMessageWindow(loadedMessages.length, windowEnd, DEFAULT_MESSAGE_WINDOW);
+  if (typeof performance !== 'undefined' && performance.mark) {
+    performance.mark('krug:renderMessages:start');
+  }
+  messagesEl.innerHTML = '';
+  ensureOlderButton(win.hiddenBefore);
+  const visibleRows = loadedMessages.slice(win.start, win.end);
+  const frag = document.createDocumentFragment();
+  for (const m of visibleRows) {
+    frag.appendChild(buildMessageElement(m));
+  }
+  messagesEl.appendChild(frag);
+  ensureNewerButton(win.hiddenAfter);
+  if (typeof performance !== 'undefined' && performance.mark && performance.measure) {
+    performance.mark('krug:renderMessages:end');
+    try {
+      const m = performance.measure('krug:renderMessages', 'krug:renderMessages:start', 'krug:renderMessages:end');
+      renderMetrics.messagesMs = m.duration;
+    } catch {}
+  }
+  if (preserveScrollFromBottom !== null) {
+    messagesEl.scrollTop = Math.max(0, messagesEl.scrollHeight - preserveScrollFromBottom);
+  } else if (scrollTo === 'bottom') {
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
 }
 
 async function loadMessages(chatId) {
   try {
+    isSearchView = false;
     const descRows = await api(`/chats/${chatId}/messages?order=desc&limit=50`);
+    if (chatId !== currentChatId || isSearchView) return;
     const rows = Array.isArray(descRows) ? descRows.slice().reverse() : [];
+    const fetchedIds = new Set(rows.map((r) => r.id));
+    const maxFetchedId = rows.length > 0 ? rows[rows.length - 1].id : 0;
+    const extraNewer = loadedMessages.filter(
+      (m) => m.chat_id === chatId && !fetchedIds.has(m.id) && m.id > maxFetchedId
+    );
+    loadedMessages = rows.concat(extraNewer);
+    windowEnd = null;
     hasMoreOlder = rows.length === 50;
-    oldestLoadedId = rows.length > 0 ? rows[0].id : null;
+    oldestLoadedId = loadedMessages.length > 0 ? loadedMessages[0].id : null;
 
-    if (typeof performance !== 'undefined' && performance.mark) {
-      performance.mark('krug:renderMessages:start');
-    }
-    messagesEl.innerHTML = '';
-    ensureOlderButton();
     const toMark = [];
     for (const m of rows) {
-      appendMessage(m);
       if (!m.read_at && currentUser && m.sender_id !== currentUser.id) {
         toMark.push(m.id);
       }
     }
-    if (typeof performance !== 'undefined' && performance.mark && performance.measure) {
-      performance.mark('krug:renderMessages:end');
-      try {
-        const m = performance.measure('krug:renderMessages', 'krug:renderMessages:start', 'krug:renderMessages:end');
-        renderMetrics.messagesMs = m.duration;
-      } catch {}
-    }
+    renderMessageWindow({ scrollTo: 'bottom' });
     if (toMark.length > 0) markRead(toMark);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
   } catch (err) {
     messagesEl.innerHTML = '';
     const e = document.createElement('div');
@@ -604,26 +661,30 @@ async function loadOlderMessages() {
   if (!currentChatId || !oldestLoadedId) return;
   try {
     const prevHeight = messagesEl.scrollHeight;
+    const curWin = computeMessageWindow(loadedMessages.length, windowEnd, DEFAULT_MESSAGE_WINDOW);
+    if (curWin.hiddenBefore > 0) {
+      const step = Math.floor(DEFAULT_MESSAGE_WINDOW / 2);
+      const nextEnd = Math.max(DEFAULT_MESSAGE_WINDOW, curWin.end - step);
+      windowEnd = nextEnd >= loadedMessages.length ? null : nextEnd;
+      renderMessageWindow({ preserveScrollFromBottom: prevHeight });
+      return;
+    }
+
     const descRows = await api(`/chats/${currentChatId}/messages?order=desc&limit=50&before_id=${oldestLoadedId}`);
     const rows = Array.isArray(descRows) ? descRows.slice().reverse() : [];
     hasMoreOlder = rows.length === 50;
     if (rows.length > 0) {
-      oldestLoadedId = rows[0].id;
-    }
-    ensureOlderButton();
-    const anchor = document.getElementById('loadOlderWrap');
-    let insertAfter = anchor;
-    for (const m of rows) {
-      if (document.querySelector(`[data-msg-id="${m.id}"]`)) continue;
-      const el = buildMessageElement(m);
-      if (insertAfter && insertAfter.parentNode === messagesEl) {
-        insertAfter.insertAdjacentElement('afterend', el);
-        insertAfter = el;
+      const existingIds = new Set(loadedMessages.map((m) => m.id));
+      const uniqueOlder = rows.filter((m) => !existingIds.has(m.id));
+      loadedMessages = uniqueOlder.concat(loadedMessages);
+      oldestLoadedId = loadedMessages[0].id;
+      if (loadedMessages.length > DEFAULT_MESSAGE_WINDOW) {
+        windowEnd = Math.min(loadedMessages.length, DEFAULT_MESSAGE_WINDOW);
       } else {
-        messagesEl.prepend(el);
+        windowEnd = null;
       }
     }
-    messagesEl.scrollTop = messagesEl.scrollHeight - prevHeight;
+    renderMessageWindow({ preserveScrollFromBottom: prevHeight });
   } catch (err) {
     showToast(err.message);
   }
@@ -631,7 +692,7 @@ async function loadOlderMessages() {
 
 async function fetchFileBlob(file, preview) {
   const res = await fetch(`/files/${file.id}?preview=${preview ? 1 : 0}`, {
-    headers: inMemoryToken ? { Authorization: `Bearer ${inMemoryToken}` } : {},
+    headers: getAuthHeaders(),
     credentials: 'same-origin',
   });
   if (!res.ok) throw new Error('Не удалось загрузить файл');
@@ -936,9 +997,36 @@ function buildMessageElement(m) {
 }
 
 function appendMessage(m) {
+  if (!isSearchView) {
+    if (!loadedMessages.some((item) => item.id === m.id)) {
+      loadedMessages.push(m);
+      if (oldestLoadedId === null || m.id < oldestLoadedId) {
+        oldestLoadedId = m.id;
+      }
+    }
+    if (windowEnd !== null) {
+      const win = computeMessageWindow(loadedMessages.length, windowEnd, DEFAULT_MESSAGE_WINDOW);
+      ensureNewerButton(win.hiddenAfter);
+      return;
+    }
+  }
   if (document.querySelector(`[data-msg-id="${m.id}"]`)) return;
   const div = buildMessageElement(m);
-  messagesEl.appendChild(div);
+  const newerWrap = document.getElementById('loadNewerWrap');
+  if (newerWrap && newerWrap.parentNode === messagesEl) {
+    newerWrap.insertAdjacentElement('beforebegin', div);
+  } else {
+    messagesEl.appendChild(div);
+  }
+  const renderedMsgs = messagesEl.querySelectorAll('.msg');
+  if (!isSearchView && renderedMsgs.length > DEFAULT_MESSAGE_WINDOW) {
+    const excess = renderedMsgs.length - DEFAULT_MESSAGE_WINDOW;
+    for (let i = 0; i < excess; i++) {
+      renderedMsgs[i].remove();
+    }
+    const win = computeMessageWindow(loadedMessages.length, windowEnd, DEFAULT_MESSAGE_WINDOW);
+    ensureOlderButton(win.hiddenBefore);
+  }
   messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
@@ -964,29 +1052,83 @@ async function sendPayload(payload) {
 }
 
 // Offline handling
-function updateOnlineState() {
+let offlineFlushPromise = null;
+
+function updateOfflineBanner() {
   const online = navigator.onLine;
-  offlineBanner.style.display = online ? 'none' : 'block';
-  if (online && offlineQueue.length > 0 && currentUser) {
-    const pending = [...offlineQueue];
-    offlineQueue = [];
-    Promise.all(
-      pending.map((item) =>
-        api(`/chats/${item.chatId}/messages`, {
+  if (!online) {
+    const queuedCount = offlineQueue.length;
+    offlineBanner.textContent =
+      queuedCount > 0
+        ? `Нет соединения с сервером — в очереди сообщений: ${queuedCount}`
+        : 'Нет соединения с сервером — сообщения будут отправлены при восстановлении сети';
+    offlineBanner.style.display = 'block';
+    return;
+  }
+  if (offlineQueue.length > 0 && currentUser) {
+    offlineBanner.textContent = `Отправка отложенных сообщений (${offlineQueue.length})…`;
+    offlineBanner.style.display = 'block';
+    return;
+  }
+  offlineBanner.style.display = 'none';
+}
+
+async function flushOfflineQueue() {
+  if (!currentUser || !navigator.onLine) return;
+  offlineQueue = readOfflineQueue(localStorage, currentUser.id);
+  if (offlineQueue.length === 0) {
+    updateOfflineBanner();
+    return;
+  }
+  if (offlineFlushPromise) return offlineFlushPromise;
+
+  const userId = currentUser.id;
+  offlineFlushPromise = (async () => {
+    const snapshot = [...offlineQueue];
+    const sentIds = [];
+    for (const item of snapshot) {
+      try {
+        await api(`/chats/${item.chatId}/messages`, {
           method: 'POST',
           body: JSON.stringify(item.payload),
-        })
-      )
-    )
-      .then(() => {
-        if (currentChatId) loadMessages(currentChatId);
+        });
+        sentIds.push(item.id);
+      } catch (err) {
+        // Drop permanent 4xx errors so invalid messages do not block the queue forever
+        if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
+          sentIds.push(item.id);
+        } else {
+          break;
+        }
+      }
+    }
+    if (sentIds.length > 0) {
+      offlineQueue = removeOfflineMessagesByIds(localStorage, userId, sentIds);
+      if (currentChatId) void loadMessages(currentChatId);
+      void loadChats();
+      if (offlineQueue.length === 0) {
         showToast('Отложенные сообщения отправлены');
-      })
-      .catch(() => {});
+      }
+    }
+    updateOfflineBanner();
+  })().finally(() => {
+    offlineFlushPromise = null;
+  });
+  return offlineFlushPromise;
+}
+
+function updateOnlineState() {
+  if (currentUser) {
+    offlineQueue = readOfflineQueue(localStorage, currentUser.id);
+  }
+  updateOfflineBanner();
+  if (navigator.onLine && offlineQueue.length > 0 && currentUser) {
+    void flushOfflineQueue();
   }
 }
 window.addEventListener('online', updateOnlineState);
 window.addEventListener('offline', updateOnlineState);
+updateOfflineBanner();
 
 // Listeners
 loginBtn.addEventListener('click', () => handleAuth(false));
@@ -1113,7 +1255,12 @@ composerForm.addEventListener('submit', async (e) => {
   replyBanner.style.display = 'none';
 
   if (!navigator.onLine) {
-    offlineQueue.push({ chatId: currentChatId, payload });
+    if (currentUser) {
+      offlineQueue = enqueueOfflineMessage(localStorage, currentUser.id, currentChatId, payload);
+    } else {
+      offlineQueue.push({ id: String(Date.now()), chatId: currentChatId, payload });
+    }
+    updateOfflineBanner();
     showToast('Сохранено в очередь до появления сети');
     return;
   }
@@ -1121,12 +1268,20 @@ composerForm.addEventListener('submit', async (e) => {
   try {
     await sendPayload(payload);
   } catch (err) {
-    msgInput.value = body;
-    if (currentUser) {
-      writeChatDraft(localStorage, currentUser.id, currentChatId, body);
-      renderChatList();
+    if (err && typeof err.status === 'number') {
+      msgInput.value = body;
+      if (currentUser) {
+        writeChatDraft(localStorage, currentUser.id, currentChatId, body);
+        renderChatList();
+      }
+      showToast(err.message);
+    } else if (currentUser) {
+      offlineQueue = enqueueOfflineMessage(localStorage, currentUser.id, currentChatId, payload);
+      updateOfflineBanner();
+      showToast('Сеть недоступна — сообщение сохранено в очередь');
+    } else {
+      showToast(err.message);
     }
-    showToast(err.message);
   }
 });
 
@@ -1148,7 +1303,7 @@ fileInput.addEventListener('change', async () => {
     const uploaded = await uploadFileWithProgress(
       `/files/upload?chat_id=${currentChatId}`,
       fd,
-      inMemoryToken,
+      getToken(),
       (pct) => {
         uploadProgressBar.style.width = `${pct}%`;
         uploadProgressLabel.textContent = `${file.name}: ${pct}%`;
@@ -1179,6 +1334,7 @@ msgSearchBtn.addEventListener('click', async () => {
   if (!currentChatId) return;
   const q = msgSearchInput.value.trim();
   if (!q) return loadMessages(currentChatId);
+  isSearchView = true;
   const res = await api(`/chats/${currentChatId}/messages/search?q=${encodeURIComponent(q)}`);
   messagesEl.innerHTML = '';
   for (const m of res.messages || []) appendMessage(m);
@@ -1636,7 +1792,7 @@ adminBtn.addEventListener('click', async () => {
       exportBtn.textContent = 'Экспорт аудита';
       exportBtn.addEventListener('click', async () => {
         const res = await fetch('/admin/audit/export', {
-          headers: inMemoryToken ? { Authorization: `Bearer ${inMemoryToken}` } : {},
+          headers: getAuthHeaders(),
           credentials: 'same-origin',
         });
         const blob = await res.blob();

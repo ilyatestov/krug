@@ -191,3 +191,85 @@ export function writeChatDraft(storage, userId, chatId, text) {
     }
   } catch {}
 }
+
+export function getOfflineQueueStorageKey(userId) {
+  return `krug_offline_queue_${userId}`;
+}
+
+export function readOfflineQueue(storage, userId) {
+  if (!storage || !userId) return [];
+  try {
+    const raw = storage.getItem(getOfflineQueueStorageKey(userId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item) =>
+        item &&
+        typeof item === 'object' &&
+        Number.isFinite(Number(item.chatId)) &&
+        item.payload &&
+        typeof item.payload.body === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function writeOfflineQueue(storage, userId, items) {
+  if (!storage || !userId) return;
+  const key = getOfflineQueueStorageKey(userId);
+  try {
+    const normalized = Array.isArray(items) ? items.slice(-100) : [];
+    if (normalized.length === 0) {
+      storage.removeItem(key);
+    } else {
+      storage.setItem(key, JSON.stringify(normalized));
+    }
+  } catch {}
+}
+
+export function enqueueOfflineMessage(storage, userId, chatId, payload) {
+  if (!storage || !userId || !chatId || !payload) return [];
+  const queue = readOfflineQueue(storage, userId);
+  const item = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    chatId: Number(chatId),
+    payload,
+    createdAt: new Date().toISOString(),
+  };
+  queue.push(item);
+  writeOfflineQueue(storage, userId, queue);
+  return readOfflineQueue(storage, userId);
+}
+
+export function removeOfflineMessagesByIds(storage, userId, ids) {
+  if (!storage || !userId) return [];
+  const idSet = new Set(Array.isArray(ids) ? ids : []);
+  const next = readOfflineQueue(storage, userId).filter((item) => !idSet.has(item.id));
+  writeOfflineQueue(storage, userId, next);
+  return next;
+}
+
+export const DEFAULT_MESSAGE_WINDOW = 80;
+
+export function computeMessageWindow(totalCount, endIndex = null, windowSize = DEFAULT_MESSAGE_WINDOW) {
+  const total = Math.max(0, Math.floor(Number(totalCount) || 0));
+  const size = Math.max(1, Math.floor(Number(windowSize) || DEFAULT_MESSAGE_WINDOW));
+  if (total === 0) {
+    return { start: 0, end: 0, total: 0, hiddenBefore: 0, hiddenAfter: 0 };
+  }
+  const minEnd = Math.min(size, total);
+  const clampedEnd =
+    endIndex === null || endIndex === undefined
+      ? total
+      : Math.min(total, Math.max(minEnd, Math.floor(Number(endIndex) || total)));
+  const start = Math.max(0, clampedEnd - size);
+  return {
+    start,
+    end: clampedEnd,
+    total,
+    hiddenBefore: start,
+    hiddenAfter: Math.max(0, total - clampedEnd),
+  };
+}

@@ -16,8 +16,9 @@ import {
   schedulePersistenceFlush,
 } from './backup.ts';
 import { cacheClear, flushWriteBehind } from './cache.ts';
-import { syncNotification, syncUser } from './db/repository.ts';
+import { isDbPersistenceActive, queryAuditLogFromDb, syncNotification, syncUser } from './db/repository.ts';
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
+import { getSmtpDeliveryHistory } from './mailer.ts';
 import { db, nowIso } from './store.ts';
 
 export const usersRouter = Router();
@@ -349,9 +350,16 @@ usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, (req: Authent
   res.json({ revoked: count });
 });
 
-usersRouter.get('/admin/audit', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.get('/admin/audit', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 100)));
   const filterUserId = req.query.user_id !== undefined ? Number(req.query.user_id) : undefined;
+  if (isDbPersistenceActive()) {
+    const dbEntries = await queryAuditLogFromDb({ limit, userId: filterUserId });
+    if (dbEntries !== null) {
+      res.json({ entries: dbEntries });
+      return;
+    }
+  }
   res.json({ entries: recentAudit(limit, filterUserId) });
 });
 
@@ -426,4 +434,9 @@ usersRouter.post('/admin/backup/restore', requireAdmin, (req: AuthenticatedReque
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка восстановления' });
   }
+});
+
+usersRouter.get('/admin/smtp-deliveries', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+  res.json({ deliveries: getSmtpDeliveryHistory(limit) });
 });

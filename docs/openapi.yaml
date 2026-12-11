@@ -1,0 +1,632 @@
+openapi: 3.1.0
+info:
+  title: Круг — Chat Server API
+  version: 1.0.0
+  description: >
+    Командный и корпоративный чат реального времени «Круг» (Node.js / Express 5 / WebSocket / GraphQL / PWA).
+    Поддерживает локальную автономную персистентность ($0 SQLite + JSON snapshots), RFC 6238 TOTP 2FA,
+    AES-256-GCM шифрование вложений, RFC 8291 Web Push, вебхуки с ретраями и Prometheus-метрики.
+servers:
+  - url: /
+    description: Текущий инстанс сервера Круг
+tags:
+  - name: System
+    description: Проверка состояния, документация и метрики
+  - name: Auth
+    description: Регистрация, вход, сессии, TOTP 2FA и OAuth
+  - name: Chats
+    description: Чаты, сообщения, cursor-пагинация, реакции, закрепление, пересылка
+  - name: Files
+    description: Загрузка, шифрование, квоты, предпросмотр и retention вложений
+  - name: Users
+    description: Профиль, приватность, присутствие, уведомления, Web Push и группы
+  - name: Webhooks
+    description: Вебхуки (Generic, Slack, Telegram) и история доставки
+  - name: Admin
+    description: Администрирование, аудит, кэш, резервные копии и очередь SMTP
+  - name: GraphQL
+    description: GraphQL API для запросов и мутаций
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque-or-firebase-jwt
+    cookieSession:
+      type: apiKey
+      in: cookie
+      name: krug_session
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+        two_factor_required:
+          type: boolean
+    UserSummary:
+      type: object
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        role:
+          type: string
+          enum: [member, moderator, admin]
+    Message:
+      type: object
+      properties:
+        id:
+          type: integer
+        chat_id:
+          type: integer
+        sender_id:
+          type: integer
+        sender_username:
+          type: string
+        body:
+          type: string
+        msg_type:
+          type: string
+          enum: [text, file, media, system]
+        file_id:
+          type: [integer, "null"]
+        reply_to:
+          type: [integer, "null"]
+        forwarded_from:
+          type: [integer, "null"]
+        created_at:
+          type: string
+          format: date-time
+        edited_at:
+          type: [string, "null"]
+          format: date-time
+        read_at:
+          type: [string, "null"]
+          format: date-time
+    FileInfo:
+      type: object
+      properties:
+        id:
+          type: integer
+        filename:
+          type: string
+        mime_type:
+          type: string
+        size:
+          type: integer
+        stored_size:
+          type: integer
+        compressed:
+          type: boolean
+        encrypted:
+          type: boolean
+        key_id:
+          type: string
+        checksum:
+          type: string
+        chat_id:
+          type: [integer, "null"]
+        storage_driver:
+          type: string
+
+paths:
+  /health:
+    get:
+      tags: [System]
+      summary: Проверка работоспособности сервера
+      responses:
+        "200":
+          description: Сервер работает
+  /api:
+    get:
+      tags: [System]
+      summary: Приветствие и статус API
+      responses:
+        "200":
+          description: Информационное сообщение API
+  /openapi.yaml:
+    get:
+      tags: [System]
+      summary: Получить спецификацию OpenAPI 3.1 в формате YAML
+      responses:
+        "200":
+          description: OpenAPI YAML документ
+  /api/docs:
+    get:
+      tags: [System]
+      summary: Веб-интерфейс документации API
+      responses:
+        "200":
+          description: HTML-страница просмотра OpenAPI-контрактов
+  /metrics:
+    get:
+      tags: [System]
+      summary: JSON-метрики производительности и кэша
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Снимок метрик и кэша
+        "403":
+          description: Требуются права администратора
+  /metrics/prometheus:
+    get:
+      tags: [System]
+      summary: Метрики в формате Prometheus text/plain
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Метрики Prometheus (version=0.0.4)
+
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Регистрация нового пользователя
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                email:
+                  type: string
+                  format: email
+      responses:
+        "200":
+          description: Пользователь создан
+        "400":
+          description: Ошибка валидации или дубликат имени
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Вход по логину и паролю (с поддержкой TOTP 2FA)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                totp_code:
+                  type: string
+      responses:
+        "200":
+          description: Токен сессии и HttpOnly cookie krug_session
+        "401":
+          description: Неверные учетные данные или требуется 2FA
+        "429":
+          description: Превышен лимит попыток входа
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Завершение текущей сессии
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Выход выполнен
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Профиль текущего пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Данные текущего пользователя
+  /auth/claim-admin:
+    post:
+      tags: [Auth]
+      summary: Назначение прав администратора
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Роль admin назначена
+        "403":
+          description: Неверный пароль или запрещено при наличии пользователей
+  /auth/sessions:
+    get:
+      tags: [Auth]
+      summary: Список активных сессий пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Активные сессии
+  /auth/sessions/{session_id}:
+    delete:
+      tags: [Auth]
+      summary: Отзыв конкретной сессии
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Сессия завершена
+  /auth/2fa/setup:
+    post:
+      tags: [Auth]
+      summary: Генерация TOTP-секрета и otpauth URI
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Секрет и URI для authenticator-приложений
+  /auth/2fa/enable:
+    post:
+      tags: [Auth]
+      summary: Активация TOTP 2FA по 6-значному коду
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: 2FA включена
+  /auth/2fa/disable:
+    post:
+      tags: [Auth]
+      summary: Отключение TOTP 2FA (подтверждение паролем или кодом)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: 2FA отключена
+  /auth/oauth/providers:
+    get:
+      tags: [Auth]
+      summary: Доступные OAuth/OIDC провайдеры
+      responses:
+        "200":
+          description: Список провайдеров
+  /auth/oauth/{provider}/callback:
+    get:
+      tags: [Auth]
+      summary: Обработка OAuth callback (302 / для браузера или JSON для API)
+      parameters:
+        - name: provider
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "302":
+          description: Редирект в веб-приложение с HttpOnly cookie
+        "200":
+          description: JSON с токеном сессии
+
+  /chats/:
+    get:
+      tags: [Chats]
+      summary: Список чатов текущего пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Массив чатов с последними сообщениями и непрочитанными
+    post:
+      tags: [Chats]
+      summary: Создание личного, группового чата или канала
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Чат создан
+  /chats/{chat_id}:
+    get:
+      tags: [Chats]
+      summary: Детальная информация о чате и закрепленном сообщении
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Карточка чата
+  /chats/{chat_id}/messages:
+    get:
+      tags: [Chats]
+      summary: История сообщений с cursor (before_id/after_id) и page-пагинацией
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: before_id
+          in: query
+          schema:
+            type: integer
+        - name: after_id
+          in: query
+          schema:
+            type: integer
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Список сообщений и метаданные has_more
+    post:
+      tags: [Chats]
+      summary: Отправка сообщения в чат
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Отправленное сообщение
+  /chats/{chat_id}/pin:
+    post:
+      tags: [Chats]
+      summary: Закрепление или открепление сообщения в чате
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Обновленное закрепленное сообщение
+  /chats/{chat_id}/mute:
+    post:
+      tags: [Chats]
+      summary: Включение или отключение уведомлений для чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Статус mute
+  /chats/{chat_id}/messages/{message_id}/forward:
+    post:
+      tags: [Chats]
+      summary: Пересылка сообщения и вложений в другой чат
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: message_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Созданное пересланное сообщение
+
+  /files/upload:
+    post:
+      tags: [Files]
+      summary: Загрузка, проверка magic bytes и шифрование файла (AES-256-GCM)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Метаданные загруженного файла
+        "413":
+          description: Превышен максимальный размер или квота хранилища
+  /files/quota:
+    get:
+      tags: [Files]
+      summary: Текущее использование и квоты хранилища пользователя и чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Использованные байты и лимиты квот
+  /files/cleanup:
+    post:
+      tags: [Files]
+      summary: Ручной запуск очистки истекших по TTL вложений
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Количество удаленных файлов
+  /files/rotate-keys:
+    post:
+      tags: [Files]
+      summary: Перешифровка вложений на активный ключ из кольца шифрования (админ)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                target_key_id:
+                  type: string
+      responses:
+        "200":
+          description: Количество перешифрованных и пропущенных файлов
+        "400":
+          description: Указанный ключ отсутствует в конфигурации
+  /files/{file_id}:
+    get:
+      tags: [Files]
+      summary: Скачивание или безопасный предпросмотр (?preview=1) с ETag/304
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: file_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: preview
+          in: query
+          schema:
+            type: integer
+            enum: [0, 1]
+      responses:
+        "200":
+          description: Расшифрованное содержимое файла
+        "304":
+          description: Не изменялось (совпал ETag)
+
+  /users:
+    get:
+      tags: [Users]
+      summary: Поиск и каталог активных пользователей
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Список пользователей
+  /users/me/push-subscribe:
+    post:
+      tags: [Users]
+      summary: Регистрация подписки Web Push (VAPID)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Подписка сохранена
+    delete:
+      tags: [Users]
+      summary: Удаление подписки Web Push
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Подписка удалена
+
+  /webhooks:
+    get:
+      tags: [Webhooks]
+      summary: Список зарегистрированных вебхуков (админ)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Список вебхуков
+    post:
+      tags: [Webhooks]
+      summary: Создание вебхука (generic, slack, telegram) с SSRF-защитой
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Вебхук создан
+
+  /graphql:
+    post:
+      tags: [GraphQL]
+      summary: Выполнение GraphQL-запросов и мутаций (me, chats, messages, sendMessage)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Ответ GraphQL
+
+  /admin/stats:
+    get:
+      tags: [Admin]
+      summary: Сводная статистика пользователей, чатов, сообщений и файлов
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Статистика системы
+  /admin/smtp-deliveries:
+    get:
+      tags: [Admin]
+      summary: История и статусы очереди доставки SMTP-писем
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Журнал доставок SMTP
+  /admin/backup:
+    post:
+      tags: [Admin]
+      summary: Создание снимка состояния на диск
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Информация о сохраненном снимке

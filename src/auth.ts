@@ -256,6 +256,10 @@ function clearSessionCookie(req: Request, res: Response): void {
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+function getSessionCacheKey(tokenHashValue: string): string {
+  return makeKey('session', tokenHashValue);
+}
+
 export function createSession(userId: number, ipAddress = '', userAgent = ''): string {
   const token = generateToken();
   const th = tokenHash(token);
@@ -273,7 +277,7 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
     user_agent: ua,
   });
   db.sessionsByTokenHash.set(th, id);
-  cacheSet(makeKey('session', th), { user_id: userId, expires_at: expiresAt }, SESSION_TTL_MINUTES * 60);
+  cacheSet(getSessionCacheKey(th), { user_id: userId, expires_at: expiresAt }, SESSION_TTL_MINUTES * 60);
   syncSession(id, userId, th, expiresAt, ipAddress, ua);
   return token;
 }
@@ -285,7 +289,7 @@ export function pruneExpiredSessions(): number {
     if (session.expires_at <= now) {
       db.sessions.delete(id);
       db.sessionsByTokenHash.delete(session.token_hash);
-      cacheDelete(makeKey('session', session.token_hash));
+      cacheDelete(getSessionCacheKey(session.token_hash));
       deleteSessionInDb(session.token_hash);
       removed += 1;
     }
@@ -296,9 +300,13 @@ export function pruneExpiredSessions(): number {
 export function validateSession(token: string): number | null {
   if (!token) return null;
   const th = tokenHash(token);
-  const cached = cacheGet<{ user_id: number; expires_at: number }>(makeKey('session', th));
+  const cached = cacheGet<{ user_id: number; expires_at: number }>(getSessionCacheKey(th));
   if (cached && cached.expires_at > Date.now()) {
-    return cached.user_id;
+    const user = db.users.get(cached.user_id);
+    if (!user || user.is_active) {
+      return cached.user_id;
+    }
+    return null;
   }
 
   pruneExpiredSessions();
@@ -315,16 +323,50 @@ export function validateSession(token: string): number | null {
   }
 
   cacheSet(
-    makeKey('session', th),
+    getSessionCacheKey(th),
     { user_id: session.user_id, expires_at: session.expires_at },
     SESSION_TTL_MINUTES * 60
   );
   return session.user_id;
 }
 
+export async function validateSessionAsync(token: string): Promise<number | null> {
+  const local = validateSession(token);
+  if (local !== null) return local;
+  if (!token) return null;
+
+  const client = getRedisClient();
+  if (!client) return null;
+
+  const th = tokenHash(token);
+  const cacheKey = getSessionCacheKey(th);
+  try {
+    const raw = await client.get(cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { user_id?: number; expires_at?: number };
+    if (!parsed || typeof parsed.user_id !== 'number' || typeof parsed.expires_at !== 'number') {
+      return null;
+    }
+    const remainingMs = parsed.expires_at - Date.now();
+    if (remainingMs <= 0) {
+      void client.del(cacheKey).catch(() => {});
+      return null;
+    }
+    const user = db.users.get(parsed.user_id);
+    if (user && !user.is_active) {
+      return null;
+    }
+    const ttlSeconds = Math.max(1, Math.floor(remainingMs / 1000));
+    cacheSet(cacheKey, { user_id: parsed.user_id, expires_at: parsed.expires_at }, ttlSeconds);
+    return parsed.user_id;
+  } catch {
+    return null;
+  }
+}
+
 export function destroySession(token: string): boolean {
   const th = tokenHash(token);
-  cacheDelete(makeKey('session', th));
+  cacheDelete(getSessionCacheKey(th));
   deleteSessionInDb(th);
   const sessionId = db.sessionsByTokenHash.get(th);
   if (!sessionId) return false;
@@ -336,7 +378,7 @@ export function destroyUserSessions(userId: number): number {
   let count = 0;
   for (const [id, s] of db.sessions.entries()) {
     if (s.user_id === userId) {
-      cacheDelete(makeKey('session', s.token_hash));
+      cacheDelete(getSessionCacheKey(s.token_hash));
       db.sessionsByTokenHash.delete(s.token_hash);
       db.sessions.delete(id);
       count += 1;
@@ -395,7 +437,7 @@ export async function requireUser(req: AuthenticatedRequest, res: Response, next
 
   if (source === 'cookie' && !isSameOriginMutationAllowed(req)) {
     const csrfHeader = String(req.headers['x-csrf-token'] || '');
-    const uid = validateSession(token);
+    const uid = await validateSessionAsync(token);
     if (!uid || !verifyCsrfToken(uid, csrfHeader)) {
       logSecurityEvent('csrf_blocked', `path=${req.path}`, uid, req.ip || '');
       res.status(403).json({ detail: 'CSRF проверка не пройдена' });
@@ -403,7 +445,7 @@ export async function requireUser(req: AuthenticatedRequest, res: Response, next
     }
   }
 
-  let userId = validateSession(token);
+  let userId = await validateSessionAsync(token);
   if (userId === null && source === 'bearer' && token.split('.').length === 3) {
     try {
       const decoded = await adminAuth.verifyIdToken(token);

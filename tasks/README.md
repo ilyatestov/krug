@@ -13,10 +13,12 @@
 - `23`: OAuth 2.0 / OIDC / Firebase Google Sign-In, Web Push VAPID, SMTP и Slack/Telegram вебхуки — **выполнено**
 - `24`: `Dockerfile`, `docker-compose.yml`, GitHub Actions CI, Dependabot, Playwright E2E и coverage — **выполнено**
 
-## Следующий этап развития и оптимизации (Задачи 25–29)
+## Завершенный этап развития и оптимизации (Задачи 25–29)
 
-- `task_25_async_auth_and_sql_pagination.md` — Неблокирующая криптография (`pbkdf2`/`scrypt`) и прямая SQL-пагинация без полной загрузки в RAM
-- `task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, RFC 8291 Web Push и очереди доставки вебхуков/почты
-- `task_27_security_hardening_and_media.md` — Magic bytes для файлов, потоковое шифрование, валидация продакшн-секретов и OAuth UX
-- `task_28_frontend_architecture_and_ux.md` — Модуляризация фронтенда, виртуализация сообщений, Markdown, pin/forward/mute и офлайн-очередь
-- `task_29_observability_and_dx.md` — Prometheus-метрики, OpenAPI 3.1, `package-lock.json` и расширенный CI/CD с Playwright и Docker
+Задачи `25`–`29` также полностью реализованы, покрыты автотестами (`tests/block5.test.ts`–`tests/block9.test.ts`) и проверены:
+
+- `task_25_async_auth_and_sql_pagination.md` — Неблокирующая криптография (`pbkdf2`) и прямая SQL-пагинация PostgreSQL (`before_id`/`after_id`, `queryChatMessagesFromDb`, `queryAuditLogFromDb`) — **выполнено**
+- `task_26_realtime_reliability_and_queues.md` — Reconnect Redis, WS heartbeat, RFC 8291 Web Push, общий Redis lookup сессий и очереди ретраев вебхуков/SMTP — **выполнено**
+- `task_27_security_hardening_and_media.md` — Magic bytes, потоковое disk-backed шифрование и расшифровка, кольцо ключей и ротация (`POST /files/rotate-keys`), квоты, retention и OAuth UX — **выполнено**
+- `task_28_frontend_architecture_and_ux.md` — Нативные ES-модули (`api.js`, `format.js`, `ui.js`, `app.js`), оконная виртуализация сообщений, Markdown, pin/forward/mute и офлайн-очередь PWA — **выполнено**
+- `task_29_observability_and_dx.md` — Prometheus-метрики (`/metrics/prometheus`), OpenAPI 3.1 (`/openapi.yaml`, `/api/docs`), `package-lock.json` и CI с Playwright и Docker — **выполнено**

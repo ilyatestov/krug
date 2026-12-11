@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
-import { validateSession } from './auth.ts';
+import { validateSession, validateSessionAsync } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
@@ -189,36 +189,15 @@ export function attachWebSocket(server: HttpServer): void {
     ws.on('error', () => {
       // Swallow socket-level protocol/payload errors so oversized frames do not crash the process
     });
-    ws.on('pong', () => {
-      aliveSockets.add(ws);
-      const uid = socketUserIds.get(ws);
-      if (uid) setPresence(uid, true);
-    });
 
     const url = new URL(req.url || '/ws', 'http://localhost');
     const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
-    const userId = validateSession(token);
 
-    if (userId === null) {
-      ws.close(4401, 'Требуется валидный токен');
-      return;
-    }
+    const earlyMessages: Array<Buffer | ArrayBuffer | Buffer[]> = [];
+    let resolvedUserId: number | null = validateSession(token);
+    let initialized = false;
 
-    socketUserIds.set(ws, userId);
-    let sockets = activeConnections.get(userId);
-    const first = !sockets || sockets.size === 0;
-    if (!sockets) {
-      sockets = new Set();
-      activeConnections.set(userId, sockets);
-    }
-    sockets.add(ws);
-    if (first) {
-      setPresence(userId, true);
-    }
-
-    ws.send(JSON.stringify({ event: 'connected', user_id: userId, instance_id: INSTANCE_ID }));
-
-    ws.on('message', (raw) => {
+    const handleInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
       let data: { event?: string; chat_id?: number; message_ids?: number[] };
       try {
         data = JSON.parse(raw.toString());
@@ -283,17 +262,75 @@ export function attachWebSocket(server: HttpServer): void {
       } else {
         ws.send(JSON.stringify({ event: 'error', detail: `Неизвестное событие: ${data.event}` }));
       }
+    };
+
+    const activateConnection = (userId: number) => {
+      if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) return;
+      initialized = true;
+      resolvedUserId = userId;
+      socketUserIds.set(ws, userId);
+      let sockets = activeConnections.get(userId);
+      const first = !sockets || sockets.size === 0;
+      if (!sockets) {
+        sockets = new Set();
+        activeConnections.set(userId, sockets);
+      }
+      sockets.add(ws);
+      if (first) {
+        setPresence(userId, true);
+      }
+
+      ws.send(JSON.stringify({ event: 'connected', user_id: userId, instance_id: INSTANCE_ID }));
+      while (earlyMessages.length > 0) {
+        const buffered = earlyMessages.shift();
+        if (buffered !== undefined) {
+          handleInboundMessage(buffered, userId);
+        }
+      }
+    };
+
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+      const uid = socketUserIds.get(ws);
+      if (uid) setPresence(uid, true);
+    });
+
+    ws.on('message', (raw) => {
+      if (!initialized || resolvedUserId === null) {
+        earlyMessages.push(raw);
+        return;
+      }
+      handleInboundMessage(raw, resolvedUserId);
     });
 
     ws.on('close', () => {
-      const userSockets = activeConnections.get(userId);
+      if (resolvedUserId === null) return;
+      const userSockets = activeConnections.get(resolvedUserId);
       if (userSockets) {
         userSockets.delete(ws);
         if (userSockets.size === 0) {
-          activeConnections.delete(userId);
-          setPresence(userId, false);
+          activeConnections.delete(resolvedUserId);
+          setPresence(resolvedUserId, false);
         }
       }
+    });
+
+    if (resolvedUserId !== null) {
+      activateConnection(resolvedUserId);
+      return;
+    }
+
+    if (!getRedisClient() || !token) {
+      ws.close(4401, 'Требуется валидный токен');
+      return;
+    }
+
+    void validateSessionAsync(token).then((uid) => {
+      if (uid === null) {
+        ws.close(4401, 'Требуется валидный токен');
+        return;
+      }
+      activateConnection(uid);
     });
   });
 }

@@ -62,6 +62,7 @@ export const chats = pgTable('chats', {
   topic: text('topic'),
   isPrivate: integer('is_private').notNull().default(0),
   isArchived: integer('is_archived').notNull().default(0),
+  pinnedMessageId: integer('pinned_message_id'),
   createdBy: integer('created_by')
     .notNull()
     .references(() => users.id),
@@ -80,6 +81,7 @@ export const chatMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     role: text('role').notNull().default('member'),
+    muted: integer('muted').notNull().default(0),
     joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
     lastReadAt: timestamp('last_read_at', { withTimezone: true }),
   },
@@ -103,6 +105,7 @@ export const files = pgTable(
     storedSize: integer('stored_size').notNull(),
     compressed: boolean('compressed').notNull().default(false),
     encrypted: boolean('encrypted').notNull().default(true),
+    keyId: text('key_id').notNull().default('v1'),
     ivB64: text('iv_b64').notNull(),
     authTagB64: text('auth_tag_b64').notNull(),
     checksum: text('checksum').notNull(),
@@ -129,6 +132,7 @@ export const messages = pgTable(
     msgType: text('msg_type').notNull().default('text'),
     fileId: integer('file_id').references(() => files.id, { onDelete: 'set null' }),
     replyTo: integer('reply_to'),
+    forwardedFrom: integer('forwarded_from'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     editedAt: timestamp('edited_at', { withTimezone: true }),
     readAt: timestamp('read_at', { withTimezone: true }),

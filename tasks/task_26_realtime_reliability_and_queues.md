@@ -8,6 +8,6 @@
 - [x] Внедрить серверный WebSocket heartbeat (`ws.ping()` каждые 30 сек, Блок 2) и распределенный `presence` с TTL 90 сек в Redis в `src/ws.ts` (Блок 6)
 - [x] Доработать Web Push (`src/push.ts`, `src/db/repository.ts`): загрузка и удаление подписок в PostgreSQL (`loadPushSubscriptionsFromDb`, `deletePushSubscriptionInDb`), а также шифрование payload по стандарту RFC 8291 (`aes128gcm`: ECDH + HKDF-SHA256 + AES-128-GCM)
 - [x] Добавить фоновый механизм ретраев доставки вебхуков с экспоненциальным backoff при сбоях сети и HTTP 5xx/429/408 (`src/webhooks.ts`)
-- [ ] Добавить очередь с ретраями и хранением статусов для отправки SMTP-писем (`src/mailer.ts`) и общий lookup сессий между инстансами в Redis
+- [x] Добавить очередь с ретраями и хранением статусов для отправки SMTP-писем (`src/mailer.ts`, `GET /admin/smtp-deliveries`) и общий lookup сессий между инстансами в Redis (`src/auth.ts`, `src/ws.ts`)
 
-## Статус: ВЫПОЛНЕНО В ОСНОВНОЙ ЧАСТИ (Блок 6)
+## Статус: ВЫПОЛНЕНО (Блоки 6 и 8)

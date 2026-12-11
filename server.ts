@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +15,11 @@ import {
 import { cacheStats } from './src/cache.ts';
 import { chatRouter } from './src/chat.ts';
 import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
-import { filesRouter, validateProductionEncryptionConfig } from './src/files.ts';
+import {
+  filesRouter,
+  startFileRetentionScheduler,
+  validateProductionEncryptionConfig,
+} from './src/files.ts';
 import { graphqlRouter } from './src/graphql.ts';
 import { logAction, metricsCollector } from './src/logging.ts';
 import { oauthRouter } from './src/oauth.ts';
@@ -150,7 +155,110 @@ export function createApp() {
   });
 
   app.get('/api', (_req: Request, res: Response) => {
-    res.json({ message: 'Добро пожаловать в API чат-сервера Круг' });
+    res.json({ message: 'Добро пожаловать в API чат-сервера Круг', docs: '/api/docs', openapi: '/openapi.yaml' });
+  });
+
+  app.get('/openapi.yaml', (_req: Request, res: Response) => {
+    const specPath = path.join(__dirname, 'docs', 'openapi.yaml');
+    if (!fs.existsSync(specPath)) {
+      res.status(404).json({ detail: 'OpenAPI спецификация не найдена' });
+      return;
+    }
+    res.setHeader('Content-Type', 'application/yaml; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=60');
+    res.sendFile(specPath);
+  });
+
+  app.get('/api/docs', (_req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Круг — API Docs (OpenAPI 3.1)</title>
+<style>
+  :root{color-scheme:light dark}
+  body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;line-height:1.5}
+  header{background:#1e293b;border-bottom:1px solid #334155;padding:1rem 1.5rem;display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}
+  a{color:#93c5fd;text-decoration:none}
+  a:hover{text-decoration:underline}
+  main{max-width:960px;margin:1.5rem auto;padding:0 1rem}
+  .toolbar{display:flex;gap:.6rem;flex-wrap:wrap;margin-bottom:1rem}
+  .btn{background:#4a6cf7;color:#fff;padding:.45rem .85rem;border-radius:6px;font-size:.9rem;border:none;cursor:pointer;display:inline-block}
+  .btn.sec{background:#334155}
+  .endpoint{background:#1e293b;border:1px solid #334155;border-radius:8px;padding:.7rem .95rem;margin-bottom:.55rem;display:flex;justify-content:space-between;align-items:center;gap:.75rem;flex-wrap:wrap}
+  .method{font-family:ui-monospace,monospace;font-weight:700;font-size:.78rem;padding:.2rem .45rem;border-radius:4px;min-width:54px;text-align:center}
+  .GET{background:#065f46;color:#d1fae5}.POST{background:#1d4ed8;color:#dbeafe}.PUT{background:#b45309;color:#fef3c7}.DELETE{background:#991b1b;color:#fee2e2}
+  .path{font-family:ui-monospace,monospace;font-size:.92rem;color:#f8fafc}
+  .desc{color:#94a3b8;font-size:.86rem}
+  pre{background:#020617;border:1px solid #1e293b;border-radius:8px;padding:1rem;overflow:auto;font-size:.82rem;max-height:60vh}
+</style>
+</head>
+<body>
+<header>
+  <div><strong>Круг API Docs</strong> · OpenAPI 3.1.0</div>
+  <div><a href="/">← Вернуться в чат</a></div>
+</header>
+<main>
+  <div class="toolbar">
+    <a class="btn" href="/openapi.yaml" target="_blank" rel="noopener">Скачать /openapi.yaml</a>
+    <a class="btn sec" href="/health" target="_blank" rel="noopener">GET /health</a>
+    <a class="btn sec" href="/api" target="_blank" rel="noopener">GET /api</a>
+  </div>
+  <div id="endpoints">Загрузка спецификации…</div>
+  <h3>Исходник OpenAPI 3.1 (YAML)</h3>
+  <pre id="yamlView"></pre>
+</main>
+<script>
+fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
+  document.getElementById('yamlView').textContent = yaml;
+  const list = document.getElementById('endpoints');
+  const lines = yaml.split(/\\r?\\n/);
+  let inPaths = false;
+  let currentPath = '';
+  let currentMethod = '';
+  const items = [];
+  for (const line of lines) {
+    if (/^paths:\\s*$/.test(line)) { inPaths = true; continue; }
+    if (inPaths && /^\\S/.test(line)) break;
+    if (!inPaths) continue;
+    const pMatch = /^  (\\/[^:]*):\\s*$/.exec(line);
+    if (pMatch) { currentPath = pMatch[1]; currentMethod = ''; continue; }
+    const mMatch = /^    (get|post|put|delete|patch):\\s*$/.exec(line);
+    if (mMatch) { currentMethod = mMatch[1].toUpperCase(); continue; }
+    const sMatch = /^      summary:\\s*(.+)$/.exec(line);
+    if (sMatch && currentPath && currentMethod) {
+      items.push({ method: currentMethod, path: currentPath, summary: sMatch[1] });
+    }
+  }
+  list.innerHTML = '';
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'endpoint';
+    const left = document.createElement('div');
+    left.style.display = 'flex';
+    left.style.alignItems = 'center';
+    left.style.gap = '.65rem';
+    const badge = document.createElement('span');
+    badge.className = 'method ' + item.method;
+    badge.textContent = item.method;
+    const pathEl = document.createElement('span');
+    pathEl.className = 'path';
+    pathEl.textContent = item.path;
+    left.append(badge, pathEl);
+    const desc = document.createElement('span');
+    desc.className = 'desc';
+    desc.textContent = item.summary;
+    row.append(left, desc);
+    list.appendChild(row);
+  }
+}).catch(() => {
+  document.getElementById('endpoints').textContent = 'Не удалось загрузить /openapi.yaml';
+});
+</script>
+</body>
+</html>`);
   });
 
   app.get('/metrics', requireAdmin, (_req: Request, res: Response) => {
@@ -199,14 +307,43 @@ export function createApp() {
   return app;
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
-if (isMain) {
-  const PORT = Number(process.env.PORT || 3000);
-  const HOST = process.env.HOST || '0.0.0.0';
+function isMainEntry(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const resolvedEntry = path.resolve(entry);
+  if (resolvedEntry === __filename) return true;
+  try {
+    return fs.realpathSync(resolvedEntry) === fs.realpathSync(__filename);
+  } catch {
+    return false;
+  }
+}
+
+function resolveListenPort(raw: string | undefined): number {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return 3000;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 65535 ? parsed : 3000;
+}
+
+function resolveListenHost(raw: string | undefined): string {
+  const trimmed = String(raw || '').trim();
+  return trimmed || '0.0.0.0';
+}
+
+if (isMainEntry()) {
+  const PORT = resolveListenPort(process.env.PORT);
+  const HOST = resolveListenHost(process.env.HOST);
   const app = createApp();
   const server = http.createServer(app);
   attachWebSocket(server);
   startAutomaticBackupScheduler();
+  startFileRetentionScheduler();
+
+  server.on('error', (err) => {
+    console.error(`[krug] Failed to listen on http://${HOST}:${PORT}:`, err);
+    process.exit(1);
+  });
 
   const shutdown = () => {
     flushPersistenceSync();

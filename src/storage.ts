@@ -41,6 +41,22 @@ function safeObjectPath(storageKey: string): string {
   return target;
 }
 
+export function resolveStorageObjectPath(storageKey: string): string {
+  return safeObjectPath(storageKey);
+}
+
+export function createEncryptedObjectWriteStream(storageKey: string): fs.WriteStream {
+  fs.mkdirSync(getStorageDir(), { recursive: true });
+  return fs.createWriteStream(safeObjectPath(storageKey));
+}
+
+export function getEncryptedObjectReadStream(storageKey: string): fs.ReadStream | null {
+  if (getStorageDriver() !== 'fs') return null;
+  const target = safeObjectPath(storageKey);
+  if (!fs.existsSync(target)) return null;
+  return fs.createReadStream(target);
+}
+
 export async function putEncryptedObject(storageKey: string, encryptedPayload: Buffer): Promise<string> {
   const driver = getStorageDriver();
   const endpoint = getHttpObjectEndpoint();

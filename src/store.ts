@@ -97,6 +97,7 @@ export interface FileRecord {
   stored_size: number;
   compressed: boolean;
   encrypted: boolean;
+  key_id?: string;
   iv: Buffer;
   auth_tag: Buffer;
   checksum: string;

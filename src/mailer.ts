@@ -1,6 +1,6 @@
 import net from 'node:net';
 import tls from 'node:tls';
-import { db } from './store.ts';
+import { db, nowIso } from './store.ts';
 
 export interface SmtpMessage {
   to: string;
@@ -8,8 +8,37 @@ export interface SmtpMessage {
   text: string;
 }
 
+export interface SmtpDeliveryRecord {
+  id: number;
+  to: string;
+  subject: string;
+  status: 'pending' | 'retrying' | 'sent' | 'failed';
+  attempts: number;
+  max_attempts: number;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const MAX_SMTP_ATTEMPTS = 3;
+const MAX_SMTP_HISTORY = 200;
+const smtpDeliveries: SmtpDeliveryRecord[] = [];
+let smtpSeq = 0;
+
 export function isSmtpConfigured(): boolean {
   return Boolean(process.env['KRUG_SMTP_HOST']);
+}
+
+function getSmtpRetryBaseMs(): number {
+  const raw = Number(process.env['KRUG_SMTP_RETRY_MS'] || 300);
+  return Number.isFinite(raw) && raw >= 0 ? raw : 300;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    t.unref();
+  });
 }
 
 function sanitizeHeaderValue(val: string): string {
@@ -32,12 +61,18 @@ function readSmtpResponse(sock: net.Socket | tls.TLSSocket): Promise<string> {
       cleanup();
       reject(err);
     };
+    const onClose = () => {
+      cleanup();
+      reject(new Error('SMTP connection closed unexpectedly'));
+    };
     const cleanup = () => {
       sock.off('data', onData);
       sock.off('error', onErr);
+      sock.off('close', onClose);
     };
     sock.on('data', onData);
     sock.on('error', onErr);
+    sock.on('close', onClose);
   });
 }
 
@@ -107,15 +142,82 @@ export async function sendSmtpEmail(msg: SmtpMessage): Promise<boolean> {
   }
 }
 
+async function processSmtpDelivery(record: SmtpDeliveryRecord, msg: SmtpMessage): Promise<void> {
+  const baseMs = getSmtpRetryBaseMs();
+
+  for (let attempt = 1; attempt <= record.max_attempts; attempt++) {
+    record.attempts = attempt;
+    record.updated_at = nowIso();
+    try {
+      const ok = await sendSmtpEmail(msg);
+      if (ok) {
+        record.status = 'sent';
+        record.last_error = null;
+        record.updated_at = nowIso();
+        return;
+      }
+      record.last_error = 'SMTP не настроен';
+    } catch (err) {
+      record.last_error = err instanceof Error ? err.message : 'SMTP delivery error';
+    }
+
+    if (attempt < record.max_attempts) {
+      record.status = 'retrying';
+      record.updated_at = nowIso();
+      await sleep(baseMs * Math.pow(2, attempt - 1));
+    }
+  }
+
+  record.status = 'failed';
+  record.updated_at = nowIso();
+}
+
+export function enqueueSmtpEmail(msg: SmtpMessage, maxAttempts = MAX_SMTP_ATTEMPTS): SmtpDeliveryRecord {
+  const createdAt = nowIso();
+  const record: SmtpDeliveryRecord = {
+    id: ++smtpSeq,
+    to: sanitizeHeaderValue(msg.to),
+    subject: sanitizeHeaderValue(msg.subject),
+    status: 'pending',
+    attempts: 0,
+    max_attempts: Math.max(1, maxAttempts),
+    last_error: null,
+    created_at: createdAt,
+    updated_at: createdAt,
+  };
+  smtpDeliveries.push(record);
+  if (smtpDeliveries.length > MAX_SMTP_HISTORY) {
+    smtpDeliveries.shift();
+  }
+
+  void processSmtpDelivery(record, msg).catch((err) => {
+    record.status = 'failed';
+    record.last_error = err instanceof Error ? err.message : 'SMTP queue failure';
+    record.updated_at = nowIso();
+  });
+
+  return record;
+}
+
+export function getSmtpDeliveryHistory(limit = 50): SmtpDeliveryRecord[] {
+  const safeLimit = Math.min(MAX_SMTP_HISTORY, Math.max(1, Number(limit || 50)));
+  return smtpDeliveries.slice(-safeLimit).reverse();
+}
+
+export function clearSmtpDeliveryHistory(): void {
+  smtpDeliveries.length = 0;
+  smtpSeq = 0;
+}
+
 export function notifyAdminsSecurityAlertEmail(event: string, details: string): void {
   if (!isSmtpConfigured()) return;
   for (const user of db.users.values()) {
     if (user.is_active && user.role === 'admin' && user.notify_email && user.email) {
-      void sendSmtpEmail({
+      enqueueSmtpEmail({
         to: user.email,
         subject: `[Круг Security] ${event}`,
         text: `Зафиксировано событие безопасности: ${event}\nДетали: ${details}\nВремя: ${new Date().toISOString()}`,
-      }).catch(() => {});
+      });
     }
   }
 }
@@ -130,11 +232,11 @@ export function notifyMentionEmails(chatId: number, senderName: string, body: st
   for (const uid of memberIds) {
     const user = db.users.get(uid);
     if (user && user.is_active && user.notify_email && user.email && mentions.has(user.username.toLowerCase())) {
-      void sendSmtpEmail({
+      enqueueSmtpEmail({
         to: user.email,
         subject: `[Круг] Упоминание от ${senderName}`,
         text: `Пользователь ${senderName} упомянул вас в чате #${chatId}:\n\n${body}`,
-      }).catch(() => {});
+      });
     }
   }
 }

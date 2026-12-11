@@ -88,7 +88,7 @@ describe('Block 3: PWA Icons, Manifest, Service Worker & Asset Serving', () => {
 
     const sw = fs.readFileSync(path.join(frontendDir, 'sw.js'), 'utf-8');
     assert.ok(!sw.includes("'krug-shell-v1'"));
-    assert.ok(sw.includes("'krug-shell-v2'"));
+    assert.ok(/'krug-shell-v[2-9]\d*'/.test(sw));
     assert.ok(sw.includes('/icon-192.png'));
     assert.ok(sw.includes('/icon-512.png'));
     assert.ok(sw.includes('/icon-maskable-512.png'));

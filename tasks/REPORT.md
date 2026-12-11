@@ -42,11 +42,22 @@
    - Клиентский код декомпозирован на нативные ES-модули `frontend/format.js` (безопасный Markdown, защита URL/XSS, форматирование размеров, черновики) и `frontend/ui.js` (тосты, жизненный цикл модальных окон с очисткой `blob:` URL, `XMLHttpRequest.upload.onprogress`, модальный предпросмотр изображений, аудио, видео, PDF и текста через `?preview=1`).
    - На бэкенде (`src/store.ts`, `src/chat.ts`, `src/files.ts`) добавлены `POST /chats/:chat_id/pin` (с WS-событием `chat_pinned`), `POST /chats/:chat_id/mute` (с подавлением уведомлений и Web Push для заглушенного чата) и `POST /chats/:chat_id/messages/:message_id/forward` с расширенным ACL доступа к пересланным вложениям и корректной обработкой ошибок Multer (`413`/`400`).
    - Усилена валидация переменных окружения (`server.ts`, `src/ws.ts`, `src/files.ts`, `src/storage.ts`, `src/cache.ts`, `src/backup.ts`, `src/logging.ts`, `src/oauth.ts`) от некорректных/неформатных значений и добавлена подгрузка истории `before_id` («Показать ранние сообщения»), индикатор черновиков в списке чатов и закрепленный баннер (`tests/block7.test.ts`, 43/43 автотеста по итогам Блока 7).
+12. **Надежность сессий/SMTP, квоты хранения, персистентная офлайн-очередь и OpenAPI 3.1 (Блок 8 — реализовано)**:
+   - В `src/auth.ts` (`validateSessionAsync`) и `src/ws.ts` добавлен общий межсерверный lookup сессий в Redis и очистка Redis-ключей при выходе/отзыве.
+   - В `src/mailer.ts` внедрена асинхронная очередь отправки SMTP-писем (`enqueueSmtpEmail`) с экспоненциальными ретраями, историей доставок и админ-эндпоинтом `GET /admin/smtp-deliveries` (`src/users.ts`).
+   - В `src/files.ts` и `server.ts` добавлены квоты хранилища на пользователя (`KRUG_MAX_USER_STORAGE_BYTES`) и чат (`KRUG_MAX_CHAT_STORAGE_BYTES`) с HTTP `413`, эндпоинт `GET /files/quota` и фоновый планировщик очистки истекших вложений (`startFileRetentionScheduler()`).
+   - В `frontend/format.js`, `frontend/app.js` и `frontend/sw.js` (`krug-shell-v3`) реализована персистентная офлайн-очередь сообщений в `localStorage` с сохранением между перезагрузками и автоматической доотправкой при восстановлении сети/WS; добавлена спецификация `docs/openapi.yaml` и маршруты `/openapi.yaml`, `/api/docs` (`tests/block8.test.ts`).
 
-## 3. Запланированный бэклог (Задачи 25–29)
+13. **Потоковое шифрование, ротация ключей, прямые SQL-запросы, оконная виртуализация и расширенный CI (Блок 9 — реализовано)**:
+   - В `src/files.ts`, `src/storage.ts` и `src/store.ts` `multer.memoryStorage()` заменен на потоковую disk-backed загрузку во временную папку (`os.tmpdir()/krug-uploads`) с очисткой temp-файлов, потоковым хешированием SHA-256 и `AES-256-GCM` шифрованием на диск (`fs.renameSync` без загрузки в RAM для драйвера `fs`), потоковой расшифровкой при скачивании (> 512 КБ) и кольцом ключей (`KRUG_FILE_ENCRYPTION_KEYS`, `KRUG_FILE_ENCRYPTION_KEY_ID`, `POST /files/rotate-keys`, задокументирован в `docs/openapi.yaml`).
+   - В `src/db/repository.ts`, `src/chat.ts` и `src/users.ts` добавлены опциональные прямые параметризованные SQL-запросы PostgreSQL для cursor-пагинации сообщений (`queryChatMessagesFromDb`) и журнала аудита (`queryAuditLogFromDb`) с сохранением `$0` in-memory/SQLite fallback.
+   - HTTP-клиент и токен-менеджер вынесены в ES-модуль `frontend/api.js` (добавлен в `frontend/sw.js` `krug-shell-v4`), а в `frontend/format.js` и `frontend/app.js` внедрена оконная виртуализация длинных лент (`DEFAULT_MESSAGE_WINDOW = 80`, `computeMessageWindow`).
+   - В `.github/workflows/ci.yml` добавлены отдельные jobs `e2e` (Playwright) и `docker` (`docker build -t krug-chat:ci .`); покрытие добавлено в `tests/block9.test.ts`.
 
-- `tasks/task_25_async_auth_and_sql_pagination.md` — Прямая SQL-пагинация PostgreSQL (частично выполнено в Блоке 5)
-- `tasks/task_26_realtime_reliability_and_queues.md` — Ретраи SMTP и общий lookup сессий в Redis (основная часть выполнена в Блоке 6)
-- `tasks/task_27_security_hardening_and_media.md` — Потоковый upload, квоты и retention файлов (частично выполнено в Блоке 5)
-- `tasks/task_28_frontend_architecture_and_ux.md` — Модульный фронтенд, виртуализация ленты, Markdown и UX мессенджера (основная часть выполнена в Блоке 7)
-- `tasks/task_29_observability_and_dx.md` — OpenAPI 3.1 и Playwright/PG job в CI (частично выполнено в Блоке 5)
+## 3. Статус расширенного бэклога (Задачи 25–29)
+
+- `tasks/task_25_async_auth_and_sql_pagination.md` — Выполнено (Блоки 5 и 9: неблокирующая криптография, cursor-пагинация и прямые SQL-запросы PostgreSQL)
+- `tasks/task_26_realtime_reliability_and_queues.md` — Выполнено (Блоки 6 и 8: Redis Pub/Sub reconnect, присутствие, RFC 8291 Push, ретраи вебхуков/SMTP и общий Redis lookup сессий)
+- `tasks/task_27_security_hardening_and_media.md` — Выполнено (Блоки 5, 8 и 9: magic bytes, `ETag/304`, квоты/retention, потоковое шифрование и ротация ключей)
+- `tasks/task_28_frontend_architecture_and_ux.md` — Выполнено (Блоки 7, 8 и 9: ES-модули `api.js`/`format.js`/`ui.js`, оконная виртуализация ленты, безопасный Markdown, предпросмотр медиа и офлайн-очередь PWA)
+- `tasks/task_29_observability_and_dx.md` — Выполнено (Блоки 5, 8 и 9: Prometheus-метрики, OpenAPI 3.1 YAML + `/api/docs`, `package-lock.json`, Playwright и Docker jobs в CI)
