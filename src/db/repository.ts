@@ -26,9 +26,11 @@ import {
   type ChatMemberRecord,
   type ChatRecord,
   type FileRecord,
+  type GroupMemberRecord,
   type MessageEditRecord,
   type MessageRecord,
   type NotificationRecord,
+  type UserGroupRecord,
   type UserRecord,
   type WebhookDeliveryRecord,
   type WebhookRecord,
@@ -84,19 +86,19 @@ export async function ensureHydratedFromDb(): Promise<void> {
         deliveryRows,
         auditRows,
       ] = await Promise.all([
-        pgDb.select().from(users),
-        pgDb.select().from(sessions),
-        pgDb.select().from(chats),
-        pgDb.select().from(chatMembers),
-        pgDb.select().from(files),
-        pgDb.select().from(messages),
-        pgDb.select().from(messageEdits),
-        pgDb.select().from(reactions),
-        pgDb.select().from(notifications),
-        pgDb.select().from(userGroups),
-        pgDb.select().from(groupMembers),
-        pgDb.select().from(webhooks),
-        pgDb.select().from(webhookDeliveries),
+        pgDb.select().from(users).orderBy(asc(users.id)),
+        pgDb.select().from(sessions).orderBy(asc(sessions.id)),
+        pgDb.select().from(chats).orderBy(asc(chats.id)),
+        pgDb.select().from(chatMembers).orderBy(asc(chatMembers.id)),
+        pgDb.select().from(files).orderBy(asc(files.id)),
+        pgDb.select().from(messages).orderBy(asc(messages.id)),
+        pgDb.select().from(messageEdits).orderBy(asc(messageEdits.id)),
+        pgDb.select().from(reactions).orderBy(asc(reactions.id)),
+        pgDb.select().from(notifications).orderBy(asc(notifications.id)),
+        pgDb.select().from(userGroups).orderBy(asc(userGroups.id)),
+        pgDb.select().from(groupMembers).orderBy(asc(groupMembers.id)),
+        pgDb.select().from(webhooks).orderBy(asc(webhooks.id)),
+        pgDb.select().from(webhookDeliveries).orderBy(asc(webhookDeliveries.id)),
         pgDb.select().from(auditLog).orderBy(desc(auditLog.id)).limit(2000),
       ]);
 
@@ -136,6 +138,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
       memDb.sessionsByTokenHash.clear();
       const nowMs = Date.now();
       for (const s of sessionRows) {
+        if (s.id > memDb.seq.session) memDb.seq.session = s.id;
         const expMs = s.expiresAt.getTime();
         if (expMs <= nowMs) continue;
         memDb.sessions.set(s.id, {
@@ -148,7 +151,6 @@ export async function ensureHydratedFromDb(): Promise<void> {
           user_agent: s.userAgent,
         });
         memDb.sessionsByTokenHash.set(s.tokenHash, s.id);
-        if (s.id > memDb.seq.session) memDb.seq.session = s.id;
       }
 
       memDb.chats.clear();
@@ -289,6 +291,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           id: w.id,
           url: w.url,
           event: w.event,
+          channel: w.channel || 'generic',
           secret: w.secret,
           is_active: w.isActive,
           created_by: w.createdBy,
@@ -754,7 +757,47 @@ export function syncNotification(n: NotificationRecord): void {
   });
 }
 
-export function syncWebhook(w: WebhookRecord, channel = 'generic'): void {
+export function syncUserGroup(group: UserGroupRecord): void {
+  runWriteBehind('syncUserGroup', async () => {
+    await pgDb
+      .insert(userGroups)
+      .values({
+        id: group.id,
+        name: group.name,
+        description: group.description,
+        createdBy: group.created_by,
+        createdAt: new Date(group.created_at),
+      })
+      .onConflictDoUpdate({
+        target: userGroups.id,
+        set: { name: group.name, description: group.description },
+      });
+  });
+}
+
+export function syncGroupMember(member: GroupMemberRecord): void {
+  runWriteBehind('syncGroupMember', async () => {
+    await pgDb
+      .insert(groupMembers)
+      .values({
+        groupId: member.group_id,
+        userId: member.user_id,
+        joinedAt: new Date(member.joined_at),
+      })
+      .onConflictDoNothing();
+  });
+}
+
+export function deleteGroupMemberInDb(groupId: number, userId: number): void {
+  runWriteBehind('deleteGroupMember', async () => {
+    await pgDb
+      .delete(groupMembers)
+      .where(and(eq(groupMembers.groupId, groupId), eq(groupMembers.userId, userId)));
+  });
+}
+
+export function syncWebhook(w: WebhookRecord, channel?: string): void {
+  const resolvedChannel = channel || w.channel || 'generic';
   runWriteBehind('syncWebhook', async () => {
     await pgDb
       .insert(webhooks)
@@ -762,7 +805,7 @@ export function syncWebhook(w: WebhookRecord, channel = 'generic'): void {
         id: w.id,
         url: w.url,
         event: w.event,
-        channel,
+        channel: resolvedChannel,
         secret: w.secret,
         isActive: w.is_active,
         createdBy: w.created_by,
@@ -770,7 +813,7 @@ export function syncWebhook(w: WebhookRecord, channel = 'generic'): void {
       })
       .onConflictDoUpdate({
         target: webhooks.id,
-        set: { isActive: w.is_active, channel },
+        set: { isActive: w.is_active, channel: resolvedChannel },
       });
   });
 }

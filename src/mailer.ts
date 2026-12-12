@@ -26,7 +26,8 @@ const smtpDeliveries: SmtpDeliveryRecord[] = [];
 let smtpSeq = 0;
 
 export function isSmtpConfigured(): boolean {
-  return Boolean(process.env['KRUG_SMTP_HOST']);
+  const host = String(process.env['KRUG_SMTP_HOST'] || '').trim();
+  return host === 'localhost' || (host.length >= 4 && host.includes('.'));
 }
 
 function getSmtpRetryBaseMs(): number {
@@ -90,13 +91,19 @@ async function sendSmtpCommand(
 }
 
 export async function sendSmtpEmail(msg: SmtpMessage): Promise<boolean> {
-  const host = process.env['KRUG_SMTP_HOST'];
-  if (!host) return false;
-  const port = Number(process.env['KRUG_SMTP_PORT'] || 587);
+  if (!isSmtpConfigured()) return false;
+  const host = String(process.env['KRUG_SMTP_HOST'] || '').trim();
+  const rawPort = Number(process.env['KRUG_SMTP_PORT'] || 587);
+  const port = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 587;
   const secure = process.env['KRUG_SMTP_SECURE'] === 'true' || port === 465;
-  const user = process.env['KRUG_SMTP_USER'] || '';
-  const pass = process.env['KRUG_SMTP_PASS'] || '';
-  const from = sanitizeHeaderValue(process.env['KRUG_SMTP_FROM'] || user || 'noreply@krug.local');
+  const rawUser = String(process.env['KRUG_SMTP_USER'] || '').trim();
+  const rawPass = String(process.env['KRUG_SMTP_PASS'] || '').trim();
+  const user = rawUser.length >= 3 && rawPass.length >= 3 ? rawUser : '';
+  const pass = rawUser.length >= 3 && rawPass.length >= 3 ? rawPass : '';
+  const rawFrom = String(process.env['KRUG_SMTP_FROM'] || '').trim();
+  const from = sanitizeHeaderValue(
+    rawFrom.includes('@') ? rawFrom : user.includes('@') ? user : 'noreply@krug.local'
+  );
   const to = sanitizeHeaderValue(msg.to);
   const subject = sanitizeHeaderValue(msg.subject);
 

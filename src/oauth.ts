@@ -22,15 +22,32 @@ interface OAuthStatePayload {
   createdAt: number;
 }
 
+function isConfiguredCredential(raw: string | undefined, minLength = 6): boolean {
+  const val = String(raw || '').trim();
+  return val.length >= minLength;
+}
+
+function isHttpUrl(raw: string | undefined): boolean {
+  return /^https?:\/\/[^/\s]+/i.test(String(raw || '').trim());
+}
+
 function getOAuthProvidersConfig() {
+  const githubClientId = String(process.env['KRUG_GITHUB_CLIENT_ID'] || '').trim();
+  const githubClientSecret = String(process.env['KRUG_GITHUB_CLIENT_SECRET'] || '').trim();
+  const oidcClientId = String(process.env['KRUG_OIDC_CLIENT_ID'] || '').trim();
+  const oidcClientSecret = String(process.env['KRUG_OIDC_CLIENT_SECRET'] || '').trim();
+  const oidcAuthUrl = String(process.env['KRUG_OIDC_AUTH_URL'] || '').trim();
+  const oidcTokenUrl = String(process.env['KRUG_OIDC_TOKEN_URL'] || '').trim();
+  const oidcUserUrl = String(process.env['KRUG_OIDC_USERINFO_URL'] || '').trim();
+
   return {
     google: {
       enabled: Boolean(firebaseConfig.projectId && firebaseConfig.apiKey),
       mode: 'firebase',
     },
     github: {
-      enabled: Boolean(process.env['KRUG_GITHUB_CLIENT_ID']),
-      clientId: process.env['KRUG_GITHUB_CLIENT_ID'] || '',
+      enabled: isConfiguredCredential(githubClientId, 6) && isConfiguredCredential(githubClientSecret, 6),
+      clientId: githubClientId,
       authorizeUrl: 'https://github.com/login/oauth/authorize',
       tokenUrl: 'https://github.com/login/oauth/access_token',
       userUrl: 'https://api.github.com/user',
@@ -38,13 +55,16 @@ function getOAuthProvidersConfig() {
     },
     oidc: {
       enabled: Boolean(
-        process.env['KRUG_OIDC_CLIENT_ID'] &&
-          /^https?:\/\//i.test(String(process.env['KRUG_OIDC_AUTH_URL'] || '').trim())
+        isConfiguredCredential(oidcClientId, 4) &&
+          isConfiguredCredential(oidcClientSecret, 4) &&
+          isHttpUrl(oidcAuthUrl) &&
+          isHttpUrl(oidcTokenUrl) &&
+          isHttpUrl(oidcUserUrl)
       ),
-      clientId: process.env['KRUG_OIDC_CLIENT_ID'] || '',
-      authorizeUrl: process.env['KRUG_OIDC_AUTH_URL'] || '',
-      tokenUrl: process.env['KRUG_OIDC_TOKEN_URL'] || '',
-      userUrl: process.env['KRUG_OIDC_USERINFO_URL'] || '',
+      clientId: oidcClientId,
+      authorizeUrl: oidcAuthUrl,
+      tokenUrl: oidcTokenUrl,
+      userUrl: oidcUserUrl,
       scope: 'openid email profile',
     },
   };

@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import net from 'node:net';
 import { Router, type Response } from 'express';
 import { requireAdmin, type AuthenticatedRequest } from './auth.ts';
+import { schedulePersistenceFlush } from './backup.ts';
 import { deleteWebhookInDb, syncWebhook, syncWebhookDelivery } from './db/repository.ts';
 import { logAction, registerAlertDispatcher } from './logging.ts';
 import { notifyAdminsSecurityAlertEmail } from './mailer.ts';
@@ -209,7 +210,7 @@ export function dispatchWebhook(event: string, payload: unknown): void {
   if (hooks.length === 0) return;
 
   for (const hook of hooks) {
-    const channel = webhookChannels.get(hook.id) || 'generic';
+    const channel = hook.channel || webhookChannels.get(hook.id) || 'generic';
     const body = JSON.stringify(formatWebhookPayload(channel, event, payload, hook.url));
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (hook.secret) {
@@ -231,7 +232,7 @@ webhooksRouter.get('/', requireAdmin, (_req: AuthenticatedRequest, res: Response
     id: w.id,
     url: w.url,
     event: w.event,
-    channel: webhookChannels.get(w.id) || 'generic',
+    channel: w.channel || webhookChannels.get(w.id) || 'generic',
     has_secret: Boolean(w.secret),
     is_active: w.is_active,
     created_at: w.created_at,
@@ -268,10 +269,11 @@ webhooksRouter.post('/', requireAdmin, async (req: AuthenticatedRequest, res: Re
     }
     const secret = req.body?.secret ? String(req.body.secret) : null;
     const id = ++db.seq.webhook;
-    const record = {
+    const record: WebhookRecord = {
       id,
       url,
       event,
+      channel,
       secret,
       is_active: 1,
       created_by: req.userId!,
@@ -280,6 +282,7 @@ webhooksRouter.post('/', requireAdmin, async (req: AuthenticatedRequest, res: Re
     db.webhooks.set(id, record);
     webhookChannels.set(id, channel);
     syncWebhook(record, channel);
+    schedulePersistenceFlush();
     logAction(req.userId!, 'webhook_created', `id=${id} event=${event} channel=${channel}`, req.ip || '');
     res.json({ id: record.id, url: record.url, event: record.event, channel, is_active: record.is_active });
   } catch (err) {
@@ -295,6 +298,7 @@ webhooksRouter.delete('/:id', requireAdmin, (req: AuthenticatedRequest, res: Res
   }
   webhookChannels.delete(id);
   deleteWebhookInDb(id);
+  schedulePersistenceFlush();
   logAction(req.userId!, 'webhook_deleted', `id=${id}`, req.ip || '');
   res.json({ message: 'Вебхук удален' });
 });

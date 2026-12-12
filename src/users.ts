@@ -16,7 +16,15 @@ import {
   schedulePersistenceFlush,
 } from './backup.ts';
 import { cacheClear, flushWriteBehind } from './cache.ts';
-import { isDbPersistenceActive, queryAuditLogFromDb, syncNotification, syncUser } from './db/repository.ts';
+import {
+  deleteGroupMemberInDb,
+  isDbPersistenceActive,
+  queryAuditLogFromDb,
+  syncGroupMember,
+  syncNotification,
+  syncUser,
+  syncUserGroup,
+} from './db/repository.ts';
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
 import { getSmtpDeliveryHistory } from './mailer.ts';
 import { db, nowIso } from './store.ts';
@@ -154,6 +162,9 @@ usersRouter.post('/users/me/notifications/read', requireUser, (req: Authenticate
       }
     }
   }
+  if (count > 0) {
+    schedulePersistenceFlush();
+  }
   res.json({ marked: count });
 });
 
@@ -219,13 +230,16 @@ usersRouter.post('/groups', requireAdmin, (req: AuthenticatedRequest, res: Respo
       }
     }
     const id = ++db.seq.group;
-    db.userGroups.set(id, {
+    const group = {
       id,
       name,
       description: req.body?.description ? sanitizeText(String(req.body.description)) : null,
       created_by: req.userId!,
       created_at: nowIso(),
-    });
+    };
+    db.userGroups.set(id, group);
+    syncUserGroup(group);
+    schedulePersistenceFlush();
     logAction(req.userId!, 'group_created', `group=${name}`, req.ip || '');
     res.json({ id, name });
   } catch (err) {
@@ -248,6 +262,10 @@ usersRouter.get('/groups', requireUser, (_req: AuthenticatedRequest, res: Respon
 usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const groupId = Number(req.params.group_id);
   const targetUserId = Number(req.query.target_user_id || req.body?.target_user_id);
+  if (!Number.isInteger(groupId) || groupId <= 0 || !Number.isInteger(targetUserId) || targetUserId <= 0) {
+    res.status(400).json({ detail: 'Укажите корректные group_id и target_user_id' });
+    return;
+  }
   if (!db.userGroups.has(groupId)) {
     res.status(404).json({ detail: 'Группа не найдена' });
     return;
@@ -257,7 +275,10 @@ usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedR
     return;
   }
   if (!db.groupMembers.some((m) => m.group_id === groupId && m.user_id === targetUserId)) {
-    db.groupMembers.push({ group_id: groupId, user_id: targetUserId, joined_at: nowIso() });
+    const gm = { group_id: groupId, user_id: targetUserId, joined_at: nowIso() };
+    db.groupMembers.push(gm);
+    syncGroupMember(gm);
+    schedulePersistenceFlush();
   }
   res.json({ message: 'Пользователь добавлен в группу' });
 });
@@ -265,7 +286,12 @@ usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedR
 usersRouter.delete('/groups/:group_id/members/:target_user_id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const groupId = Number(req.params.group_id);
   const targetUserId = Number(req.params.target_user_id);
+  const prevLen = db.groupMembers.length;
   db.groupMembers = db.groupMembers.filter((m) => !(m.group_id === groupId && m.user_id === targetUserId));
+  if (db.groupMembers.length !== prevLen) {
+    deleteGroupMemberInDb(groupId, targetUserId);
+    schedulePersistenceFlush();
+  }
   res.json({ message: 'Пользователь удален из группы' });
 });
 

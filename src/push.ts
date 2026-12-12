@@ -84,9 +84,9 @@ function persistPushSubscriptions(): void {
 }
 
 function getVapidKeys(): VapidKeyPair {
-  const envPub = process.env['KRUG_VAPID_PUBLIC_KEY'];
-  const envPriv = process.env['KRUG_VAPID_PRIVATE_KEY'];
-  if (envPub && envPriv) {
+  const envPub = String(process.env['KRUG_VAPID_PUBLIC_KEY'] || '').trim();
+  const envPriv = String(process.env['KRUG_VAPID_PRIVATE_KEY'] || '').trim();
+  if (envPub.length >= 40 && (envPriv.includes('PRIVATE KEY') || envPriv.length >= 40)) {
     return { publicKey: envPub, privateKeyPem: envPriv };
   }
 

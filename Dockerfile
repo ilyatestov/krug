@@ -16,6 +16,7 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json server.ts firebase-applet-config.json* ./
 COPY src ./src
 COPY frontend ./frontend
+COPY docs ./docs
 
 RUN mkdir -p /app/data/cache /app/data/logs /app/data/backups /app/data/storage /app/data/objects \
     && chown -R krug:krug /app

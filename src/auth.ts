@@ -34,7 +34,9 @@ export { sanitizeText, validateUsername, validatePasswordStrength, validateEmail
 
 export const authRouter = Router();
 
-const SESSION_TTL_MINUTES = Number(process.env.KRUG_JWT_EXPIRE_MINUTES || 30);
+const rawSessionTtlMinutes = Number(process.env.KRUG_JWT_EXPIRE_MINUTES);
+const SESSION_TTL_MINUTES =
+  Number.isFinite(rawSessionTtlMinutes) && rawSessionTtlMinutes >= 1 ? rawSessionTtlMinutes : 30;
 const RATE_LIMIT_WINDOW = 60;
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
 const RATE_LIMIT_IP_MAX_ATTEMPTS = 25;
@@ -397,7 +399,9 @@ export function verifyCsrfToken(userId: number, token: string): boolean {
 function isSameOriginMutationAllowed(req: Request): boolean {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
   const origin = req.headers.origin;
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim();
   if (origin && host) {
     try {
       if (new URL(origin).host !== host) return false;
@@ -535,10 +539,15 @@ export function ensureWelcomeChatForUser(userId: number): void {
     addMessage(msg);
     syncMessage(msg);
   } else {
-    const firstChat = db.chats.values().next().value;
-    if (firstChat && !isChatMember(firstChat.id, userId)) {
+    const allChats = Array.from(db.chats.values());
+    const welcomeChat =
+      allChats.find((c) => c.is_archived === 0 && c.title === 'Общий круг') ||
+      allChats.find((c) => c.is_archived === 0 && !c.is_private) ||
+      allChats.find((c) => c.is_archived === 0) ||
+      allChats[0];
+    if (welcomeChat && !isChatMember(welcomeChat.id, userId)) {
       const member = {
-        chat_id: firstChat.id,
+        chat_id: welcomeChat.id,
         user_id: userId,
         role: 'member',
         joined_at: nowIso(),
@@ -686,13 +695,8 @@ authRouter.post('/logout', requireUser, (req: AuthenticatedRequest, res: Respons
   res.json({ message: 'Выход выполнен успешно' });
 });
 
-authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  const user = req.userId ? db.users.get(req.userId) : undefined;
-  if (!user) {
-    res.status(404).json({ detail: 'Пользователь не найден' });
-    return;
-  }
-  res.json({
+function formatUserMePayload(user: UserRecord) {
+  return {
     id: user.id,
     username: user.username,
     role: user.role,
@@ -711,7 +715,64 @@ authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) =>
     can_claim_admin: !hasAnyAdmin() && (Boolean(process.env.KRUG_ADMIN_PASSWORD) || user.id === 1),
     created_at: user.created_at,
     last_login_at: user.last_login_at,
-  });
+  };
+}
+
+authRouter.get('/session', async (req: Request, res: Response) => {
+  const authHeader = req.headers.authorization || '';
+  let token = '';
+  let source: 'bearer' | 'cookie' = 'bearer';
+
+  if (authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+    source = 'bearer';
+  } else {
+    const cookies = parseCookies(req.headers.cookie);
+    if (cookies[COOKIE_NAME]) {
+      token = cookies[COOKIE_NAME];
+      source = 'cookie';
+    }
+  }
+
+  if (!token) {
+    res.json({ authenticated: false, user: null });
+    return;
+  }
+
+  let userId = await validateSessionAsync(token);
+  if (userId === null && source === 'bearer' && token.split('.').length === 3) {
+    try {
+      const decoded = await adminAuth.verifyIdToken(token);
+      const fbUser = await upsertFirebaseUser(
+        decoded.uid,
+        decoded.email || `${decoded.uid}@firebase.local`,
+        typeof decoded.name === 'string' ? decoded.name : null,
+        'google'
+      );
+      if (fbUser.is_active) {
+        ensureWelcomeChatForUser(fbUser.id);
+        userId = fbUser.id;
+      }
+    } catch {
+      userId = null;
+    }
+  }
+
+  const user = userId !== null ? db.users.get(userId) : undefined;
+  if (!user || !user.is_active) {
+    res.json({ authenticated: false, user: null });
+    return;
+  }
+  res.json({ authenticated: true, user: formatUserMePayload(user) });
+});
+
+authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = req.userId ? db.users.get(req.userId) : undefined;
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  res.json(formatUserMePayload(user));
 });
 
 authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Response) => {

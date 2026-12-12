@@ -434,6 +434,7 @@ chatRouter.post('/:chat_id/archive', requireUser, (req: AuthenticatedRequest, re
   const chat = db.chats.get(chatId);
   if (chat) {
     chat.is_archived = 1;
+    chat.updated_at = nowIso();
     syncChat(chat);
   }
   invalidateChatCache(chatId);
@@ -447,6 +448,7 @@ chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, 
   const chat = db.chats.get(chatId);
   if (chat) {
     chat.is_archived = 0;
+    chat.updated_at = nowIso();
     syncChat(chat);
   }
   invalidateChatCache(chatId);
@@ -752,6 +754,7 @@ chatRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: Authenticat
   const role = getChatRole(chatId, userId);
   const canForce = role === 'owner' || role === 'admin' || isSystemAdmin(userId);
   let deleted = 0;
+  const deletedIds = new Set<number>();
 
   for (const id of ids) {
     const msg = db.messages.get(id);
@@ -761,11 +764,19 @@ chatRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: Authenticat
       msg.body = '';
       syncMessage(msg);
       deleted += 1;
+      deletedIds.add(id);
     }
   }
   if (deleted > 0) {
+    const chat = db.chats.get(chatId);
+    if (chat && chat.pinned_message_id && deletedIds.has(chat.pinned_message_id)) {
+      chat.pinned_message_id = null;
+      chat.updated_at = nowIso();
+      syncChat(chat);
+      broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+    }
     invalidateChatCache(chatId);
-    broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: ids }, 0);
+    broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: Array.from(deletedIds) }, 0);
     schedulePersistenceFlush();
     logAction(userId, 'messages_bulk_deleted', `chat_id=${chatId} count=${deleted}`, req.ip || '');
   }
@@ -845,6 +856,13 @@ chatRouter.delete('/:chat_id/messages/:message_id', requireUser, (req: Authentic
   msg.deleted_by = userId;
   msg.body = '';
   syncMessage(msg);
+  const chat = db.chats.get(chatId);
+  if (chat && chat.pinned_message_id === messageId) {
+    chat.pinned_message_id = null;
+    chat.updated_at = nowIso();
+    syncChat(chat);
+    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+  }
   invalidateChatCache(chatId);
   broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
   schedulePersistenceFlush();
@@ -902,6 +920,7 @@ chatRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: A
   }
   const added = toggleMessageReaction(messageId, userId, emoji);
   syncReaction(messageId, userId, emoji, added);
+  invalidateChatCache(chatId);
   const enriched = enrichMessage(msg);
   broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
   schedulePersistenceFlush();

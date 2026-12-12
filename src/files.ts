@@ -423,7 +423,7 @@ function finalizeFileRecord(
     scan_status: 'clean',
     data: driver === 'memory' && encryptedBuffer ? encryptedBuffer : Buffer.alloc(0),
     created_at: nowIso(),
-    expires_at: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null,
+    expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
   db.files.set(id, record);
   syncFile(record, driver === 'memory' ? null : storageKey);
@@ -711,10 +711,29 @@ export function stopFileRetentionScheduler(): void {
   }
 }
 
+function parseOptionalQueryNumber(raw: unknown, label: string, positiveInt = false): number | null {
+  if (raw === undefined || raw === null) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const n = Number(s);
+  if (!Number.isFinite(n) || (positiveInt && (!Number.isInteger(n) || n <= 0))) {
+    throw new Error(`Некорректный параметр ${label}`);
+  }
+  return n;
+}
+
 filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upload')), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
-  const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : (req.body?.chat_id !== undefined ? Number(req.body.chat_id) : null);
-  const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
+  let chatId: number | null = null;
+  let ttl: number | null = null;
+  try {
+    chatId = parseOptionalQueryNumber(req.query.chat_id ?? req.body?.chat_id, 'chat_id', true);
+    ttl = parseOptionalQueryNumber(req.query.ttl_seconds ?? req.body?.ttl_seconds, 'ttl_seconds', false);
+  } catch (err) {
+    cleanupTempFile(req.file?.path);
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректные параметры загрузки' });
+    return;
+  }
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     cleanupTempFile(req.file?.path);
     res.status(403).json({ detail: 'Доступ запрещен' });
@@ -754,9 +773,17 @@ filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upl
 
 filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.array('uploads', 10)), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
-  const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
-  const ttl = req.query.ttl_seconds !== undefined ? Number(req.query.ttl_seconds) : (req.body?.ttl_seconds !== undefined ? Number(req.body.ttl_seconds) : null);
   const uploaded = Array.isArray(req.files) ? req.files : [];
+  let chatId: number | null = null;
+  let ttl: number | null = null;
+  try {
+    chatId = parseOptionalQueryNumber(req.query.chat_id ?? req.body?.chat_id, 'chat_id', true);
+    ttl = parseOptionalQueryNumber(req.query.ttl_seconds ?? req.body?.ttl_seconds, 'ttl_seconds', false);
+  } catch (err) {
+    for (const f of uploaded) cleanupTempFile(f.path);
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректные параметры загрузки' });
+    return;
+  }
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     for (const f of uploaded) cleanupTempFile(f.path);
     res.status(403).json({ detail: 'Доступ запрещен' });
@@ -797,7 +824,13 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
 filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response) => {
   pruneExpiredFiles();
   const userId = req.userId!;
-  const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
+  let chatId: number | null = null;
+  try {
+    chatId = parseOptionalQueryNumber(req.query.chat_id, 'chat_id', true);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректный chat_id' });
+    return;
+  }
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
@@ -815,7 +848,13 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   pruneExpiredFiles();
   const userId = req.userId!;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
-  const chatId = req.query.chat_id !== undefined ? Number(req.query.chat_id) : null;
+  let chatId: number | null = null;
+  try {
+    chatId = parseOptionalQueryNumber(req.query.chat_id, 'chat_id', true);
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректный chat_id' });
+    return;
+  }
 
   if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
     res.status(403).json({ detail: 'Доступ запрещен' });

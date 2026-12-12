@@ -224,6 +224,16 @@ paths:
       responses:
         "200":
           description: Выход выполнен
+  /auth/session:
+    get:
+      tags: [Auth]
+      summary: Безопасная проверка текущей сессии без ошибки 401
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Статус авторизации ({ authenticated, user })
   /auth/me:
     get:
       tags: [Auth]

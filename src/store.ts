@@ -151,6 +151,7 @@ export interface WebhookRecord {
   id: number;
   url: string;
   event: string;
+  channel?: string;
   secret: string | null;
   is_active: number;
   created_by: number;
