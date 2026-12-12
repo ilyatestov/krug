@@ -412,7 +412,8 @@ describe('Tasks 21–24: Persistence, Distributed Redis, OAuth/Push/Alerts, DevO
     // Firebase config endpoint
     const fbCfg = await reqJson('/auth/firebase-config');
     assert.equal(fbCfg.status, 200);
-    assert.ok(fbCfg.data.projectId);
+    assert.equal(typeof fbCfg.data.projectId, 'string');
+    assert.equal(typeof fbCfg.data.apiKey, 'string');
 
     const providers = await reqJson('/auth/oauth/providers');
     assert.equal(providers.status, 200);

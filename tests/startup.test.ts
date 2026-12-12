@@ -155,6 +155,43 @@ describe('Container & Cloud Run Startup Reliability', () => {
     }
   });
 
+  it('starts on 0.0.0.0 and answers /health immediately under Cloud Run K_SERVICE even with unreachable Redis', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krug-start-cloudrun-'));
+    tempDirs.push(tmpDir);
+    const port = await getFreePort();
+    const proc = spawn(process.execPath, [path.join(rootDir, 'server.ts')], {
+      cwd: tmpDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'production',
+        PORT: String(port),
+        HOST: '127.0.0.1',
+        K_SERVICE: 'krug-studio',
+        KRUG_REDIS_URL: 'redis://127.0.0.1:1/0',
+        KRUG_DATA_DIR: path.join(tmpDir, 'data'),
+        KRUG_AUTO_RESTORE: '0',
+        KRUG_AUTO_PERSIST: '0',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const startMs = Date.now();
+      const health = await waitForHealth(port, proc);
+      assert.equal(health.status, 'ok');
+      assert.ok(Date.now() - startMs < 5000);
+    } finally {
+      await stopProc(proc);
+    }
+  });
+
+  it('ships .dockerignore and glibc-based Dockerfile without dead config dependencies', () => {
+    assert.ok(fs.existsSync(path.join(rootDir, '.dockerignore')));
+    const dockerfile = fs.readFileSync(path.join(rootDir, 'Dockerfile'), 'utf-8');
+    assert.ok(dockerfile.includes('node:22-slim'));
+    assert.ok(dockerfile.includes('CMD ["node", "server.ts"]'));
+    assert.ok(!dockerfile.includes('firebase-applet-config.json'));
+  });
+
   it('exposes firebaseConfig safely and rejects invalid tokens cleanly', async () => {
     assert.equal(typeof firebaseConfig.projectId, 'string');
     await assert.rejects(() => adminAuth.verifyIdToken('not.a.valid.jwt'));

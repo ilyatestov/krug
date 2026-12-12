@@ -97,6 +97,34 @@ export function createApp() {
     next();
   });
 
+  // Performance metrics middleware (lightweight, runs before /health so X-Process-Time-Ms is always set)
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const start = process.hrtime.bigint();
+    res.on('finish', () => {
+      const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
+      metricsCollector.recordRequest(req.method, req.path, res.statusCode, durationMs);
+    });
+    const origEnd = res.end.bind(res) as (...args: unknown[]) => Response;
+    (res as unknown as { end: (...args: unknown[]) => Response }).end = (...args: unknown[]) => {
+      if (!res.headersSent) {
+        const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
+        res.setHeader('X-Process-Time-Ms', durationMs.toFixed(2));
+      }
+      return origEnd(...args);
+    };
+    next();
+  });
+
+  app.get('/health', (_req: Request, res: Response) => {
+    const snap = metricsCollector.snapshot();
+    res.json({
+      status: 'ok',
+      uptime_seconds: snap.uptime_seconds,
+      memory_mb: snap.memory_mb,
+      ws_connections: getWsConnectionCount(),
+    });
+  });
+
   app.use(express.json({ limit: '2mb' }));
   app.use(globalRateLimiter);
 
@@ -115,24 +143,6 @@ export function createApp() {
     }
   });
 
-  // Performance metrics middleware
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const start = process.hrtime.bigint();
-    res.on('finish', () => {
-      const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-      metricsCollector.recordRequest(req.method, req.path, res.statusCode, durationMs);
-    });
-    const origEnd = res.end.bind(res) as (...args: unknown[]) => Response;
-    (res as unknown as { end: (...args: unknown[]) => Response }).end = (...args: unknown[]) => {
-      if (!res.headersSent) {
-        const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-        res.setHeader('X-Process-Time-Ms', durationMs.toFixed(2));
-      }
-      return origEnd(...args);
-    };
-    next();
-  });
-
   // API routers
   app.use('/auth', oauthRouter);
   app.use('/auth', authRouter);
@@ -142,17 +152,6 @@ export function createApp() {
   app.use('/graphql', graphqlRouter);
   app.use(pushRouter);
   app.use(usersRouter);
-
-  // Health, API root, and metrics endpoints
-  app.get('/health', (_req: Request, res: Response) => {
-    const snap = metricsCollector.snapshot();
-    res.json({
-      status: 'ok',
-      uptime_seconds: snap.uptime_seconds,
-      memory_mb: snap.memory_mb,
-      ws_connections: getWsConnectionCount(),
-    });
-  });
 
   app.get('/api', (_req: Request, res: Response) => {
     res.json({ message: 'Добро пожаловать в API чат-сервера Круг', docs: '/api/docs', openapi: '/openapi.yaml' });
@@ -308,15 +307,23 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
 }
 
 function isMainEntry(): boolean {
+  const metaMain = (import.meta as unknown as { main?: boolean }).main;
+  if (metaMain === true) return true;
   const entry = process.argv[1];
   if (!entry) return false;
-  const resolvedEntry = path.resolve(entry);
-  if (resolvedEntry === __filename) return true;
-  try {
-    return fs.realpathSync(resolvedEntry) === fs.realpathSync(__filename);
-  } catch {
-    return false;
+  const resolved = path.resolve(entry);
+  const candidates = [resolved, `${resolved}.ts`];
+  for (const candidate of candidates) {
+    if (candidate === __filename) return true;
+    try {
+      if (fs.realpathSync(candidate) === fs.realpathSync(__filename)) {
+        return true;
+      }
+    } catch {
+      // Ignore nonexistent candidate path
+    }
   }
+  return false;
 }
 
 function resolveListenPort(raw: string | undefined): number {
@@ -328,32 +335,53 @@ function resolveListenPort(raw: string | undefined): number {
 
 function resolveListenHost(raw: string | undefined): string {
   const trimmed = String(raw || '').trim();
-  return trimmed || '0.0.0.0';
+  if (!trimmed) return '0.0.0.0';
+  if (process.env.K_SERVICE && (trimmed === '127.0.0.1' || trimmed === 'localhost' || trimmed === '::1')) {
+    return '0.0.0.0';
+  }
+  return trimmed;
 }
 
 if (isMainEntry()) {
   const PORT = resolveListenPort(process.env.PORT);
   const HOST = resolveListenHost(process.env.HOST);
-  const app = createApp();
-  const server = http.createServer(app);
-  attachWebSocket(server);
-  startAutomaticBackupScheduler();
-  startFileRetentionScheduler();
 
-  server.on('error', (err) => {
-    console.error(`[krug] Failed to listen on http://${HOST}:${PORT}:`, err);
+  process.on('uncaughtException', (err) => {
+    console.error('[krug] Uncaught exception:', err);
     process.exit(1);
   });
-
-  const shutdown = () => {
-    flushPersistenceSync();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref();
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-
-  server.listen(PORT, HOST, () => {
-    console.log(`Krug server listening on http://${HOST}:${PORT}`);
+  process.on('unhandledRejection', (reason) => {
+    console.error('[krug] Unhandled rejection:', reason);
   });
+
+  try {
+    console.log(
+      `[krug] Starting server on http://${HOST}:${PORT} (node=${process.version}, env=${process.env.NODE_ENV || 'development'})`
+    );
+    const app = createApp();
+    const server = http.createServer(app);
+    attachWebSocket(server);
+    startAutomaticBackupScheduler();
+    startFileRetentionScheduler();
+
+    server.on('error', (err) => {
+      console.error(`[krug] Failed to listen on http://${HOST}:${PORT}:`, err);
+      process.exit(1);
+    });
+
+    const shutdown = () => {
+      flushPersistenceSync();
+      server.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 2000).unref();
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+
+    server.listen(PORT, HOST, () => {
+      console.log(`Krug server listening on http://${HOST}:${PORT}`);
+    });
+  } catch (err) {
+    console.error('[krug] Fatal startup error:', err);
+    process.exit(1);
+  }
 }
