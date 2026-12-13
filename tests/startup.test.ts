@@ -155,7 +155,7 @@ describe('Container & Cloud Run Startup Reliability', () => {
     }
   });
 
-  it('starts on 0.0.0.0 and answers /health immediately under Cloud Run K_SERVICE even with unreachable Redis', async () => {
+  it('starts on 0.0.0.0 and answers /health and / immediately under Cloud Run K_SERVICE even with HOST=1, unreachable Redis, and unreachable SQL_HOST', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krug-start-cloudrun-'));
     tempDirs.push(tmpDir);
     const port = await getFreePort();
@@ -165,9 +165,13 @@ describe('Container & Cloud Run Startup Reliability', () => {
         ...process.env,
         NODE_ENV: 'production',
         PORT: String(port),
-        HOST: '127.0.0.1',
+        HOST: '1',
         K_SERVICE: 'krug-studio',
         KRUG_REDIS_URL: 'redis://127.0.0.1:1/0',
+        SQL_HOST: '127.0.0.1',
+        SQL_USER: 'krug',
+        SQL_PASSWORD: 'invalid',
+        SQL_DB_NAME: 'krug',
         KRUG_DATA_DIR: path.join(tmpDir, 'data'),
         KRUG_AUTO_RESTORE: '0',
         KRUG_AUTO_PERSIST: '0',
@@ -178,7 +182,68 @@ describe('Container & Cloud Run Startup Reliability', () => {
       const startMs = Date.now();
       const health = await waitForHealth(port, proc);
       assert.equal(health.status, 'ok');
+      const rootRes = await fetch(`http://127.0.0.1:${port}/`);
+      assert.equal(rootRes.status, 200);
       assert.ok(Date.now() - startMs < 5000);
+    } finally {
+      await stopProc(proc);
+    }
+  });
+
+  it('ignores non-IP HOST=1 even outside Cloud Run and falls back to 0.0.0.0', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krug-start-badhost-'));
+    tempDirs.push(tmpDir);
+    const port = await getFreePort();
+    const env = { ...process.env };
+    delete env.K_SERVICE;
+    delete env.K_REVISION;
+    const proc = spawn(process.execPath, [path.join(rootDir, 'server.ts')], {
+      cwd: tmpDir,
+      env: {
+        ...env,
+        NODE_ENV: 'production',
+        PORT: String(port),
+        HOST: '1',
+        KRUG_DATA_DIR: path.join(tmpDir, 'data'),
+        KRUG_AUTO_RESTORE: '0',
+        KRUG_AUTO_PERSIST: '0',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      const health = await waitForHealth(port, proc);
+      assert.equal(health.status, 'ok');
+    } finally {
+      await stopProc(proc);
+    }
+  });
+
+  it('starts and listens when imported dynamically under K_SERVICE', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krug-start-import-'));
+    tempDirs.push(tmpDir);
+    const port = await getFreePort();
+    const serverUrl = new URL('../server.ts', import.meta.url).href;
+    const proc = spawn(
+      process.execPath,
+      ['--input-type=module', '-e', `await import(${JSON.stringify(serverUrl)});`],
+      {
+        cwd: tmpDir,
+        env: {
+          ...process.env,
+          NODE_ENV: 'production',
+          PORT: String(port),
+          HOST: '1',
+          K_SERVICE: 'krug-studio',
+          KRUG_DATA_DIR: path.join(tmpDir, 'data'),
+          KRUG_AUTO_RESTORE: '0',
+          KRUG_AUTO_PERSIST: '0',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    try {
+      const health = await waitForHealth(port, proc);
+      assert.equal(health.status, 'ok');
     } finally {
       await stopProc(proc);
     }

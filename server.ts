@@ -2,6 +2,7 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
@@ -128,9 +129,9 @@ export function createApp() {
   app.use(express.json({ limit: '2mb' }));
   app.use(globalRateLimiter);
 
-  // Lazy DB hydration on incoming requests (no eager startup probes)
+  // Lazy DB hydration on incoming API requests (no eager startup probes; static/health paths stay fast)
   app.use(async (req: Request, res: Response, next: NextFunction) => {
-    if (req.path === '/health' || !isDbPersistenceActive()) {
+    if (shouldBypassDbHydration(req.path) || !isDbPersistenceActive()) {
       next();
       return;
     }
@@ -282,15 +283,30 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
     }
   );
 
+  const staticOptions = {
+    setHeaders(res: Response, filePath: string) {
+      const base = path.basename(filePath).toLowerCase();
+      if (base === 'index.html' || base === 'sw.js' || base === 'manifest.json') {
+        res.setHeader('Cache-Control', 'no-cache');
+      } else if (/\.(?:png|ico)$/i.test(base)) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=300');
+      }
+    },
+  };
+
   // Serve frontend static assets at / and /ui
-  app.use('/ui', express.static(FRONTEND_DIR));
-  app.use(express.static(FRONTEND_DIR));
+  app.use('/ui', express.static(FRONTEND_DIR, staticOptions));
+  app.use(express.static(FRONTEND_DIR, staticOptions));
 
   app.get('/ui', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
   });
 
   app.get('/', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(FRONTEND_DIR, 'index.html'));
   });
 
@@ -306,7 +322,27 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
   return app;
 }
 
+function shouldBypassDbHydration(reqPath: string): boolean {
+  if (
+    reqPath === '/health' ||
+    reqPath === '/' ||
+    reqPath === '/ui' ||
+    reqPath.startsWith('/ui/') ||
+    reqPath === '/api' ||
+    reqPath === '/api/docs' ||
+    reqPath === '/openapi.yaml'
+  ) {
+    return true;
+  }
+  return /\.(?:html|js|css|ico|png|svg|jpg|jpeg|webp|json|webmanifest|map)$/i.test(reqPath);
+}
+
 function isMainEntry(): boolean {
+  const isTestRunner =
+    process.execArgv.includes('--test') || process.argv.some((arg) => arg.includes('.test.'));
+  if (!isTestRunner && Boolean(process.env.K_SERVICE || process.env.K_REVISION)) {
+    return true;
+  }
   const metaMain = (import.meta as unknown as { main?: boolean }).main;
   if (metaMain === true) return true;
   const entry = process.argv[1];
@@ -334,12 +370,16 @@ function resolveListenPort(raw: string | undefined): number {
 }
 
 function resolveListenHost(raw: string | undefined): string {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return '0.0.0.0';
-  if (process.env.K_SERVICE && (trimmed === '127.0.0.1' || trimmed === 'localhost' || trimmed === '::1')) {
+  if (process.env.K_SERVICE || process.env.K_REVISION) {
     return '0.0.0.0';
   }
-  return trimmed;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '0.0.0.0';
+  if (trimmed === 'localhost' || net.isIP(trimmed) !== 0) {
+    return trimmed;
+  }
+  console.warn(`[krug] Ignoring invalid HOST="${trimmed}", falling back to 0.0.0.0`);
+  return '0.0.0.0';
 }
 
 if (isMainEntry()) {
@@ -364,7 +404,16 @@ if (isMainEntry()) {
     startAutomaticBackupScheduler();
     startFileRetentionScheduler();
 
-    server.on('error', (err) => {
+    let retriedFallbackHost = false;
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EADDRNOTAVAIL' && HOST !== '0.0.0.0' && !retriedFallbackHost) {
+        retriedFallbackHost = true;
+        console.warn(`[krug] Address ${HOST}:${PORT} unavailable, falling back to 0.0.0.0:${PORT}`);
+        server.listen(PORT, '0.0.0.0', () => {
+          console.log(`Krug server listening on http://0.0.0.0:${PORT}`);
+        });
+        return;
+      }
       console.error(`[krug] Failed to listen on http://${HOST}:${PORT}:`, err);
       process.exit(1);
     });

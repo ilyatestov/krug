@@ -158,6 +158,9 @@ export function attachWebSocket(server: HttpServer): void {
     },
   });
   ensureWsPubSubSubscription();
+  wss.on('error', (err) => {
+    console.error('[krug][ws] WebSocket server error:', err);
+  });
 
   const aliveSockets = new WeakSet<WebSocket>();
   const socketUserIds = new WeakMap<WebSocket, number>();

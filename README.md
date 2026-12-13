@@ -1,10 +1,12 @@
 # Круг — командный и корпоративный чат реального времени
 
-**Круг** — мессенджер реального времени на **Node.js (>=22.18) + Express 5 + TypeScript + WebSocket (`ws`) + GraphQL** с адаптивным PWA-клиентом (`frontend/`). Основной режим работы (регистрация/вход по паролю + TOTP 2FA, чаты, сообщения, файлы) работает автономно без обязательных внешних баз и платных сервисов.
+**Круг** — мессенджер реального времени на **Node.js (>=22.18) + Express 5 + TypeScript + WebSocket (`ws`) + GraphQL** с модульным адаптивным PWA-клиентом (`frontend/`) и Android-оболочкой (`android/`).
+
+Основной режим (регистрация, вход с паролем + TOTP 2FA, чаты, сообщения, шифрованные файлы, офлайн-очередь) работает полностью автономно без обязательных внешних СУБД и платных облачных сервисов.
 
 ## Требования к системе
 
-- **Node.js** `>= 22.18` (нативный запуск TypeScript `node server.ts` и встроенный раннер `node --test`)
+- **Node.js** `>= 22.18` (нативный запуск `.ts` через `node server.ts`, встроенные `node:sqlite` и `node:test`)
 - **npm** `>= 10`
 - Свободный TCP-порт (по умолчанию `PORT=3000`, `HOST=0.0.0.0`, настраивается через `.env`)
 
@@ -17,40 +19,70 @@ npm ci
 # 2. (Опционально) Создание .env для настройки порта, секретов и интеграций
 cp .env.example .env
 
-# 3. Запуск сервера (загружает .env автоматически через dotenv)
+# 3. Запуск сервера (загружает .env автоматически)
 npm run dev
-# или напрямую без tsx (на Node >=22.18):
+# или напрямую без tsx (Node >= 22.18):
 npm start
 ```
 
 После запуска:
-- Веб-клиент и PWA: `http://localhost:3000/`
-- Интерактивная документация API (OpenAPI 3.1): `http://localhost:3000/api/docs` (`/openapi.yaml`)
-- Проверка работоспособности: `http://localhost:3000/health`
+- **Веб-клиент и PWA**: `http://localhost:3000/` (также `/ui`)
+- **Интерактивная документация API (OpenAPI 3.1)**: `http://localhost:3000/api/docs` (`/openapi.yaml`)
+- **Healthcheck**: `http://localhost:3000/health`
+
+## Структура проекта
+
+```text
+├── server.ts                 # Точка входа Express + WebSocket + раздача frontend/ + graceful shutdown
+├── src/                      # Серверные модули (TypeScript)
+│   ├── auth.ts               # Авторизация, PBKDF2, сессии, TOTP 2FA, CSRF, rate limiting
+│   ├── chat.ts               # Чаты (direct/group/topic), сообщения, реакции, pin/mute/forward, поиск
+│   ├── files.ts              # Потоковая загрузка, AES-256-GCM, ротация ключей, квоты, TTL, EICAR
+│   ├── users.ts              # Профиль, приватность, уведомления, администрирование, аудит
+│   ├── ws.ts                 # WebSocket-брокер реального времени (/ws)
+│   ├── graphql.ts            # GraphQL API (/graphql)
+│   ├── webhooks.ts           # Вебхуки (Generic/Slack/Telegram) с SSRF-защитой и HMAC-SHA256
+│   ├── push.ts / oauth.ts    # Web Push (VAPID RFC 8291) и внешний OAuth 2.0 / OIDC / Firebase
+│   ├── store.ts / backup.ts  # Индексированное хранилище + SQLite/JSON снимки и автовосстановление
+│   └── db/                   # Опциональный PostgreSQL / Drizzle ORM + миграции
+├── frontend/                 # Модульный Vanilla ES2022 PWA-клиент (без сборочного шага)
+│   ├── index.html            # Семантическая разметка интерфейса
+│   ├── styles.css            # Адаптивные стили, светлая/темная тема, мобильный thumb-zone layout
+│   ├── app.js                # Основная логика клиента, WebSocket reconnect, drag&drop, hotkeys
+│   ├── modals.js             # Модальные окна (чаты, профиль/2FA, админка, быстрый переход, справка)
+│   ├── format.js             # Безопасный Markdown, черновики, офлайн-очередь, оконная лента, хелперы
+│   ├── icons.js              # SVG-иконки интерфейса
+│   ├── api.js / ui.js        # HTTP-клиент, прогресс загрузки, тосты, медиа-предпросмотр
+│   └── sw.js / manifest.json # Service Worker (`krug-shell-v5`), Web Push и PWA-манифест
+├── android/                  # Android WebView проект + GitHub Releases APK workflow
+├── docs/                     # Инструкции для пользователей, администраторов, разработчиков и OpenAPI
+└── tests/                    # Интеграционные, юнит- и E2E-тесты (`node --test` и Playwright)
+```
 
 ## Скрипты `package.json`
 
 | Команда | Назначение |
 |---|---|
 | `npm run dev` | Запуск в режиме разработки (`tsx server.ts`) |
-| `npm start` | Запуск напрямую через Node.js (`node server.ts`) |
+| `npm start` | Продакшн-запуск напрямую через Node.js (`node server.ts`) |
 | `npm run build` | Проверка типов TypeScript (`tsc --noEmit`) |
 | `npm run lint` | Проверка типов (`tsc --noEmit`) |
-| `npm test` | Запуск тестов (`node --test tests/*.test.ts`) |
+| `npm test` | Запуск всех юнит- и интеграционных тестов (`node --test tests/*.test.ts`) |
 | `npm run test:coverage` | Прогон тестов с отчетом покрытия кода |
 
 ## Основные возможности
 
+- **Удобный интерфейс и управление**: многострочный редактор (`Enter` — отправка, `Shift+Enter` — перенос строки), панель форматирования Markdown (`B`, `I`, код, блок кода, список), загрузка файлов перетаскиванием (**Drag & Drop**) и вставка скриншотов из буфера обмена (`Ctrl/Cmd + V`), быстрый переход между чатами (`Ctrl/Cmd + K`), панель горячих клавиш (`?`), разделители по дням, кнопка «вниз» при чтении истории и расширенный выбор реакций (`👍 ❤️ 🔥 🎉 👀 🚀`).
 - **Чаты и сообщения**: групповые, личные (`direct`) и тематические (`topic`) чаты, ответы, реакции, редактирование с историей, закрепление (`pin`), пересылка (`forward`), отключение уведомлений (`mute`), статусы доставки/прочтения (`✓` / `✓✓`), поиск, массовое удаление и cursor-пагинация.
-- **Реальное время и PWA**: WebSocket (`/ws`) с экспоненциальным reconnect и heartbeat, индикатор набора текста, онлайн-присутствие, нативные ES-модули (`api.js`, `format.js`, `ui.js`, `app.js`) с оконной виртуализацией ленты, Service Worker (`frontend/sw.js`) и персистентная офлайн-очередь в `localStorage`.
-- **Файлы**: потоковая загрузка и шифрование `AES-256-GCM`, проверка magic bytes и EICAR-сигнатур, кольцо ключей и ротация (`POST /files/rotate-keys`), квоты и TTL-очистка, потоковая расшифровка (`fs`), `ETag`/`304`, подключаемый драйвер хранения (`memory` / `fs` / объектный HTTP endpoint).
-- **Безопасность и наблюдаемость**: PBKDF2-HMAC-SHA256 пароли с солью, `HttpOnly` cookie и Bearer-сессии, RFC 6238 TOTP 2FA, защита от XSS/CSRF/SSRF, rate limiting, аудит, резервные копии (`/admin/backup`), `X-Request-Id`, OpenAPI 3.1 (`/api/docs`) и Prometheus (`/metrics/prometheus`).
-- **Опциональные интеграции (через env)**: PostgreSQL / Drizzle ORM (`SQL_*`), Redis (`KRUG_REDIS_URL`), Google Firebase Auth / GitHub / OIDC, Web Push (VAPID, RFC 8291), SMTP с очередью ретраев и вебхуки (Generic / Slack / Telegram).
+- **Реальное время и PWA**: WebSocket (`/ws`) с экспоненциальным reconnect и heartbeat, индикатор набора текста, онлайн-присутствие, Service Worker (`frontend/sw.js`) и персистентная офлайн-очередь в `localStorage`.
+- **Безопасность и файлы**: PBKDF2-HMAC-SHA256 пароли, `HttpOnly` cookie + Bearer-сессии, RFC 6238 TOTP 2FA, `AES-256-GCM` шифрование файлов с ротацией ключей, защита от XSS/CSRF/SSRF, rate limiting, аудит и резервные копии.
 
 ## Документация
 
-- [Подробная инструкция по установке и запуску](docs/INSTALL.md)
+- [Руководство пользователя (клавиши, форматирование, файлы, 2FA)](docs/for_users/README.md)
+- [Руководство администратора (мониторинг, бэкапы, безопасность)](docs/for_admins/README.md)
+- [Установка, Docker и Cloud Run](docs/INSTALL.md)
 - [Архитектура и рекомендации](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md)
 - [Документация API](docs/api_documentation.md) и [OpenAPI 3.1 YAML](docs/openapi.yaml)
+- [FAQ и устранение неполадок](docs/faq_and_troubleshooting.md)
 - [Тестирование и производительность](docs/testing_and_performance.md)
-- [Отчет по задачам (`tasks/`)](tasks/REPORT.md)

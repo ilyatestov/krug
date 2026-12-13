@@ -1,78 +1,78 @@
-# Руководство по установке, настройке и запуску «Круг»
+# Руководство по установке, настройке и развертыванию «Круг»
 
-## 1. Что необходимо для запуска
+## 1. Требования
+- **ОС**: Linux, macOS или Windows (WSL2).
+- **Node.js**: `>= 22.18` (нативное выполнение TypeScript `node server.ts`, встроенные `node:sqlite` и `node:test`).
+- **npm**: `>= 10`.
+- **Базы данных**: для базовой работы не требуются — состояние сохраняется локально в `./data/`. Для горизонтального масштабирования можно подключить PostgreSQL (`SQL_*`) и Redis (`KRUG_REDIS_URL`).
 
-- **Операционная система**: Linux, macOS или Windows (WSL2).
-- **Node.js**: версия **22.18** или выше (поддержка нативного запуска `.ts`, встроенного `node:sqlite` и `node:test`).
-- **Пакетный менеджер**: `npm` (`>= 10`).
-- **Сеть**: открытый TCP-порт (по умолчанию `PORT=3000`, `HOST=0.0.0.0`, настраивается через `.env`).
-- **Внешние базы данных**: НЕ требуются для основного режима работы (состояние сохраняется бесплатно локально в `./data/`).
-
-## 2. Пошаговая установка
+## 2. Локальный запуск
 
 ```bash
-# 1. Установка зависимостей по зафиксированному package-lock.json
+# 1. Установка зависимостей по package-lock.json
 npm ci
 
-# 2. (Опционально) Создание файла переменных окружения
+# 2. (Опционально) Настройка переменных окружения
 cp .env.example .env
-```
 
-## 3. Переменные окружения
-
-Отредактируйте `.env` (или задайте переменные в среде развертывания):
-
-| Переменная | По умолчанию | Описание |
-|---|---|---|
-| `PORT` / `HOST` | `3000` / `0.0.0.0` | Порт и сетевой интерфейс сервера |
-| `KRUG_ADMIN_PASSWORD` | пусто | Пароль для назначения администратора через `/auth/claim-admin` (если пусто — разрешено только первому пользователю при старте) |
-| `KRUG_FILE_ENCRYPTION_KEY` | файл `data/encryption.key` | Секрет AES-256-GCM шифрования файлов (при отсутствии генерируется в `data/encryption.key`; с `KRUG_REQUIRE_ENCRYPTION_KEY=1` задаётся обязательно) |
-| `KRUG_DATA_DIR` | `./data` | Базовый каталог локальной персистентности (`krug.sqlite`, `backups/`, `objects/`, ключи) |
-| `KRUG_BACKUP_DIR` | `./data/backups` | Каталог снимков данных |
-| `KRUG_AUTO_RESTORE` | `1` (включено) | Автоматическое восстановление последнего снимка при старте (`0` отключает) |
-| `KRUG_ALLOWED_ORIGINS` | пусто | Список разрешенных CORS/WebSocket `Origin` через запятую (по умолчанию — только same-origin) |
-| `KRUG_TRUST_PROXY` | `false` | Включение `trust proxy` за reverse proxy (`1`, `true` или число хопов) |
-| `KRUG_JWT_EXPIRE_MINUTES` | `30` | Время жизни пользовательской сессии в минутах |
-| `KRUG_MAX_FILE_SIZE` | `20971520` | Максимальный размер загружаемого файла в байтах (20 МБ) |
-
-Дополнительные интеграции (PostgreSQL `SQL_*`, Redis `KRUG_REDIS_URL`, OAuth `KRUG_GITHUB_*` / `KRUG_OIDC_*`, `KRUG_VAPID_*`, `KRUG_SMTP_*`) включаются только при задании соответствующих переменных.
-
-## 4. Запуск и проверка
-
-```bash
-# Режим разработки (автозагрузка .env)
+# 3. Запуск в режиме разработки
 npm run dev
 
-# Продакшн-режим
+# Или проверка типов и продакшн-старт без сборщика
 npm run build
 npm start
 ```
 
-Проверка работоспособности:
+Проверка после старта:
 ```bash
 curl http://localhost:3000/health
 ```
 
-### Первый запуск и права администратора
-1. Откройте `http://localhost:3000/` и зарегистрируйте первого пользователя.
-2. Откройте **Профиль → Стать администратором (первый запуск)** (или передайте `KRUG_ADMIN_PASSWORD`).
-3. После появления первого администратора повторная выдача прав без `KRUG_ADMIN_PASSWORD` блокируется.
+## 3. Переменные окружения
 
-## 5. Мобильное приложение Android (APK из GitHub Releases)
+| Переменная | По умолчанию | Описание |
+|---|---|---|
+| `PORT` / `HOST` | `3000` / `0.0.0.0` | Порт и интерфейс прослушивания |
+| `KRUG_ADMIN_PASSWORD` | пусто | Пароль для назначения администратора через `/auth/claim-admin` |
+| `KRUG_FILE_ENCRYPTION_KEY` | `data/encryption.key` | Ключ `AES-256-GCM` для файлов; при `KRUG_REQUIRE_ENCRYPTION_KEY=1` должен быть задан явно |
+| `KRUG_DATA_DIR` / `KRUG_BACKUP_DIR` | `./data` / `./data/backups` | Каталоги локального хранилища и снимков |
+| `KRUG_AUTO_RESTORE` | `1` | Автовосстановление последнего снимка при запуске (`0` отключает) |
+| `KRUG_ALLOWED_ORIGINS` | пусто | Разрешенные CORS/WebSocket `Origin` (по умолчанию same-origin) |
+| `KRUG_TRUST_PROXY` | `false` | Доверие `X-Forwarded-*` за reverse proxy (`1` или `true`) |
+| `KRUG_JWT_EXPIRE_MINUTES` | `30` | Время жизни сессии в минутах |
+| `KRUG_MAX_FILE_SIZE` | `20971520` | Максимальный размер файла в байтах (20 МБ) |
 
-Проект включает бесплатную сборку Android APK (`android/`) на базе GitHub Actions без платной публикации в Google Play:
+Дополнительные интеграции (`SQL_HOST`/`SQL_USER`/`SQL_DB_NAME`, `KRUG_REDIS_URL`, `KRUG_GITHUB_*`, `KRUG_OIDC_*`, `KRUG_VAPID_*`, `KRUG_SMTP_*`) активируются только при заполнении соответствующих переменных в `.env`.
 
-1. **Автоматический релиз по тегу**:
+## 4. Запуск в Docker и Docker Compose
+
+Для развертывания с PostgreSQL 16 и Redis 7 предусмотрены `Dockerfile` и `docker-compose.yml`:
+```bash
+docker compose up -d --build
+```
+Сервер поднимется на порту `3000`, подключит Postgres и Redis и начнет обслуживать веб-клиент и API.
+
+## 5. Развертывание в Cloud Run
+
+- Точка запуска контейнера: `"start": "node server.ts"`.
+- Сервер автоматически биндится к `0.0.0.0:$PORT` при наличии переменных `K_SERVICE`/`K_REVISION` (игнорируя некорректные значения `HOST`).
+- Маршруты `/health`, `/`, `/ui` и статические файлы отвечают мгновенно, не дожидаясь ленивой гидратации PostgreSQL/Cloud SQL, чтобы healthcheck-пробы проходили без задержек.
+- Рекомендуется задавать `KRUG_TRUST_PROXY=1`, `KRUG_SECRET_KEY` и `KRUG_FILE_ENCRYPTION_KEY` в переменных среды сервиса.
+
+## 6. Мобильное приложение Android (APK через GitHub Releases)
+
+Проект включает сборку Android APK (`android/`) на базе GitHub Actions:
+1. **Релиз по тегу**:
    ```bash
    git tag v1.0.0
    git push origin v1.0.0
    ```
-   Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.0.apk`, `krug-v1.0.0-debug.apk` и `SHA256SUMS.txt` и прикрепит их к GitHub Release.
-2. **Ручной запуск в GitHub Actions**: откройте вкладку **Actions → Build & Release Android APK → Run workflow**, при необходимости укажите свой `server_url` (по умолчанию `https://krug-studio.ai.studio`).
-3. **Постоянная подпись релизов (опционально)**: добавьте в GitHub Repository Secrets переменные `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` — тогда обновления APK будут ставиться поверх предыдущей версии без переустановки. Не коммитьте `*.keystore` / `*.jks` в git.
-4. **Смена адреса сервера в приложении**: внутри APK в форме входа и в окне «Профиль» доступна кнопка **«Адрес сервера (Android)»** для подключения к любому собственному серверу.
+   Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.0.apk`, `krug-v1.0.0-debug.apk` и `SHA256SUMS.txt`.
+2. **Ручной запуск**: **Actions → Build & Release Android APK → Run workflow** с указанием своего `server_url`.
+3. **Постоянная подпись**: добавьте `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` в GitHub Secrets.
+4. **Смена сервера в приложении**: в форме входа и окне «Профиль» доступна кнопка **«Адрес сервера (Android)»**.
 
-## 6. Тестирование
+## 7. Проверка и тестирование
 
 ```bash
 npm run build

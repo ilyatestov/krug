@@ -235,7 +235,9 @@ describe('Block 9: Streaming File Encryption/Rotation, Direct SQL Helpers, ES AP
 
     const swContent = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'frontend/sw.js'), 'utf-8');
     assert.ok(swContent.includes("'/api.js'"));
-    assert.ok(swContent.includes('krug-shell-v4'));
+    assert.ok(swContent.includes("'/styles.css'"));
+    assert.ok(swContent.includes("'/modals.js'"));
+    assert.match(swContent, /krug-shell-v[4-9]\d*/);
   });
 
   it('exposes optional direct SQL query helpers, aligned Drizzle schema columns, and Playwright + Docker CI jobs', async () => {

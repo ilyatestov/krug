@@ -273,3 +273,109 @@ export function computeMessageWindow(totalCount, endIndex = null, windowSize = D
     hiddenAfter: Math.max(0, total - clampedEnd),
   };
 }
+
+export const QUICK_REACTIONS = ['👍', '❤️', '🔥', '🎉', '👀', '🚀'];
+
+export function getAvatarInitials(label) {
+  const cleaned = String(label || '')
+    .replace(/^[@#]+/, '')
+    .trim();
+  if (!cleaned) return 'К';
+  const words = cleaned.split(/[\s._-]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+export function getAvatarTone(seed) {
+  const str = String(seed ?? '');
+  let hash = 0;
+  for (let i = 0; i < str.length; i += 1) {
+    hash = (hash * 31 + str.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash) % 6;
+}
+
+export function getMessageDateKey(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function formatDayLabel(iso, now = new Date()) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const key = getMessageDateKey(d);
+  const todayKey = getMessageDateKey(now);
+  if (key === todayKey) return 'Сегодня';
+  const yesterday = new Date(now.getTime());
+  yesterday.setDate(now.getDate() - 1);
+  if (key === getMessageDateKey(yesterday)) return 'Вчера';
+  const opts =
+    d.getFullYear() === now.getFullYear()
+      ? { day: 'numeric', month: 'long' }
+      : { day: 'numeric', month: 'long', year: 'numeric' };
+  return d.toLocaleDateString('ru-RU', opts);
+}
+
+export function applyMarkdownFormat(text, selStart = 0, selEnd = 0, kind = 'bold') {
+  const src = String(text ?? '');
+  const start = Math.max(0, Math.min(src.length, Number(selStart) || 0));
+  const end = Math.max(start, Math.min(src.length, Number(selEnd) || start));
+  const selected = src.slice(start, end);
+  const before = src.slice(0, start);
+  const after = src.slice(end);
+
+  const wrap = (prefix, suffix, placeholder) => {
+    const inner = selected || placeholder;
+    const inserted = `${prefix}${inner}${suffix}`;
+    return {
+      value: `${before}${inserted}${after}`,
+      selectionStart: start + prefix.length,
+      selectionEnd: start + prefix.length + inner.length,
+    };
+  };
+
+  if (kind === 'bold') return wrap('**', '**', 'текст');
+  if (kind === 'italic') return wrap('*', '*', 'текст');
+  if (kind === 'code') return wrap('`', '`', 'код');
+  if (kind === 'codeblock') {
+    const nlBefore = before && !before.endsWith('\n') ? '\n' : '';
+    const nlAfter = after && !after.startsWith('\n') ? '\n' : '';
+    return wrap(`${nlBefore}\`\`\`\n`, `\n\`\`\`${nlAfter}`, 'код');
+  }
+  if (kind === 'list') {
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const prefix = before.slice(lineStart);
+    const body = selected || 'пункт списка';
+    const formatted = body
+      .split(/\r?\n/)
+      .map((line) => (line.startsWith('- ') ? line : `- ${line}`))
+      .join('\n');
+    const needNewline = prefix.length > 0 && start === end ? '\n' : '';
+    const value = `${before}${needNewline}${formatted}${after}`;
+    const caret = before.length + needNewline.length + formatted.length;
+    return { value, selectionStart: caret, selectionEnd: caret };
+  }
+  return { value: src, selectionStart: start, selectionEnd: end };
+}
+
+export function filterChatsLocally(items, query) {
+  const list = Array.isArray(items) ? items : [];
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((item) => {
+    const c = item && item.chat ? item.chat : item;
+    if (!c) return false;
+    const title = String(c.title || '').toLowerCase();
+    const topic = String(c.topic || '').toLowerCase();
+    const kind = String(c.kind || '').toLowerCase();
+    return title.includes(q) || topic.includes(q) || kind.includes(q);
+  });
+}

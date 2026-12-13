@@ -3,9 +3,16 @@ import http from 'node:http';
 import type net from 'node:net';
 import { after, before, describe, it } from 'node:test';
 import {
+  QUICK_REACTIONS,
+  applyMarkdownFormat,
+  filterChatsLocally,
   formatBytes,
+  formatDayLabel,
+  getAvatarInitials,
+  getAvatarTone,
   getDraftStorageKey,
   getFilePreviewKind,
+  getMessageDateKey,
   isSafeHttpUrl,
   readChatDraft,
   renderSafeMarkdownHtml,
@@ -244,12 +251,50 @@ describe('Block 7: Frontend Modules, Safe Markdown, Drafts, Pin/Mute/Forward', (
     assert.equal(await dlRes.text(), 'krug-block7-attachment');
   });
 
-  it('serves modular frontend scripts /format.js, /ui.js, /app.js cleanly', async () => {
-    for (const p of ['/format.js', '/ui.js', '/app.js']) {
+  it('provides pure helpers for initials avatars, day dividers, markdown toolbar, and quick chat filter', () => {
+    assert.ok(Array.isArray(QUICK_REACTIONS) && QUICK_REACTIONS.length >= 6);
+    assert.equal(getAvatarInitials('Иван Петров'), 'ИП');
+    assert.equal(getAvatarInitials('@krug_team'), 'KT');
+    assert.equal(getAvatarInitials(''), 'К');
+    const tone = getAvatarTone('general');
+    assert.ok(tone >= 0 && tone < 6);
+    assert.equal(getAvatarTone('general'), tone);
+
+    const now = new Date('2026-12-13T12:00:00');
+    assert.equal(getMessageDateKey(now.toISOString()), '2026-12-13');
+    assert.equal(formatDayLabel(now.toISOString(), now), 'Сегодня');
+    const yest = new Date('2026-12-12T10:30:00');
+    assert.equal(formatDayLabel(yest.toISOString(), now), 'Вчера');
+    const older = new Date('2025-05-09T09:00:00');
+    assert.ok(formatDayLabel(older.toISOString(), now).includes('2025'));
+
+    const boldSel = applyMarkdownFormat('Привет мир', 7, 10, 'bold');
+    assert.equal(boldSel.value, 'Привет **мир**');
+    const codeEmpty = applyMarkdownFormat('abc ', 4, 4, 'code');
+    assert.equal(codeEmpty.value, 'abc `код`');
+    const blockFmt = applyMarkdownFormat('x = 1', 0, 5, 'codeblock');
+    assert.equal(blockFmt.value, '```\nx = 1\n```');
+    const listFmt = applyMarkdownFormat('первый\nвторой', 0, 13, 'list');
+    assert.equal(listFmt.value, '- первый\n- второй');
+
+    const sampleChats = [
+      { chat: { id: 1, title: 'Разработка', topic: 'API', kind: 'group' } },
+      { chat: { id: 2, title: 'Дизайн', topic: 'UI/UX', kind: 'topic' } },
+    ];
+    assert.equal(filterChatsLocally(sampleChats, 'api').length, 1);
+    assert.equal(filterChatsLocally(sampleChats, 'дизайн')[0].chat.id, 2);
+    assert.equal(filterChatsLocally(sampleChats, '').length, 2);
+  });
+
+  it('serves modular frontend scripts and styles cleanly', async () => {
+    for (const p of ['/format.js', '/ui.js', '/icons.js', '/modals.js', '/app.js']) {
       const res = await fetch(`${baseUrl}${p}`);
       assert.equal(res.status, 200, `Expected 200 for ${p}`);
       const ctype = (res.headers.get('content-type') || '').toLowerCase();
       assert.ok(ctype.includes('javascript'), `Expected JS mime for ${p}, got ${ctype}`);
     }
+    const cssRes = await fetch(`${baseUrl}/styles.css`);
+    assert.equal(cssRes.status, 200);
+    assert.ok((cssRes.headers.get('content-type') || '').toLowerCase().includes('text/css'));
   });
 });
