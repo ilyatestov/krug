@@ -23,6 +23,12 @@ import {
 import { adminAuth } from './lib/firebase-admin.ts';
 import { logAction, logSecurityEvent } from './logging.ts';
 import {
+  isAllowedOrigin,
+  isHttpsRequest,
+  parseAllowedOriginsEnv,
+  resolveClientIp,
+} from './proxy.ts';
+import {
   parsePositiveInt,
   sanitizeText,
   validateEmail,
@@ -208,8 +214,13 @@ function rateLimitReset(identifier: string): void {
   }
 }
 
+function getClientIp(req: Request): string {
+  const trustProxy = req.app?.get ? (req.app.get('trust proxy') as boolean | number | string) : false;
+  return resolveClientIp(req, trustProxy);
+}
+
 export async function globalRateLimiter(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const ip = getClientIp(req);
   const blocked = await rateLimitCheckDistributed(`global:${ip}`, GLOBAL_RATE_LIMIT_MAX);
   if (blocked) {
     logSecurityEvent('global_rate_limit', `ip=${ip}`, null, ip);
@@ -236,7 +247,8 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 export function setSessionCookie(req: Request, res: Response, token: string): void {
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const trustProxy = req.app?.get ? (req.app.get('trust proxy') as boolean | number | string) : true;
+  const isHttps = isHttpsRequest(req, trustProxy || true);
   const maxAge = SESSION_TTL_MINUTES * 60;
   const parts = [`${COOKIE_NAME}=${encodeURIComponent(token)}`, 'HttpOnly', 'Path=/', `Max-Age=${maxAge}`];
   if (isHttps) {
@@ -248,7 +260,8 @@ export function setSessionCookie(req: Request, res: Response, token: string): vo
 }
 
 function clearSessionCookie(req: Request, res: Response): void {
-  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const trustProxy = req.app?.get ? (req.app.get('trust proxy') as boolean | number | string) : true;
+  const isHttps = isHttpsRequest(req, trustProxy || true);
   const parts = [`${COOKIE_NAME}=`, 'HttpOnly', 'Path=/', 'Max-Age=0'];
   if (isHttps) {
     parts.push('Secure', 'SameSite=None', 'Partitioned');
@@ -284,6 +297,28 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
   return token;
 }
 
+let sessionCleanupTimer: ReturnType<typeof setInterval> | null = null;
+
+export function startSessionCleanupScheduler(intervalMs = 5 * 60 * 1000): void {
+  if (sessionCleanupTimer) return;
+  const safeInterval = Math.max(50, intervalMs);
+  sessionCleanupTimer = setInterval(() => {
+    try {
+      pruneExpiredSessions();
+    } catch {
+      // Non-fatal cleanup tick
+    }
+  }, safeInterval);
+  sessionCleanupTimer.unref();
+}
+
+export function stopSessionCleanupScheduler(): void {
+  if (sessionCleanupTimer) {
+    clearInterval(sessionCleanupTimer);
+    sessionCleanupTimer = null;
+  }
+}
+
 export function pruneExpiredSessions(): number {
   const now = Date.now();
   let removed = 0;
@@ -302,8 +337,9 @@ export function pruneExpiredSessions(): number {
 export function validateSession(token: string): number | null {
   if (!token) return null;
   const th = tokenHash(token);
+  const now = Date.now();
   const cached = cacheGet<{ user_id: number; expires_at: number }>(getSessionCacheKey(th));
-  if (cached && cached.expires_at > Date.now()) {
+  if (cached && cached.expires_at > now) {
     const user = db.users.get(cached.user_id);
     if (!user || user.is_active) {
       return cached.user_id;
@@ -311,11 +347,15 @@ export function validateSession(token: string): number | null {
     return null;
   }
 
-  pruneExpiredSessions();
   const sessionId = db.sessionsByTokenHash.get(th);
   if (!sessionId) return null;
   const session = db.sessions.get(sessionId);
-  if (!session || session.expires_at <= Date.now()) {
+  if (!session) return null;
+  if (session.expires_at <= now) {
+    db.sessions.delete(sessionId);
+    db.sessionsByTokenHash.delete(th);
+    cacheDelete(getSessionCacheKey(th));
+    deleteSessionInDb(th);
     return null;
   }
 
@@ -399,23 +439,12 @@ export function verifyCsrfToken(userId: number, token: string): boolean {
 function isSameOriginMutationAllowed(req: Request): boolean {
   if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return true;
   const origin = req.headers.origin;
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-    .split(',')[0]
-    .trim();
-  if (origin && host) {
-    try {
-      if (new URL(origin).host !== host) return false;
-    } catch {
-      return false;
-    }
+  const allowedOrigins = parseAllowedOriginsEnv(process.env['KRUG_ALLOWED_ORIGINS']);
+  if (origin) {
+    return isAllowedOrigin(origin, req.headers, allowedOrigins);
   }
   if (req.headers['x-requested-with'] === 'XMLHttpRequest') return true;
-  if (!origin || !host) return false;
-  try {
-    return new URL(origin).host === host;
-  } catch {
-    return false;
-  }
+  return false;
 }
 
 export async function requireUser(req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> {
@@ -443,7 +472,7 @@ export async function requireUser(req: AuthenticatedRequest, res: Response, next
     const csrfHeader = String(req.headers['x-csrf-token'] || '');
     const uid = await validateSessionAsync(token);
     if (!uid || !verifyCsrfToken(uid, csrfHeader)) {
-      logSecurityEvent('csrf_blocked', `path=${req.path}`, uid, req.ip || '');
+      logSecurityEvent('csrf_blocked', `path=${req.path}`, uid, getClientIp(req));
       res.status(403).json({ detail: 'CSRF проверка не пройдена' });
       return;
     }
@@ -485,7 +514,7 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
   void requireUser(req, res, () => {
     const user = req.userId ? db.users.get(req.userId) : undefined;
     if (!user || user.role !== 'admin') {
-      logSecurityEvent('unauthorized_admin_access', `path=${req.path}`, req.userId || null, req.ip || '');
+      logSecurityEvent('unauthorized_admin_access', `path=${req.path}`, req.userId || null, getClientIp(req));
       res.status(403).json({ detail: 'Требуются права администратора' });
       return;
     }
@@ -613,7 +642,7 @@ authRouter.post('/register', async (req: Request, res: Response) => {
     ensureWelcomeChatForUser(id);
     schedulePersistenceFlush(true);
 
-    logAction(id, 'register', `username=${username}`, req.ip || '');
+    logAction(id, 'register', `username=${username}`, getClientIp(req));
     res.json({
       message: 'Пользователь успешно зарегистрирован',
       user: { id, username, role: user.role },
@@ -627,7 +656,7 @@ authRouter.post('/login', async (req: Request, res: Response) => {
   const username = String(req.body?.username || '').trim();
   const password = String(req.body?.password || '');
   const totpInput = req.body?.totp_code ? String(req.body.totp_code).trim() : '';
-  const ip = req.ip || '';
+  const ip = getClientIp(req);
 
   const userBlocked = await rateLimitCheckDistributed(`login:${username}`);
   const ipBlocked = await rateLimitCheckDistributed(`login_ip:${ip}`, RATE_LIMIT_IP_MAX_ATTEMPTS);
@@ -691,7 +720,7 @@ authRouter.post('/logout', requireUser, (req: AuthenticatedRequest, res: Respons
   }
   clearSessionCookie(req, res);
   schedulePersistenceFlush();
-  logAction(userId, 'logout', '', req.ip || '');
+  logAction(userId, 'logout', '', getClientIp(req));
   res.json({ message: 'Выход выполнен успешно' });
 });
 
@@ -789,7 +818,7 @@ authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Re
       providedPasscode.length !== envPasscode.length ||
       !crypto.timingSafeEqual(Buffer.from(providedPasscode), Buffer.from(envPasscode))
     ) {
-      logSecurityEvent('failed_admin_claim', 'invalid_passcode', user.id, req.ip || '');
+      logSecurityEvent('failed_admin_claim', 'invalid_passcode', user.id, getClientIp(req));
       res.status(403).json({ detail: 'Неверный пароль администратора' });
       return;
     }
@@ -806,18 +835,18 @@ authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Re
       : db.users.size === 1 ||
         (db.users.size <= 2 && (user.id === 1 || isFirstChatCreator));
     if (!allowedInBootstrap) {
-      logSecurityEvent('failed_admin_claim', 'non_empty_store_without_password', user.id, req.ip || '');
+      logSecurityEvent('failed_admin_claim', 'non_empty_store_without_password', user.id, getClientIp(req));
       res.status(403).json({ detail: 'Для получения прав администратора задайте KRUG_ADMIN_PASSWORD' });
       return;
     }
     console.warn(`[krug][security] /auth/claim-admin executed without KRUG_ADMIN_PASSWORD by user #${user.id} (${user.username})`);
-    logSecurityEvent('admin_claimed_without_password', `username=${user.username}`, user.id, req.ip || '');
+    logSecurityEvent('admin_claimed_without_password', `username=${user.username}`, user.id, getClientIp(req));
   }
 
   user.role = 'admin';
   syncUser(user);
   schedulePersistenceFlush(true);
-  logAction(user.id, 'admin_claimed', `username=${user.username}`, req.ip || '');
+  logAction(user.id, 'admin_claimed', `username=${user.username}`, getClientIp(req));
   res.json({ message: 'Права администратора назначены', role: user.role });
 });
 
@@ -852,7 +881,7 @@ authRouter.delete('/sessions/:session_id', requireUser, (req: AuthenticatedReque
   cacheDelete(makeKey('session', session.token_hash));
   deleteSessionInDb(session.token_hash);
   schedulePersistenceFlush();
-  logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, req.ip || '');
+  logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, getClientIp(req));
   res.json({ message: 'Сессия завершена' });
 });
 
@@ -886,7 +915,7 @@ authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Res
   user.two_factor_enabled = 1;
   syncUser(user);
   schedulePersistenceFlush(true);
-  logAction(user.id, '2fa_enabled', '', req.ip || '');
+  logAction(user.id, '2fa_enabled', '', getClientIp(req));
   res.json({ message: 'Двухфакторная аутентификация включена' });
 });
 
@@ -902,7 +931,7 @@ authRouter.post('/2fa/disable', requireUser, async (req: AuthenticatedRequest, r
     const passwordOk = password ? await verifyPasswordAsync(password, user.password_hash, user.salt) : false;
     const totpOk = code && user.two_factor_secret ? verifyTotp(user.two_factor_secret, code) : false;
     if (!passwordOk && !totpOk) {
-      logSecurityEvent('failed_2fa_disable', `username=${user.username}`, user.id, req.ip || '');
+      logSecurityEvent('failed_2fa_disable', `username=${user.username}`, user.id, getClientIp(req));
       res.status(403).json({ detail: 'Для отключения 2FA подтвердите пароль или текущий 6-значный код' });
       return;
     }
@@ -911,7 +940,7 @@ authRouter.post('/2fa/disable', requireUser, async (req: AuthenticatedRequest, r
   user.two_factor_secret = null;
   syncUser(user);
   schedulePersistenceFlush(true);
-  logAction(user.id, '2fa_disabled', '', req.ip || '');
+  logAction(user.id, '2fa_disabled', '', getClientIp(req));
   res.json({ message: 'Двухфакторная аутентификация отключена' });
 });
 

@@ -47,14 +47,27 @@ export function readRecentLogLines(limit = 100): string[] {
   }
 }
 
-class MetricsCollector {
+export function normalizeRoutePath(pathStr: string, statusCode = 200): string {
+  const clean = String(pathStr || '/').split('?')[0] || '/';
+  if (statusCode === 404) {
+    return '/__404__';
+  }
+  return clean.replace(/\/\d+(?=\/|$)/g, '/:id');
+}
+
+export class MetricsCollector {
   private counters = new Map<string, number>();
   private responseTimes = new Map<string, number[]>();
   private startedAt = Date.now();
   private readonly windowSize = 1000;
+  private readonly maxRouteKeys = 200;
 
   recordRequest(method: string, pathStr: string, statusCode: number, durationMs: number): void {
-    const key = `${method} ${pathStr}`;
+    const normalized = normalizeRoutePath(pathStr, statusCode);
+    const key =
+      this.responseTimes.has(`${method} ${normalized}`) || this.responseTimes.size < this.maxRouteKeys
+        ? `${method} ${normalized}`
+        : `${method} /__other__`;
     this.counters.set('requests_total', (this.counters.get('requests_total') || 0) + 1);
     const statusKey = `status_${statusCode}`;
     this.counters.set(statusKey, (this.counters.get(statusKey) || 0) + 1);
@@ -105,7 +118,8 @@ class MetricsCollector {
 
   toPrometheus(
     wsConnections: number,
-    cacheStatsSnapshot: { hits: number; misses: number; size?: number; memory_entries?: number }
+    cacheStatsSnapshot: { hits: number; misses: number; size?: number; memory_entries?: number },
+    sseConnections = 0
   ): string {
     const snap = this.snapshot();
     const mem = process.memoryUsage();
@@ -126,6 +140,9 @@ class MetricsCollector {
       '# HELP krug_ws_connections Active WebSocket connections',
       '# TYPE krug_ws_connections gauge',
       `krug_ws_connections ${wsConnections}`,
+      '# HELP krug_sse_connections Active SSE fallback connections',
+      '# TYPE krug_sse_connections gauge',
+      `krug_sse_connections ${sseConnections}`,
       '# HELP krug_process_resident_memory_bytes Process RSS in bytes',
       '# TYPE krug_process_resident_memory_bytes gauge',
       `krug_process_resident_memory_bytes ${mem.rss}`,

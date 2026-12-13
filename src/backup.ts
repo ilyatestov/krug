@@ -60,6 +60,8 @@ export interface StoreSnapshot {
   messageEdits: typeof db.messageEdits;
   reactions: typeof db.reactions;
   files: Array<[number, SerializedFileRecord]>;
+  polls?: Array<[number, ReturnType<typeof db.polls.get>]>;
+  pollVotes?: typeof db.pollVotes;
   notifications: typeof db.notifications;
   userGroups: Array<[number, ReturnType<typeof db.userGroups.get>]>;
   groupMembers: typeof db.groupMembers;
@@ -120,6 +122,8 @@ export function exportStoreSnapshot(): StoreSnapshot {
     messageEdits: [...db.messageEdits],
     reactions: [...db.reactions],
     files,
+    polls: Array.from(db.polls.entries()),
+    pollVotes: [...db.pollVotes],
     notifications: [...db.notifications],
     userGroups: Array.from(db.userGroups.entries()),
     groupMembers: [...db.groupMembers],
@@ -193,6 +197,14 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
       }
     }
   }
+  if (Array.isArray(snap.polls)) {
+    for (const [id, p] of snap.polls) {
+      if (p) db.polls.set(id, { ...p, options: [...p.options] });
+    }
+  }
+  if (Array.isArray(snap.pollVotes)) {
+    db.pollVotes.push(...snap.pollVotes);
+  }
   if (Array.isArray(snap.notifications)) {
     db.notifications.push(...snap.notifications);
   }
@@ -219,6 +231,7 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
     message: Number(snap.seq.message || 0),
     messageEdit: Number(snap.seq.messageEdit || 0),
     file: Number(snap.seq.file || 0),
+    poll: Number(snap.seq.poll || 0),
     notification: Number(snap.seq.notification || 0),
     audit: Number(snap.seq.audit || 0),
     group: Number(snap.seq.group || 0),

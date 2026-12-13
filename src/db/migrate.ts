@@ -23,6 +23,13 @@ async function columnExists(tableName: string, columnName: string): Promise<bool
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
 
+async function tableExists(tableName: string): Promise<boolean> {
+  const res = await db.execute(
+    sql`SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ${tableName} LIMIT 1`
+  );
+  return Array.isArray(res.rows) && res.rows.length > 0;
+}
+
 const MIGRATIONS: MigrationDef[] = [
   {
     version: '0001_gin_russian_fts',
@@ -56,6 +63,42 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`ALTER TABLE public.chat_members ADD COLUMN IF NOT EXISTS muted integer NOT NULL DEFAULT 0`);
       await db.execute(sql`ALTER TABLE public.files ADD COLUMN IF NOT EXISTS key_id text NOT NULL DEFAULT 'v1'`);
       await db.execute(sql`ALTER TABLE public.messages ADD COLUMN IF NOT EXISTS forwarded_from integer`);
+    },
+  },
+  {
+    version: '0004_polls_and_votes',
+    description: 'Add polls and poll_votes tables for in-chat voting',
+    checkExists: async () => (await tableExists('polls')) && (await tableExists('poll_votes')),
+    up: async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.polls (
+          id serial PRIMARY KEY,
+          chat_id integer NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE,
+          message_id integer NOT NULL REFERENCES public.messages(id) ON DELETE CASCADE,
+          creator_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+          question text NOT NULL,
+          options_json text NOT NULL,
+          allows_multiple boolean NOT NULL DEFAULT false,
+          is_closed boolean NOT NULL DEFAULT false,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          closed_at timestamptz
+        )
+      `);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS polls_chat_idx ON public.polls (chat_id)`);
+      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS polls_message_uidx ON public.polls (message_id)`);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.poll_votes (
+          id serial PRIMARY KEY,
+          poll_id integer NOT NULL REFERENCES public.polls(id) ON DELETE CASCADE,
+          user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+          option_id integer NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now()
+        )
+      `);
+      await db.execute(
+        sql`CREATE UNIQUE INDEX IF NOT EXISTS poll_votes_poll_user_opt_uidx ON public.poll_votes (poll_id, user_id, option_id)`
+      );
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS poll_votes_poll_idx ON public.poll_votes (poll_id)`);
     },
   },
 ];

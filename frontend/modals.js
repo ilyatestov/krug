@@ -929,3 +929,133 @@ export async function openAdminModal({
     showToast(err.message);
   }
 }
+
+export function openCreatePollModal({
+  currentChatId,
+  api,
+  openModal,
+  closeModal,
+  showToast,
+  onCreated,
+}) {
+  if (!currentChatId) return;
+  openModal('Новый опрос', (body) => {
+    const stack = document.createElement('div');
+    stack.className = 'stack';
+
+    const qLabel = document.createElement('label');
+    qLabel.textContent = 'Вопрос';
+    const qInput = document.createElement('input');
+    qInput.placeholder = 'Например: Во сколько созвонимся сегодня?';
+    qInput.maxLength = 240;
+
+    const optsLabel = document.createElement('label');
+    optsLabel.textContent = 'Варианты ответа (от 2 до 10)';
+    const optsWrap = document.createElement('div');
+    optsWrap.className = 'stack';
+
+    const optionInputs = [];
+    const syncRemoveButtons = () => {
+      const rows = optsWrap.querySelectorAll('.poll-modal-opt-row');
+      rows.forEach((row) => {
+        const rm = row.querySelector('.poll-modal-opt-rm');
+        if (rm) rm.disabled = optionInputs.length <= 2;
+      });
+    };
+
+    const addOptionRow = (placeholderText) => {
+      if (optionInputs.length >= 10) return;
+      const row = document.createElement('div');
+      row.className = 'row poll-modal-opt-row';
+      const inp = document.createElement('input');
+      inp.placeholder = placeholderText || `Вариант ${optionInputs.length + 1}`;
+      inp.maxLength = 120;
+      const rmBtn = document.createElement('button');
+      rmBtn.type = 'button';
+      rmBtn.className = 'secondary sm poll-modal-opt-rm';
+      rmBtn.textContent = '✕';
+      rmBtn.setAttribute('aria-label', 'Удалить вариант');
+      rmBtn.addEventListener('click', () => {
+        if (optionInputs.length <= 2) return;
+        const idx = optionInputs.indexOf(inp);
+        if (idx >= 0) optionInputs.splice(idx, 1);
+        row.remove();
+        syncRemoveButtons();
+      });
+      optionInputs.push(inp);
+      row.append(inp, rmBtn);
+      optsWrap.appendChild(row);
+      syncRemoveButtons();
+    };
+
+    addOptionRow('Вариант 1');
+    addOptionRow('Вариант 2');
+
+    const addOptBtn = document.createElement('button');
+    addOptBtn.type = 'button';
+    addOptBtn.className = 'secondary sm';
+    addOptBtn.textContent = '+ Добавить вариант';
+    addOptBtn.addEventListener('click', () => {
+      if (optionInputs.length >= 10) {
+        showToast('Максимум 10 вариантов ответа');
+        return;
+      }
+      addOptionRow();
+      optionInputs[optionInputs.length - 1]?.focus();
+    });
+
+    const multiLbl = document.createElement('label');
+    multiLbl.className = 'row';
+    multiLbl.style.margin = '0.2rem 0';
+    const multiChk = document.createElement('input');
+    multiChk.type = 'checkbox';
+    multiChk.style.width = 'auto';
+    multiLbl.append(multiChk, document.createTextNode('Разрешить выбор нескольких вариантов'));
+
+    const errBox = document.createElement('div');
+    errBox.style.color = 'var(--danger)';
+    errBox.style.fontSize = '0.84rem';
+
+    const createBtn = document.createElement('button');
+    createBtn.type = 'button';
+    createBtn.textContent = 'Создать опрос';
+    createBtn.addEventListener('click', async () => {
+      const question = qInput.value.trim();
+      const options = optionInputs.map((i) => i.value.trim()).filter(Boolean);
+      if (question.length < 2) {
+        errBox.textContent = 'Введите вопрос (минимум 2 символа)';
+        qInput.focus();
+        return;
+      }
+      if (options.length < 2) {
+        errBox.textContent = 'Укажите минимум 2 варианта ответа';
+        return;
+      }
+      createBtn.disabled = true;
+      errBox.textContent = '';
+      try {
+        const res = await api(`/chats/${currentChatId}/polls`, {
+          method: 'POST',
+          body: JSON.stringify({
+            question,
+            options,
+            allows_multiple: multiChk.checked,
+          }),
+        });
+        closeModal();
+        if (onCreated && res) {
+          onCreated(res.id ? res : res.message);
+        }
+      } catch (err) {
+        errBox.textContent = err?.message || 'Не удалось создать опрос';
+      } finally {
+        createBtn.disabled = false;
+      }
+    });
+
+    stack.append(qLabel, qInput, optsLabel, optsWrap, addOptBtn, multiLbl, errBox, createBtn);
+    body.appendChild(stack);
+    qInput.focus();
+  });
+}
+

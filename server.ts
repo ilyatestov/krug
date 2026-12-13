@@ -7,7 +7,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cors from 'cors';
-import { authRouter, globalRateLimiter, requireAdmin } from './src/auth.ts';
+import {
+  authRouter,
+  globalRateLimiter,
+  requireAdmin,
+  startSessionCleanupScheduler,
+} from './src/auth.ts';
 import {
   flushPersistenceSync,
   restoreLatestBackupIfEmpty,
@@ -24,22 +29,25 @@ import {
 import { graphqlRouter } from './src/graphql.ts';
 import { logAction, metricsCollector } from './src/logging.ts';
 import { oauthRouter } from './src/oauth.ts';
+import {
+  createCompressionMiddleware,
+  isAllowedOrigin,
+  parseAllowedOriginsEnv,
+  parseTrustProxySetting,
+} from './src/proxy.ts';
 import { pushRouter } from './src/push.ts';
 import { usersRouter } from './src/users.ts';
 import { dispatchWebhook, webhooksRouter } from './src/webhooks.ts';
-import { attachWebSocket, getWsConnectionCount } from './src/ws.ts';
+import {
+  attachSseRoutes,
+  attachWebSocket,
+  getSseConnectionCount,
+  getWsConnectionCount,
+} from './src/ws.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const FRONTEND_DIR = path.join(__dirname, 'frontend');
-
-function parseTrustProxy(raw: string | undefined): boolean | number | string {
-  const val = String(raw || '').trim();
-  if (!val || val === '0' || val.toLowerCase() === 'false') return false;
-  if (val.toLowerCase() === 'true') return 1;
-  if (/^\d+$/.test(val)) return Number(val);
-  return val;
-}
 
 export function createApp() {
   validateProductionEncryptionConfig();
@@ -55,12 +63,9 @@ export function createApp() {
   }
 
   const app = express();
-  app.set('trust proxy', parseTrustProxy(process.env.KRUG_TRUST_PROXY));
+  app.set('trust proxy', parseTrustProxySetting(process.env.KRUG_TRUST_PROXY));
 
-  const allowedOriginsEnv = (process.env.KRUG_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => /^https?:\/\//i.test(s));
+  const allowedOriginsEnv = parseAllowedOriginsEnv(process.env.KRUG_ALLOWED_ORIGINS);
 
   app.use(
     cors((req, callback) => {
@@ -69,23 +74,8 @@ export function createApp() {
         callback(null, { origin: false });
         return;
       }
-      if (allowedOriginsEnv.length > 0) {
-        const allowed = allowedOriginsEnv.includes(origin);
-        callback(null, { origin: allowed, credentials: allowed });
-        return;
-      }
-      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-        .split(',')[0]
-        .trim();
-      let sameOrigin = false;
-      if (reqHost) {
-        try {
-          sameOrigin = new URL(origin).host === reqHost;
-        } catch {
-          sameOrigin = false;
-        }
-      }
-      callback(null, { origin: sameOrigin, credentials: sameOrigin });
+      const allowed = isAllowedOrigin(origin, req.headers, allowedOriginsEnv);
+      callback(null, { origin: allowed, credentials: allowed });
     })
   );
 
@@ -97,6 +87,8 @@ export function createApp() {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  app.use(createCompressionMiddleware());
 
   // Performance metrics middleware (lightweight, runs before /health so X-Process-Time-Ms is always set)
   app.use((req: Request, res: Response, next: NextFunction) => {
@@ -117,12 +109,14 @@ export function createApp() {
   });
 
   app.get('/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const snap = metricsCollector.snapshot();
     res.json({
       status: 'ok',
       uptime_seconds: snap.uptime_seconds,
       memory_mb: snap.memory_mb,
       ws_connections: getWsConnectionCount(),
+      sse_connections: getSseConnectionCount(),
     });
   });
 
@@ -144,7 +138,19 @@ export function createApp() {
     }
   });
 
+  // Prevent CDN or shared proxy caching on private/dynamic API endpoints
+  app.use(
+    ['/auth', '/chats', '/users', '/admin', '/webhooks', '/events', '/graphql', '/metrics', '/files', '/push'],
+    (_req: Request, res: Response, next: NextFunction) => {
+      if (!res.getHeader('Cache-Control')) {
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      next();
+    }
+  );
+
   // API routers
+  attachSseRoutes(app);
   app.use('/auth', oauthRouter);
   app.use('/auth', authRouter);
   app.use('/chats', chatRouter);
@@ -155,6 +161,7 @@ export function createApp() {
   app.use(usersRouter);
 
   app.get('/api', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     res.json({ message: 'Добро пожаловать в API чат-сервера Круг', docs: '/api/docs', openapi: '/openapi.yaml' });
   });
 
@@ -279,7 +286,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
     },
     (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
-      res.send(metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats()));
+      res.send(metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats(), getSseConnectionCount()));
     }
   );
 
@@ -403,6 +410,7 @@ if (isMainEntry()) {
     attachWebSocket(server);
     startAutomaticBackupScheduler();
     startFileRetentionScheduler();
+    startSessionCleanupScheduler();
 
     let retriedFallbackHost = false;
     server.on('error', (err: NodeJS.ErrnoException) => {

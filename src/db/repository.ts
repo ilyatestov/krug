@@ -11,6 +11,8 @@ import {
   messageEdits,
   messages,
   notifications,
+  polls,
+  pollVotes,
   pushSubscriptions,
   reactions,
   sessions,
@@ -30,6 +32,9 @@ import {
   type MessageEditRecord,
   type MessageRecord,
   type NotificationRecord,
+  type PollOptionRecord,
+  type PollRecord,
+  type PollVoteRecord,
   type UserGroupRecord,
   type UserRecord,
   type WebhookDeliveryRecord,
@@ -85,6 +90,8 @@ export async function ensureHydratedFromDb(): Promise<void> {
         webhookRows,
         deliveryRows,
         auditRows,
+        pollRows,
+        pollVoteRows,
       ] = await Promise.all([
         pgDb.select().from(users).orderBy(asc(users.id)),
         pgDb.select().from(sessions).orderBy(asc(sessions.id)),
@@ -100,6 +107,8 @@ export async function ensureHydratedFromDb(): Promise<void> {
         pgDb.select().from(webhooks).orderBy(asc(webhooks.id)),
         pgDb.select().from(webhookDeliveries).orderBy(asc(webhookDeliveries.id)),
         pgDb.select().from(auditLog).orderBy(desc(auditLog.id)).limit(2000),
+        pgDb.select().from(polls).orderBy(asc(polls.id)).catch(() => []),
+        pgDb.select().from(pollVotes).orderBy(asc(pollVotes.id)).catch(() => []),
       ]);
 
       memDb.users.clear();
@@ -325,6 +334,39 @@ export async function ensureHydratedFromDb(): Promise<void> {
           created_at: toIso(a.createdAt),
         });
         if (a.id > memDb.seq.audit) memDb.seq.audit = a.id;
+      }
+
+      memDb.polls.clear();
+      for (const p of pollRows) {
+        let parsedOptions: PollOptionRecord[] = [];
+        try {
+          parsedOptions = JSON.parse(p.optionsJson) as PollOptionRecord[];
+        } catch {
+          parsedOptions = [];
+        }
+        memDb.polls.set(p.id, {
+          id: p.id,
+          chat_id: p.chatId,
+          message_id: p.messageId,
+          creator_id: p.creatorId,
+          question: p.question,
+          options: parsedOptions,
+          allows_multiple: p.allowsMultiple,
+          is_closed: p.isClosed,
+          created_at: toIso(p.createdAt),
+          closed_at: toIsoOrNull(p.closedAt),
+        });
+        if (p.id > memDb.seq.poll) memDb.seq.poll = p.id;
+      }
+
+      memDb.pollVotes.length = 0;
+      for (const v of pollVoteRows) {
+        memDb.pollVotes.push({
+          poll_id: v.pollId,
+          user_id: v.userId,
+          option_id: v.optionId,
+          created_at: toIso(v.createdAt),
+        });
       }
 
       rebuildIndexes();
@@ -688,6 +730,51 @@ export function syncReaction(messageId: number, userId: number, emoji: string, a
       await pgDb
         .delete(reactions)
         .where(and(eq(reactions.messageId, messageId), eq(reactions.userId, userId), eq(reactions.emoji, emoji)));
+    }
+  });
+}
+
+export function syncPoll(poll: PollRecord): void {
+  runWriteBehind('syncPoll', async () => {
+    await pgDb
+      .insert(polls)
+      .values({
+        id: poll.id,
+        chatId: poll.chat_id,
+        messageId: poll.message_id,
+        creatorId: poll.creator_id,
+        question: poll.question,
+        optionsJson: JSON.stringify(poll.options),
+        allowsMultiple: poll.allows_multiple,
+        isClosed: poll.is_closed,
+        createdAt: new Date(poll.created_at),
+        closedAt: poll.closed_at ? new Date(poll.closed_at) : null,
+      })
+      .onConflictDoUpdate({
+        target: polls.id,
+        set: {
+          isClosed: poll.is_closed,
+          closedAt: poll.closed_at ? new Date(poll.closed_at) : null,
+        },
+      });
+  });
+}
+
+export function syncPollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): void {
+  runWriteBehind('syncPollVotes', async () => {
+    await pgDb.delete(pollVotes).where(and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, userId)));
+    if (votes.length > 0) {
+      await pgDb
+        .insert(pollVotes)
+        .values(
+          votes.map((v) => ({
+            pollId: v.poll_id,
+            userId: v.user_id,
+            optionId: v.option_id,
+            createdAt: new Date(v.created_at),
+          }))
+        )
+        .onConflictDoNothing();
     }
   });
 }

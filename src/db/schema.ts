@@ -275,6 +275,51 @@ export const auditLog = pgTable(
   (table) => [index('audit_log_user_idx').on(table.userId)]
 );
 
+export const polls = pgTable(
+  'polls',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id')
+      .notNull()
+      .references(() => chats.id, { onDelete: 'cascade' }),
+    messageId: integer('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    creatorId: integer('creator_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    question: text('question').notNull(),
+    optionsJson: text('options_json').notNull(),
+    allowsMultiple: boolean('allows_multiple').notNull().default(false),
+    isClosed: boolean('is_closed').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('polls_chat_idx').on(table.chatId),
+    uniqueIndex('polls_message_uidx').on(table.messageId),
+  ]
+);
+
+export const pollVotes = pgTable(
+  'poll_votes',
+  {
+    id: serial('id').primaryKey(),
+    pollId: integer('poll_id')
+      .notNull()
+      .references(() => polls.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    optionId: integer('option_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('poll_votes_poll_user_opt_uidx').on(table.pollId, table.userId, table.optionId),
+    index('poll_votes_poll_idx').on(table.pollId),
+  ]
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),

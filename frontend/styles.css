@@ -140,6 +140,10 @@ body {
   padding-left: 0.25rem;
 }
 
+.ws-state.sse {
+  color: var(--accent);
+}
+
 .ws-state.off {
   color: var(--muted);
 }
@@ -509,6 +513,29 @@ label {
   text-overflow: ellipsis;
 }
 
+.chat-item-meta-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+
+.unread-pill {
+  background: var(--accent);
+  color: #fff;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 0.06rem 0.42rem;
+  line-height: 1.35;
+  min-width: 1.2rem;
+  text-align: center;
+}
+
+.chat-item.has-unread .chat-item-name {
+  font-weight: 700;
+}
+
 .chat-draft-hint {
   color: var(--danger);
   font-weight: 600;
@@ -709,6 +736,31 @@ label {
   background: var(--border);
 }
 
+.unread-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.55rem 0;
+  color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.unread-divider::before,
+.unread-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--accent);
+  opacity: 0.45;
+}
+
+.unread-divider span {
+  padding: 0.14rem 0.58rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+}
+
 .messages-empty {
   margin: auto;
   max-width: 380px;
@@ -841,6 +893,20 @@ label {
 }
 
 .msg.me .md-link {
+  color: #fff;
+}
+
+.md-mention {
+  display: inline-block;
+  padding: 0.02rem 0.3rem;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.msg.me .md-mention {
+  background: rgba(255, 255, 255, 0.22);
   color: #fff;
 }
 
@@ -990,6 +1056,139 @@ label {
   background: var(--surface-hover) !important;
 }
 
+.poll-card {
+  margin-top: 0.35rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  min-width: min(290px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 0.48rem;
+}
+
+.msg.me .poll-card {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #fff;
+}
+
+.poll-question {
+  font-weight: 700;
+  font-size: 0.92rem;
+  line-height: 1.35;
+}
+
+.poll-meta {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.msg.me .poll-meta {
+  color: var(--me-muted);
+}
+
+.poll-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.36rem;
+}
+
+.poll-option-btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  justify-content: space-between;
+  padding: 0.48rem 0.68rem;
+  min-height: 36px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+}
+
+.poll-option-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+
+.poll-option-btn.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.msg.me .poll-option-btn {
+  background: rgba(15, 23, 42, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+
+.msg.me .poll-option-btn.selected {
+  border-color: #fff;
+  box-shadow: inset 0 0 0 1px #fff;
+}
+
+.poll-option-btn:disabled {
+  cursor: default;
+  opacity: 0.94;
+}
+
+.poll-progress {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--accent-soft);
+  pointer-events: none;
+  transition: width 0.2s ease;
+}
+
+.msg.me .poll-progress {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.poll-option-row {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+}
+
+.poll-option-label {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.poll-option-stats {
+  flex-shrink: 0;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.poll-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.poll-close-btn {
+  min-height: 28px;
+}
+
+.msg.me .poll-close-btn {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.34);
+}
+
 @media (hover: none) {
   .msg .msg-actions {
     display: flex;
@@ -1093,9 +1292,51 @@ label {
 }
 
 #composerWrap {
+  position: relative;
   background: var(--panel);
   border-top: 1px solid var(--border);
   flex-shrink: 0;
+}
+
+.mention-popup {
+  position: absolute;
+  left: 1rem;
+  right: 1rem;
+  bottom: calc(100% + 6px);
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 0.32rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+  z-index: 40;
+}
+
+.mention-item {
+  width: 100%;
+  justify-content: space-between;
+  padding: 0.42rem 0.65rem;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  border: 1px solid transparent;
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.mention-item:hover,
+.mention-item.active {
+  background: var(--accent-soft);
+  border-color: rgba(37, 99, 235, 0.22);
+}
+
+.mention-item-sub {
+  color: var(--muted);
+  font-size: 0.76rem;
 }
 
 #formatToolbar {
@@ -1152,6 +1393,7 @@ label {
 }
 
 #attachBtn,
+#pollBtn,
 #sendBtn {
   min-height: 40px;
   min-width: 40px;
@@ -1313,7 +1555,9 @@ label {
   #auth button,
   #sidebarTabs button,
   #composer button,
-  #sidebarNav button {
+  #sidebarNav button,
+  .poll-option-btn,
+  .mention-item {
     min-height: 44px;
   }
   #chatHeaderActions button {

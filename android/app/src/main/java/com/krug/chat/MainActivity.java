@@ -1,5 +1,6 @@
 package com.krug.chat;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
@@ -8,7 +9,9 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -16,9 +19,11 @@ import android.provider.MediaStore;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Base64;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -28,6 +33,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
@@ -36,31 +43,72 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "krug_prefs";
     private static final String KEY_SERVER_URL = "server_url";
+    private static final String KEY_MIRROR_URLS = "mirror_urls";
 
+    private SwipeRefreshLayout swipeRefreshLayout;
     private WebView webView;
     @Nullable
     private ValueCallback<Uri[]> pendingFileCallback;
+    @Nullable
+    private WebChromeClient.FileChooserParams pendingChooserParams;
+    @Nullable
+    private Uri pendingCameraUri;
+
+    private volatile boolean innerScrollAtTop = true;
+    private volatile String authToken = "";
+    private String activeServerUrl = "";
+    private final Set<String> failedMirrorsInCycle = new HashSet<>();
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (pendingFileCallback == null) {
+                    pendingCameraUri = null;
                     return;
                 }
                 Uri[] uris = null;
-                if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
-                    uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), result.getData());
+                if (result.getResultCode() == Activity.RESULT_OK) {
+                    Intent data = result.getData();
+                    if (data != null) {
+                        uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), data);
+                    }
+                    if ((uris == null || uris.length == 0) && pendingCameraUri != null) {
+                        uris = new Uri[]{pendingCameraUri};
+                    }
                 }
                 pendingFileCallback.onReceiveValue(uris);
                 pendingFileCallback = null;
+                pendingCameraUri = null;
+            });
+
+    private final ActivityResultLauncher<String> cameraPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                if (pendingFileCallback == null || pendingChooserParams == null) {
+                    return;
+                }
+                WebChromeClient.FileChooserParams params = pendingChooserParams;
+                pendingChooserParams = null;
+                launchFileAndCameraChooser(params, Boolean.TRUE.equals(granted));
             });
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -68,8 +116,28 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        swipeRefreshLayout = new SwipeRefreshLayout(this);
+        swipeRefreshLayout.setColorSchemeColors(0xFF2563EB);
         webView = new WebView(this);
-        setContentView(webView);
+        swipeRefreshLayout.addView(webView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(swipeRefreshLayout);
+
+        swipeRefreshLayout.setOnRefreshListener(() -> {
+            if (webView != null) {
+                String currentUrl = webView.getUrl();
+                if (currentUrl == null || currentUrl.startsWith("about:") || currentUrl.startsWith("data:")) {
+                    loadPrimaryOrReset();
+                } else {
+                    webView.reload();
+                }
+            }
+        });
+        swipeRefreshLayout.setOnChildScrollUpCallback((parent, child) ->
+                !innerScrollAtTop || webView.getScrollY() > 0
+        );
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -109,14 +177,51 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 super.onPageFinished(view, url);
+                swipeRefreshLayout.setRefreshing(false);
                 CookieManager.getInstance().flush();
+                if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                    failedMirrorsInCycle.clear();
+                    installScrollMonitor();
+                } else {
+                    innerScrollAtTop = true;
+                }
             }
 
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
-                    showConnectionErrorPage(getConfiguredServerUrl());
+                    swipeRefreshLayout.setRefreshing(false);
+                    String failedUrl = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+                    failedMirrorsInCycle.add(failedUrl);
+                    String nextMirror = findNextUntriedMirror();
+                    if (nextMirror != null) {
+                        activeServerUrl = nextMirror;
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Переключение на зеркало: " + nextMirror,
+                                Toast.LENGTH_SHORT
+                        ).show();
+                        view.loadUrl(nextMirror);
+                        return;
+                    }
+                    showConnectionErrorPage(failedUrl);
                 }
+            }
+
+            @Override
+            public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                swipeRefreshLayout.setRefreshing(false);
+                String url = error != null && error.getUrl() != null ? error.getUrl() : activeServerUrl;
+                String reason = describeSslError(error);
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Проверка SSL-сертификата")
+                        .setMessage("Не удалось автоматически проверить сертификат для "
+                                + url + ".\nПричина: " + reason
+                                + "\n\nПродолжайте только если вы доверяете этому серверу или корпоративному прокси.")
+                        .setPositiveButton("Довериться и продолжить", (d, w) -> handler.proceed())
+                        .setNegativeButton("Отменить", (d, w) -> handler.cancel())
+                        .setOnCancelListener(d -> handler.cancel())
+                        .show();
             }
         });
 
@@ -130,14 +235,17 @@ public class MainActivity extends AppCompatActivity {
                     pendingFileCallback = null;
                 }
                 pendingFileCallback = filePathCallback;
-                try {
-                    Intent intent = fileChooserParams.createIntent();
-                    filePickerLauncher.launch(intent);
+                pendingCameraUri = null;
+                boolean wantsCamera = shouldOfferCamera(fileChooserParams);
+                if (wantsCamera && ContextCompat.checkSelfPermission(
+                        MainActivity.this,
+                        Manifest.permission.CAMERA
+                ) != PackageManager.PERMISSION_GRANTED) {
+                    pendingChooserParams = fileChooserParams;
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA);
                     return true;
-                } catch (Exception e) {
-                    pendingFileCallback = null;
-                    return false;
                 }
+                return launchFileAndCameraChooser(fileChooserParams, wantsCamera);
             }
         });
 
@@ -148,11 +256,15 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 try {
-                    DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                    Uri downloadUri = Uri.parse(url);
+                    DownloadManager.Request req = new DownloadManager.Request(downloadUri);
                     req.setMimeType(mimeType);
                     String cookies = CookieManager.getInstance().getCookie(url);
                     if (cookies != null) {
                         req.addRequestHeader("Cookie", cookies);
+                    }
+                    if (!TextUtils.isEmpty(authToken) && isSameHostAsActiveServer(downloadUri)) {
+                        req.addRequestHeader("Authorization", "Bearer " + authToken);
                     }
                     req.addRequestHeader("User-Agent", userAgent);
                     String fileName = URLUtil.guessFileName(url, contentDisposition, mimeType);
@@ -195,7 +307,125 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        webView.loadUrl(getConfiguredServerUrl());
+        loadPrimaryOrReset();
+    }
+
+    private void installScrollMonitor() {
+        String js = "(function(){"
+                + "if(window.__krugScrollHooked)return;"
+                + "window.__krugScrollHooked=true;"
+                + "function checkTop(){"
+                + "  var ids=['messages','chatlist','modalCard'];"
+                + "  for(var i=0;i<ids.length;i++){"
+                + "    var el=document.getElementById(ids[i]);"
+                + "    if(el&&el.scrollTop>4){KrugAndroid.setInnerScrollTop(false);return;}"
+                + "  }"
+                + "  var root=document.scrollingElement;"
+                + "  KrugAndroid.setInnerScrollTop(!root||root.scrollTop<=4);"
+                + "}"
+                + "document.addEventListener('scroll',checkTop,true);"
+                + "document.addEventListener('touchstart',checkTop,{passive:true,capture:true});"
+                + "checkTop();"
+                + "})();";
+        webView.evaluateJavascript(js, null);
+    }
+
+    private boolean shouldOfferCamera(@Nullable WebChromeClient.FileChooserParams params) {
+        if (params == null) {
+            return true;
+        }
+        String[] types = params.getAcceptTypes();
+        if (types == null || types.length == 0) {
+            return true;
+        }
+        for (String t : types) {
+            if (t == null || t.trim().isEmpty() || "*/*".equals(t.trim()) || t.trim().startsWith("image/")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean launchFileAndCameraChooser(WebChromeClient.FileChooserParams params, boolean includeCamera) {
+        try {
+            Intent contentIntent = params.createIntent();
+            List<Intent> extraIntents = new ArrayList<>();
+            if (includeCamera && getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)) {
+                Intent camIntent = createCameraIntent();
+                if (camIntent != null) {
+                    extraIntents.add(camIntent);
+                }
+            }
+            if (extraIntents.isEmpty()) {
+                filePickerLauncher.launch(contentIntent);
+                return true;
+            }
+            Intent chooser = Intent.createChooser(contentIntent, "Выберите файл или фото");
+            chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, extraIntents.toArray(new Intent[0]));
+            filePickerLauncher.launch(chooser);
+            return true;
+        } catch (Exception e) {
+            if (pendingFileCallback != null) {
+                pendingFileCallback.onReceiveValue(null);
+                pendingFileCallback = null;
+            }
+            pendingCameraUri = null;
+            return false;
+        }
+    }
+
+    @Nullable
+    private Intent createCameraIntent() {
+        try {
+            File camDir = new File(getCacheDir(), "camera");
+            if (!camDir.exists() && !camDir.mkdirs()) {
+                return null;
+            }
+            String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            File photoFile = File.createTempFile("krug_" + stamp + "_", ".jpg", camDir);
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", photoFile);
+            Intent camIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            camIntent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+            camIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            if (camIntent.resolveActivity(getPackageManager()) != null) {
+                pendingCameraUri = uri;
+                return camIntent;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private boolean isSameHostAsActiveServer(Uri downloadUri) {
+        if (downloadUri == null || downloadUri.getHost() == null) {
+            return false;
+        }
+        String active = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+        try {
+            Uri serverUri = Uri.parse(active);
+            return serverUri.getHost() != null
+                    && downloadUri.getHost().equalsIgnoreCase(serverUri.getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String describeSslError(@Nullable SslError error) {
+        if (error == null) {
+            return "Неизвестная ошибка сертификата";
+        }
+        switch (error.getPrimaryError()) {
+            case SslError.SSL_UNTRUSTED:
+                return "Недоверенный центр сертификации (или самоподписанный сертификат)";
+            case SslError.SSL_EXPIRED:
+                return "Срок действия сертификата истек";
+            case SslError.SSL_IDMISMATCH:
+                return "Имя домена не совпадает с сертификатом";
+            case SslError.SSL_NOTYETVALID:
+                return "Срок действия сертификата еще не наступил";
+            default:
+                return "Ошибка проверки TLS";
+        }
     }
 
     private String getConfiguredServerUrl() {
@@ -207,8 +437,91 @@ public class MainActivity extends AppCompatActivity {
         return BuildConfig.KRUG_SERVER_URL;
     }
 
+    private String getConfiguredMirrorsRaw() {
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.contains(KEY_MIRROR_URLS)) {
+            return prefs.getString(KEY_MIRROR_URLS, "");
+        }
+        return BuildConfig.KRUG_FALLBACK_URLS;
+    }
+
+    private List<String> getAllServerUrls() {
+        LinkedHashSet<String> urls = new LinkedHashSet<>();
+        String primary = normalizeServerUrl(getConfiguredServerUrl());
+        if (primary != null) {
+            urls.add(primary);
+        }
+        String rawMirrors = getConfiguredMirrorsRaw();
+        if (rawMirrors != null && !rawMirrors.trim().isEmpty()) {
+            String[] tokens = rawMirrors.split("[,;\\r\\n]+");
+            for (String token : tokens) {
+                String clean = normalizeServerUrl(token);
+                if (clean != null) {
+                    urls.add(clean);
+                }
+            }
+        }
+        return new ArrayList<>(urls);
+    }
+
+    @Nullable
+    private String normalizeServerUrl(@Nullable String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
+            return null;
+        }
+        return trimmed.endsWith("/") && trimmed.length() > 8
+                ? trimmed.substring(0, trimmed.length() - 1)
+                : trimmed;
+    }
+
+    @Nullable
+    private String findNextUntriedMirror() {
+        for (String candidate : getAllServerUrls()) {
+            if (!failedMirrorsInCycle.contains(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private void loadPrimaryOrReset() {
+        failedMirrorsInCycle.clear();
+        activeServerUrl = getConfiguredServerUrl();
+        webView.loadUrl(activeServerUrl);
+    }
+
+    private void showMirrorPickerDialog() {
+        List<String> urls = getAllServerUrls();
+        if (urls.isEmpty()) {
+            showServerUrlDialog();
+            return;
+        }
+        String[] items = urls.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("Выбор зеркала сервера")
+                .setItems(items, (d, idx) -> {
+                    failedMirrorsInCycle.clear();
+                    activeServerUrl = items[idx];
+                    webView.loadUrl(activeServerUrl);
+                })
+                .setNeutralButton("Настроить списки", (d, w) -> showServerUrlDialog())
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
     private void showConnectionErrorPage(String targetUrl) {
         String safeUrl = TextUtils.htmlEncode(targetUrl);
+        int mirrorCount = getAllServerUrls().size();
+        String mirrorBtn = mirrorCount > 1
+                ? "<button class='secondary' onclick='KrugAndroid.openMirrorPicker()'>Выбрать зеркало (" + mirrorCount + ")</button>"
+                : "";
         String html = "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'>"
                 + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
                 + "<style>"
@@ -223,45 +536,84 @@ public class MainActivity extends AppCompatActivity {
                 + ".secondary{background:#23375f;color:#eef2ff}"
                 + "</style></head><body><div class='card'>"
                 + "<h2>Нет связи с сервером</h2>"
-                + "<p>Адрес: " + safeUrl + "</p>"
+                + "<p>Проверенный адрес: " + safeUrl + "</p>"
                 + "<div class='row'>"
                 + "<button class='primary' onclick='KrugAndroid.retryLoad()'>Повторить</button>"
-                + "<button class='secondary' onclick='KrugAndroid.openServerSettings()'>Адрес сервера</button>"
+                + mirrorBtn
+                + "<button class='secondary' onclick='KrugAndroid.openServerSettings()'>Адреса серверов</button>"
                 + "</div></div></body></html>";
         webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
     }
 
     private void showServerUrlDialog() {
-        EditText input = new EditText(this);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        input.setText(getConfiguredServerUrl());
-        input.setSelection(input.getText().length());
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.VERTICAL);
+        int pad = Math.round(16 * getResources().getDisplayMetrics().density);
+        container.setPadding(pad, pad / 2, pad, 0);
+
+        TextView mainLbl = new TextView(this);
+        mainLbl.setText("Основной URL сервера (http:// или https://):");
+        EditText primaryInput = new EditText(this);
+        primaryInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        primaryInput.setText(getConfiguredServerUrl());
+        primaryInput.setSelection(primaryInput.getText().length());
+
+        TextView mirrorsLbl = new TextView(this);
+        mirrorsLbl.setText("Резервные CDN-зеркала (по одному в строке):");
+        mirrorsLbl.setPadding(0, pad / 2, 0, 0);
+        EditText mirrorsInput = new EditText(this);
+        mirrorsInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        mirrorsInput.setMinLines(2);
+        mirrorsInput.setMaxLines(4);
+        mirrorsInput.setHint("https://mirror1.example.com\nhttps://mirror2.example.com");
+        String existingMirrors = getConfiguredMirrorsRaw();
+        if (existingMirrors != null) {
+            mirrorsInput.setText(existingMirrors.replace(",", "\n").trim());
+        }
+
+        container.addView(mainLbl);
+        container.addView(primaryInput);
+        container.addView(mirrorsLbl);
+        container.addView(mirrorsInput);
 
         new AlertDialog.Builder(this)
-                .setTitle("Адрес сервера «Круг»")
-                .setMessage("Укажите http:// или https:// адрес вашего сервера:")
-                .setView(input)
+                .setTitle("Сервер и зеркала «Круг»")
+                .setView(container)
                 .setPositiveButton("Сохранить", (dialog, which) -> {
-                    String next = input.getText().toString().trim();
-                    if (!next.startsWith("http://") && !next.startsWith("https://")) {
+                    String next = normalizeServerUrl(primaryInput.getText().toString());
+                    if (next == null) {
                         Toast.makeText(this, "Адрес должен начинаться с http:// или https://", Toast.LENGTH_LONG).show();
                         return;
                     }
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                             .edit()
                             .putString(KEY_SERVER_URL, next)
+                            .putString(KEY_MIRROR_URLS, mirrorsInput.getText().toString().trim())
                             .apply();
-                    webView.loadUrl(next);
+                    loadPrimaryOrReset();
                 })
                 .setNeutralButton("Сбросить", (dialog, which) -> {
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                             .edit()
                             .remove(KEY_SERVER_URL)
+                            .remove(KEY_MIRROR_URLS)
                             .apply();
-                    webView.loadUrl(BuildConfig.KRUG_SERVER_URL);
+                    loadPrimaryOrReset();
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+    private void applyThemeToSystemBars(String theme) {
+        boolean isDark = "dark".equalsIgnoreCase(theme);
+        WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!isDark);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && Build.VERSION.SDK_INT < 35) {
+            getWindow().setStatusBarColor(isDark ? 0xFF111827 : 0xFFFFFFFF);
+        }
     }
 
     private String sanitizeFileName(String raw) {
@@ -275,17 +627,42 @@ public class MainActivity extends AppCompatActivity {
     public class KrugAndroidBridge {
         @JavascriptInterface
         public String getServerUrl() {
-            return getConfiguredServerUrl();
+            return activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+        }
+
+        @JavascriptInterface
+        public String getMirrorUrls() {
+            return TextUtils.join("\n", getAllServerUrls());
         }
 
         @JavascriptInterface
         public void retryLoad() {
-            runOnUiThread(() -> webView.loadUrl(getConfiguredServerUrl()));
+            runOnUiThread(MainActivity.this::loadPrimaryOrReset);
         }
 
         @JavascriptInterface
         public void openServerSettings() {
             runOnUiThread(MainActivity.this::showServerUrlDialog);
+        }
+
+        @JavascriptInterface
+        public void openMirrorPicker() {
+            runOnUiThread(MainActivity.this::showMirrorPickerDialog);
+        }
+
+        @JavascriptInterface
+        public void syncAuthToken(String token) {
+            authToken = token == null ? "" : token.trim();
+        }
+
+        @JavascriptInterface
+        public void setThemeMode(String theme) {
+            runOnUiThread(() -> applyThemeToSystemBars(theme));
+        }
+
+        @JavascriptInterface
+        public void setInnerScrollTop(boolean atTop) {
+            innerScrollAtTop = atTop;
         }
 
         @JavascriptInterface

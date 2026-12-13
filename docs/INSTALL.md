@@ -37,8 +37,8 @@ curl http://localhost:3000/health
 | `KRUG_FILE_ENCRYPTION_KEY` | `data/encryption.key` | Ключ `AES-256-GCM` для файлов; при `KRUG_REQUIRE_ENCRYPTION_KEY=1` должен быть задан явно |
 | `KRUG_DATA_DIR` / `KRUG_BACKUP_DIR` | `./data` / `./data/backups` | Каталоги локального хранилища и снимков |
 | `KRUG_AUTO_RESTORE` | `1` | Автовосстановление последнего снимка при запуске (`0` отключает) |
-| `KRUG_ALLOWED_ORIGINS` | пусто | Разрешенные CORS/WebSocket `Origin` (по умолчанию same-origin) |
-| `KRUG_TRUST_PROXY` | `false` | Доверие `X-Forwarded-*` за reverse proxy (`1` или `true`) |
+| `KRUG_ALLOWED_ORIGINS` | пусто | Разрешенные CORS/WebSocket `Origin` (поддерживаются маски `https://*.example.com`) |
+| `KRUG_TRUST_PROXY` | `false` | Доверие `CF-Connecting-IP` / `Forwarded` / `X-Forwarded-*` за CDN и reverse proxy (`1`, `true`, `loopback` или число хопов) |
 | `KRUG_JWT_EXPIRE_MINUTES` | `30` | Время жизни сессии в минутах |
 | `KRUG_MAX_FILE_SIZE` | `20971520` | Максимальный размер файла в байтах (20 МБ) |
 
@@ -68,9 +68,10 @@ docker compose up -d --build
    git push origin v1.0.0
    ```
    Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.0.apk`, `krug-v1.0.0-debug.apk` и `SHA256SUMS.txt`.
-2. **Ручной запуск**: **Actions → Build & Release Android APK → Run workflow** с указанием своего `server_url`.
+2. **Ручной запуск**: **Actions → Build & Release Android APK → Run workflow** с указанием `server_url` и списка резервных CDN-зеркал `fallback_urls`.
 3. **Постоянная подпись**: добавьте `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` в GitHub Secrets.
-4. **Смена сервера в приложении**: в форме входа и окне «Профиль» доступна кнопка **«Адрес сервера (Android)»**.
+4. **Зеркала и настройки сервера в приложении**: на экране входа и в **Профиль → Адрес сервера (Android)** можно задать основной URL и список резервных CDN-зеркал (по одному в строке) для автоматического переключения при недоступности основного адреса.
+5. **Проксирование через CDN / Nginx / Cloudflare**: включите `KRUG_TRUST_PROXY=1`, проксируйте `/ws` (Upgrade) и `/events` (отключите буферизацию `proxy_buffering off` — сервер также выставляет `X-Accel-Buffering: no`). Если прокси блокирует WebSocket, клиент автоматически перейдёт на SSE (`/events`).
 
 ## 7. Проверка и тестирование
 

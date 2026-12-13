@@ -10,6 +10,10 @@ on:
         description: 'Default Krug server URL compiled into APK'
         required: false
         default: 'https://krug-studio.ai.studio'
+      fallback_urls:
+        description: 'Comma-separated reserve CDN/mirror URLs'
+        required: false
+        default: ''
       publish_release:
         description: 'Create GitHub Release with APK on manual run'
         type: boolean
@@ -44,6 +48,8 @@ jobs:
         env:
           INPUT_SERVER_URL: ${{ inputs.server_url }}
           VAR_SERVER_URL: ${{ vars.KRUG_SERVER_URL }}
+          INPUT_FALLBACK_URLS: ${{ inputs.fallback_urls }}
+          VAR_FALLBACK_URLS: ${{ vars.KRUG_FALLBACK_URLS }}
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -59,6 +65,7 @@ jobs:
           fi
           VERSION_CODE="${GITHUB_RUN_NUMBER}"
           SERVER_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-https://krug-studio.ai.studio}}"
+          FALLBACK_URLS="${INPUT_FALLBACK_URLS:-${VAR_FALLBACK_URLS:-}}"
 
           KEYSTORE_PATH="${RUNNER_TEMP}/krug-release.keystore"
           if [ -n "${KS_B64}" ]; then
@@ -84,6 +91,7 @@ jobs:
             echo "VERSION_CODE=${VERSION_CODE}"
             echo "RELEASE_TAG=${RELEASE_TAG}"
             echo "SERVER_URL=${SERVER_URL}"
+            echo "FALLBACK_URLS=${FALLBACK_URLS}"
             echo "KEYSTORE_PATH=${KEYSTORE_PATH}"
           } >> "${GITHUB_ENV}"
           echo "::add-mask::${FINAL_KS_PASS}"
@@ -99,6 +107,7 @@ jobs:
         run: |
           gradle --no-daemon assembleDebug assembleRelease \
             -PKRUG_SERVER_URL="${SERVER_URL}" \
+            -PKRUG_FALLBACK_URLS="${FALLBACK_URLS}" \
             -PKRUG_VERSION_NAME="${VERSION_NAME}" \
             -PKRUG_VERSION_CODE="${VERSION_CODE}" \
             -PKRUG_KEYSTORE_PATH="${KEYSTORE_PATH}" \

@@ -168,6 +168,31 @@ export interface WebhookDeliveryRecord {
   created_at: string;
 }
 
+export interface PollOptionRecord {
+  id: number;
+  text: string;
+}
+
+export interface PollVoteRecord {
+  poll_id: number;
+  user_id: number;
+  option_id: number;
+  created_at: string;
+}
+
+export interface PollRecord {
+  id: number;
+  chat_id: number;
+  message_id: number;
+  creator_id: number;
+  question: string;
+  options: PollOptionRecord[];
+  allows_multiple: boolean;
+  is_closed: boolean;
+  created_at: string;
+  closed_at: string | null;
+}
+
 export const db = {
   users: new Map<number, UserRecord>(),
   usersByUsername: new Map<string, number>(),
@@ -183,6 +208,12 @@ export const db = {
   reactions: [] as ReactionRecord[],
   reactionsByMessage: new Map<number, ReactionRecord[]>(),
   files: new Map<number, FileRecord>(),
+  filesByUser: new Map<number, Set<number>>(),
+  filesByChat: new Map<number, Set<number>>(),
+  polls: new Map<number, PollRecord>(),
+  pollsByMessage: new Map<number, PollRecord>(),
+  pollVotes: [] as PollVoteRecord[],
+  pollVotesByPoll: new Map<number, PollVoteRecord[]>(),
   notifications: [] as NotificationRecord[],
   presence: new Map<number, PresenceRecord>(),
   auditLog: [] as AuditLogRecord[],
@@ -197,6 +228,7 @@ export const db = {
     message: 0,
     messageEdit: 0,
     file: 0,
+    poll: 0,
     notification: 0,
     audit: 0,
     group: 0,
@@ -277,11 +309,84 @@ export function getChatMessages(chatId: number): MessageRecord[] {
 
 export function deleteChatMessages(chatId: number): void {
   const list = db.messagesByChat.get(chatId) || [];
+  const removedPollIds = new Set<number>();
   for (const m of list) {
     db.messages.delete(m.id);
     db.reactionsByMessage.delete(m.id);
+    const poll = db.pollsByMessage.get(m.id);
+    if (poll) {
+      removedPollIds.add(poll.id);
+      db.polls.delete(poll.id);
+      db.pollsByMessage.delete(m.id);
+      db.pollVotesByPoll.delete(poll.id);
+    }
+  }
+  if (removedPollIds.size > 0) {
+    db.pollVotes = db.pollVotes.filter((v) => !removedPollIds.has(v.poll_id));
   }
   db.messagesByChat.delete(chatId);
+}
+
+export function indexFileRecord(f: FileRecord): void {
+  let userSet = db.filesByUser.get(f.uploader_id);
+  if (!userSet) {
+    userSet = new Set<number>();
+    db.filesByUser.set(f.uploader_id, userSet);
+  }
+  userSet.add(f.id);
+
+  if (f.chat_id !== null) {
+    let chatSet = db.filesByChat.get(f.chat_id);
+    if (!chatSet) {
+      chatSet = new Set<number>();
+      db.filesByChat.set(f.chat_id, chatSet);
+    }
+    chatSet.add(f.id);
+  }
+}
+
+export function unindexFileRecord(f: FileRecord): void {
+  db.filesByUser.get(f.uploader_id)?.delete(f.id);
+  if (f.chat_id !== null) {
+    db.filesByChat.get(f.chat_id)?.delete(f.id);
+  }
+}
+
+export function getUserFileIds(userId: number): Set<number> {
+  return db.filesByUser.get(userId) || new Set<number>();
+}
+
+export function getChatFileIds(chatId: number): Set<number> {
+  return db.filesByChat.get(chatId) || new Set<number>();
+}
+
+export function addPoll(poll: PollRecord): void {
+  db.polls.set(poll.id, poll);
+  db.pollsByMessage.set(poll.message_id, poll);
+}
+
+export function getPollByMessageId(messageId: number): PollRecord | undefined {
+  return db.pollsByMessage.get(messageId);
+}
+
+export function getPollVotes(pollId: number): PollVoteRecord[] {
+  return db.pollVotesByPoll.get(pollId) || [];
+}
+
+export function setPollVotesForUser(pollId: number, userId: number, optionIds: number[]): PollVoteRecord[] {
+  db.pollVotes = db.pollVotes.filter((v) => !(v.poll_id === pollId && v.user_id === userId));
+  const currentForPoll = (db.pollVotesByPoll.get(pollId) || []).filter((v) => v.user_id !== userId);
+  const now = nowIso();
+  const created: PollVoteRecord[] = [];
+  const uniqueIds = Array.from(new Set(optionIds));
+  for (const optionId of uniqueIds) {
+    const rec: PollVoteRecord = { poll_id: pollId, user_id: userId, option_id: optionId, created_at: now };
+    db.pollVotes.push(rec);
+    currentForPoll.push(rec);
+    created.push(rec);
+  }
+  db.pollVotesByPoll.set(pollId, currentForPoll);
+  return created;
 }
 
 export function toggleMessageReaction(messageId: number, userId: number, emoji: string): boolean {
@@ -352,6 +457,27 @@ export function rebuildIndexes(): void {
     }
     list.push(r);
   }
+
+  db.filesByUser.clear();
+  db.filesByChat.clear();
+  for (const f of db.files.values()) {
+    indexFileRecord(f);
+  }
+
+  db.pollsByMessage.clear();
+  for (const p of db.polls.values()) {
+    db.pollsByMessage.set(p.message_id, p);
+  }
+
+  db.pollVotesByPoll.clear();
+  for (const v of db.pollVotes) {
+    let list = db.pollVotesByPoll.get(v.poll_id);
+    if (!list) {
+      list = [];
+      db.pollVotesByPoll.set(v.poll_id, list);
+    }
+    list.push(v);
+  }
 }
 
 export function resetStore(): void {
@@ -369,6 +495,12 @@ export function resetStore(): void {
   db.reactions.length = 0;
   db.reactionsByMessage.clear();
   db.files.clear();
+  db.filesByUser.clear();
+  db.filesByChat.clear();
+  db.polls.clear();
+  db.pollsByMessage.clear();
+  db.pollVotes.length = 0;
+  db.pollVotesByPoll.clear();
   db.notifications.length = 0;
   db.presence.clear();
   db.auditLog.length = 0;
@@ -383,6 +515,7 @@ export function resetStore(): void {
     message: 0,
     messageEdit: 0,
     file: 0,
+    poll: 0,
     notification: 0,
     audit: 0,
     group: 0,

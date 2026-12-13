@@ -21,7 +21,18 @@ import {
   putEncryptedObject,
   resolveStorageObjectPath,
 } from './storage.ts';
-import { db, getChatMessages, getUserChatIds, isChatMember, nowIso, type FileRecord } from './store.ts';
+import {
+  db,
+  getChatFileIds,
+  getChatMessages,
+  getUserChatIds,
+  getUserFileIds,
+  indexFileRecord,
+  isChatMember,
+  nowIso,
+  unindexFileRecord,
+  type FileRecord,
+} from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 
 export const filesRouter = Router();
@@ -64,8 +75,9 @@ export class FileQuotaError extends Error {
 export function getUserStorageUsageBytes(userId: number): number {
   let total = 0;
   const now = Date.now();
-  for (const f of db.files.values()) {
-    if (f.uploader_id === userId && (f.expires_at === null || f.expires_at > now)) {
+  for (const fid of getUserFileIds(userId)) {
+    const f = db.files.get(fid);
+    if (f && (f.expires_at === null || f.expires_at > now)) {
       total += f.size;
     }
   }
@@ -75,8 +87,9 @@ export function getUserStorageUsageBytes(userId: number): number {
 export function getChatStorageUsageBytes(chatId: number): number {
   let total = 0;
   const now = Date.now();
-  for (const f of db.files.values()) {
-    if (f.chat_id === chatId && (f.expires_at === null || f.expires_at > now)) {
+  for (const fid of getChatFileIds(chatId)) {
+    const f = db.files.get(fid);
+    if (f && (f.expires_at === null || f.expires_at > now)) {
       total += f.size;
     }
   }
@@ -426,6 +439,7 @@ function finalizeFileRecord(
     expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
   db.files.set(id, record);
+  indexFileRecord(record);
   syncFile(record, driver === 'memory' ? null : storageKey);
   schedulePersistenceFlush(true);
   const info = {
@@ -672,6 +686,7 @@ export function pruneExpiredFiles(): number {
   for (const [id, file] of db.files.entries()) {
     if (file.expires_at !== null && file.expires_at <= now) {
       db.files.delete(id);
+      unindexFileRecord(file);
       deleteFileInDb(id);
       void deleteEncryptedObject(`file_${id}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
       cacheDelete(`filedata:${id}`);
@@ -861,8 +876,13 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
     return;
   }
 
-  const items = Array.from(db.files.values())
-    .filter((f) => (chatId !== null ? f.chat_id === chatId : f.uploader_id === userId))
+  const candidateIds = chatId !== null ? getChatFileIds(chatId) : getUserFileIds(userId);
+  const matchedFiles: FileRecord[] = [];
+  for (const fid of candidateIds) {
+    const f = db.files.get(fid);
+    if (f) matchedFiles.push(f);
+  }
+  const items = matchedFiles
     .sort((a, b) => b.id - a.id)
     .slice(0, limit)
     .map((f) => ({
@@ -989,6 +1009,7 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
     return;
   }
   db.files.delete(fileId);
+  unindexFileRecord(file);
   deleteFileInDb(fileId);
   void deleteEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
   cacheDelete(`filedata:${fileId}`);

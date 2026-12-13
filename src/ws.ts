@@ -1,17 +1,21 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
+import type { Express, Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import { validateSession, validateSessionAsync } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
+import { isAllowedOrigin, parseAllowedOriginsEnv } from './proxy.ts';
 import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store.ts';
 
 const activeConnections = new Map<number, Set<WebSocket>>();
+const sseConnections = new Map<number, Set<Response>>();
 const INSTANCE_ID = crypto.randomUUID();
 const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const SSE_HEARTBEAT_INTERVAL_MS = 20_000;
 const PRESENCE_TTL_SECONDS = 90;
 let pubsubSubscribed = false;
 
@@ -26,28 +30,16 @@ function parseCookieToken(cookieHeader: string | undefined): string {
   return '';
 }
 
-function getAllowedOrigins(): string[] {
-  return (process.env['KRUG_ALLOWED_ORIGINS'] || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter((s) => /^https?:\/\//i.test(s));
-}
-
 export function isWsOriginAllowed(origin: string | undefined, req: IncomingMessage): boolean {
   if (!origin) return true;
-  const allowedOrigins = getAllowedOrigins();
-  if (allowedOrigins.length > 0) {
-    return allowedOrigins.includes(origin);
-  }
-  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '')
-    .split(',')[0]
-    .trim();
-  if (!reqHost) return false;
-  try {
-    return new URL(origin).host === reqHost;
-  } catch {
-    return false;
-  }
+  const allowedOrigins = parseAllowedOriginsEnv(process.env['KRUG_ALLOWED_ORIGINS']);
+  return isAllowedOrigin(origin, req.headers, allowedOrigins);
+}
+
+function hasAnyUserRealtimeConnection(userId: number): boolean {
+  const wsSet = activeConnections.get(userId);
+  const sseSet = sseConnections.get(userId);
+  return Boolean((wsSet && wsSet.size > 0) || (sseSet && sseSet.size > 0));
 }
 
 function setPresence(userId: number, online: boolean): void {
@@ -74,13 +66,23 @@ function setPresence(userId: number, online: boolean): void {
   }
 }
 
-function sendToUser(userId: number, payload: unknown): void {
-  const sockets = activeConnections.get(userId);
-  if (!sockets) return;
+export function sendToUser(userId: number, payload: unknown): void {
   const serialized = JSON.stringify(payload);
-  for (const ws of sockets) {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(serialized);
+  const sockets = activeConnections.get(userId);
+  if (sockets) {
+    for (const ws of sockets) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(serialized);
+      }
+    }
+  }
+  const streams = sseConnections.get(userId);
+  if (streams) {
+    const sseFrame = `data: ${serialized}\n\n`;
+    for (const res of streams) {
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(sseFrame);
+      }
     }
   }
 }
@@ -125,6 +127,93 @@ export function getWsConnectionCount(): number {
     total += set.size;
   }
   return total;
+}
+
+export function getSseConnectionCount(): number {
+  let total = 0;
+  for (const set of sseConnections.values()) {
+    total += set.size;
+  }
+  return total;
+}
+
+export function attachSseRoutes(app: Express): void {
+  app.get('/events', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization || '';
+    let token = '';
+    if (authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    } else if (typeof req.query.token === 'string' && req.query.token.trim()) {
+      token = req.query.token.trim();
+    } else {
+      token = parseCookieToken(req.headers.cookie);
+    }
+
+    if (!token) {
+      res.status(401).json({ detail: 'Требуется авторизация' });
+      return;
+    }
+
+    const userId = await validateSessionAsync(token);
+    if (userId === null) {
+      res.status(401).json({ detail: 'Недействительный токен' });
+      return;
+    }
+
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-store, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const wasOnline = hasAnyUserRealtimeConnection(userId);
+    let streams = sseConnections.get(userId);
+    if (!streams) {
+      streams = new Set();
+      sseConnections.set(userId, streams);
+    }
+    streams.add(res);
+    if (!wasOnline) {
+      setPresence(userId, true);
+    }
+
+    res.write(
+      `data: ${JSON.stringify({
+        event: 'connected',
+        user_id: userId,
+        transport: 'sse',
+        instance_id: INSTANCE_ID,
+      })}\n\n`
+    );
+
+    const keepalive = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(': ping\n\n');
+      setPresence(userId, true);
+    }, SSE_HEARTBEAT_INTERVAL_MS);
+    keepalive.unref();
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearInterval(keepalive);
+      const userStreams = sseConnections.get(userId);
+      if (userStreams) {
+        userStreams.delete(res);
+        if (userStreams.size === 0) {
+          sseConnections.delete(userId);
+        }
+      }
+      if (!hasAnyUserRealtimeConnection(userId)) {
+        setPresence(userId, false);
+      }
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+  });
 }
 
 export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 0): void {
@@ -272,18 +361,18 @@ export function attachWebSocket(server: HttpServer): void {
       initialized = true;
       resolvedUserId = userId;
       socketUserIds.set(ws, userId);
+      const wasOnline = hasAnyUserRealtimeConnection(userId);
       let sockets = activeConnections.get(userId);
-      const first = !sockets || sockets.size === 0;
       if (!sockets) {
         sockets = new Set();
         activeConnections.set(userId, sockets);
       }
       sockets.add(ws);
-      if (first) {
+      if (!wasOnline) {
         setPresence(userId, true);
       }
 
-      ws.send(JSON.stringify({ event: 'connected', user_id: userId, instance_id: INSTANCE_ID }));
+      ws.send(JSON.stringify({ event: 'connected', user_id: userId, transport: 'ws', instance_id: INSTANCE_ID }));
       while (earlyMessages.length > 0) {
         const buffered = earlyMessages.shift();
         if (buffered !== undefined) {
@@ -313,7 +402,9 @@ export function attachWebSocket(server: HttpServer): void {
         userSockets.delete(ws);
         if (userSockets.size === 0) {
           activeConnections.delete(resolvedUserId);
-          setPresence(resolvedUserId, false);
+          if (!hasAnyUserRealtimeConnection(resolvedUserId)) {
+            setPresence(resolvedUserId, false);
+          }
         }
       }
     });

@@ -14,8 +14,8 @@
 | `KRUG_ADMIN_PASSWORD` | Пароль для назначения администраторов через `/auth/claim-admin` |
 | `KRUG_FILE_ENCRYPTION_KEY` | Постоянный секрет для `AES-256-GCM` шифрования файлов (при отсутствии сохраняется в `data/encryption.key`; с `KRUG_REQUIRE_ENCRYPTION_KEY=1` обязателен) |
 | `KRUG_JWT_EXPIRE_MINUTES` | Срок жизни пользовательских сессий (по умолчанию `30`) |
-| `KRUG_ALLOWED_ORIGINS` | Белый список CORS и WebSocket `Origin` через запятую |
-| `KRUG_TRUST_PROXY` | Включение доверия заголовкам прокси (`1`, `true` или число хопов) за Nginx / Cloud Run / Load Balancer |
+| `KRUG_ALLOWED_ORIGINS` | Белый список CORS/WebSocket `Origin` через запятую (поддерживаются wildcard-домены `https://*.example.com`) |
+| `KRUG_TRUST_PROXY` | Доверие заголовкам `CF-Connecting-IP`, `True-Client-IP`, `Forwarded`, `X-Forwarded-*` за CDN и reverse proxy (`1`, `true`, `loopback` или число хопов) |
 | `KRUG_MAX_FILE_SIZE` | Ограничение размера загружаемого файла в байтах (по умолчанию 20 МБ) |
 | `KRUG_DATA_DIR`, `KRUG_BACKUP_DIR`, `KRUG_LOG_DIR`, `KRUG_CACHE_DIR` | Каталоги локального хранилища, резервных копий, логов и файлового кэша |
 
@@ -33,8 +33,9 @@
 - **Просмотр журнала аудита и серверных логов**.
 
 ## 4. API-эндпоинты мониторинга и обслуживания
-- `GET /health` — быстрый healthcheck (uptime, RAM, активные WebSocket-подключения). Не блокируется ленивым подключением к внешней БД.
-- `GET /metrics` — детальные метрики HTTP-маршрутов (`avg/p50/p95/max`) и кэша (требует права `admin`).
-- `GET /metrics/prometheus` — экспорт в формате Prometheus (требует `admin` или `KRUG_PUBLIC_PROMETHEUS=1`).
+- `GET /health` — быстрый healthcheck (uptime, RAM, активные WebSocket и SSE подключения `ws_connections`, `sse_connections`). Не блокируется ленивым подключением к внешней БД.
+- `GET /events` — резервный SSE-поток событий для сред, где прокси или корпоративный фаервол блокирует WebSocket Upgrade (`X-Accel-Buffering: no`, `Cache-Control: no-store`).
+- `GET /metrics` — детальные метрики HTTP-маршрутов с нормализацией путей (`avg/p50/p95/max`) и кэша (требует права `admin`).
+- `GET /metrics/prometheus` — экспорт в формате Prometheus (`krug_ws_connections`, `krug_sse_connections` и HTTP-метрики; требует `admin` или `KRUG_PUBLIC_PROMETHEUS=1`).
 - `POST /files/rotate-keys` — ротация ключей шифрования файлов и перешифровка существующих объектов.
 - `GET /admin/backups` и `POST /admin/backup/restore` — список и восстановление резервных копий.

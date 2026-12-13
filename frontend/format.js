@@ -70,6 +70,9 @@ function renderInlineMarkdown(rawLine) {
   s = s.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
 
+  // 5. @username mentions (safe because code spans and URLs are already stashed)
+  s = s.replace(/(^|[\s(>])@([A-Za-z0-9_.-]{2,32})\b/g, '$1<span class="md-mention">@$2</span>');
+
   return s.replace(/\u0000KRUG_TOK_(\d+)\u0000/g, (_m, i) => tokens[Number(i)] || '');
 }
 
@@ -379,3 +382,47 @@ export function filterChatsLocally(items, query) {
     return title.includes(q) || topic.includes(q) || kind.includes(q);
   });
 }
+
+export function extractActiveMention(text, caretPos = 0) {
+  const src = String(text ?? '');
+  const pos = Math.max(0, Math.min(src.length, Number(caretPos) || 0));
+  const before = src.slice(0, pos);
+  const match = /(?:^|[\s(])@([A-Za-z0-9_.-]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[1] || '';
+  const start = pos - query.length - 1;
+  if (start < 0 || src[start] !== '@') return null;
+  return { start, end: pos, query };
+}
+
+export function insertMention(text, range, username) {
+  const src = String(text ?? '');
+  const cleanUser = String(username || '').replace(/^@+/, '').trim();
+  if (!range || !cleanUser) {
+    return { value: src, caret: src.length };
+  }
+  const start = Math.max(0, Math.min(src.length, Number(range.start) || 0));
+  const end = Math.max(start, Math.min(src.length, Number(range.end) || start));
+  const before = src.slice(0, start);
+  const after = src.slice(end);
+  const needsSpace = after.length === 0 || !/^\s/.test(after);
+  const inserted = `@${cleanUser}${needsSpace ? ' ' : ''}`;
+  const value = `${before}${inserted}${after}`;
+  const caret = before.length + inserted.length;
+  return { value, caret };
+}
+
+export function getFirstUnreadMessageId(messages, lastReadAt, currentUserId) {
+  const list = Array.isArray(messages) ? messages : [];
+  if (list.length === 0) return null;
+  const meId = currentUserId ? Number(currentUserId) : 0;
+  for (const m of list) {
+    if (!m || m.is_deleted) continue;
+    if (meId && Number(m.sender_id) === meId) continue;
+    if (!lastReadAt || (m.created_at && String(m.created_at) > String(lastReadAt))) {
+      return m.id;
+    }
+  }
+  return null;
+}
+

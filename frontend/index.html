@@ -132,6 +132,7 @@
       <button id="cancelReplyBtn" type="button" class="secondary sm" aria-label="Отменить ответ">✕</button>
     </div>
     <div id="composerWrap">
+      <div id="mentionPopup" class="mention-popup hidden" role="listbox" aria-label="Упоминание участника"></div>
       <div id="formatToolbar">
         <div class="format-btns" role="toolbar" aria-label="Форматирование текста">
           <button type="button" data-md="bold" title="Жирный (**текст**)"><b>B</b></button>
@@ -145,7 +146,8 @@
       <form id="composer">
         <input id="fileInput" type="file" class="hidden" aria-label="Выбор файла для отправки">
         <button id="attachBtn" type="button" class="secondary icon-btn" title="Прикрепить файл (или перетащите в чат)" aria-label="Прикрепить файл"></button>
-        <textarea id="msgInput" rows="1" placeholder="Напишите сообщение…" title="Поддерживается **жирный**, *курсив*, `код`, ссылки" aria-label="Текст сообщения"></textarea>
+        <button id="pollBtn" type="button" class="secondary icon-btn" title="Создать опрос" aria-label="Создать опрос"></button>
+        <textarea id="msgInput" rows="1" placeholder="Напишите сообщение…" title="Поддерживается **жирный**, *курсив*, `код`, ссылки, @упоминания" aria-label="Текст сообщения"></textarea>
         <button id="sendBtn" type="submit" aria-label="Отправить" title="Отправить (Enter)"></button>
       </form>
     </div>
