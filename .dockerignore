@@ -14,7 +14,6 @@ playwright-report/
 android/
 tests/
 tasks/
-walkthrough.md
 *.keystore
 *.jks
 firebase-adminsdk-*.json

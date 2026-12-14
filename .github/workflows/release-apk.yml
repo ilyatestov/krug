@@ -35,8 +35,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK & Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "${SDK_ROOT}" ]; then
+            SDK_ROOT="${RUNNER_TEMP}/android-sdk"
+            mkdir -p "${SDK_ROOT}/cmdline-tools"
+            curl -sSfL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "${RUNNER_TEMP}/cmdline-tools.zip"
+            unzip -q "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_ROOT}/cmdline-tools"
+            mv "${SDK_ROOT}/cmdline-tools/cmdline-tools" "${SDK_ROOT}/cmdline-tools/latest"
+          fi
+          SDKMANAGER="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1)"
+          if [ -n "${SDKMANAGER}" ]; then
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+            if [ ! -d "${SDK_ROOT}/platforms/android-35" ] || [ ! -d "${SDK_ROOT}/build-tools/35.0.0" ]; then
+              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+            fi
+          fi
+          {
+            echo "ANDROID_HOME=${SDK_ROOT}"
+            echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
+          } >> "${GITHUB_ENV}"
 
       - name: Set up Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
@@ -134,7 +153,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "Круг ${GITHUB_REF_NAME:-v${{ env.VERSION_NAME }}}"
+          name: "Круг ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
           files: |
             dist-apk/krug-v${{ env.VERSION_NAME }}.apk

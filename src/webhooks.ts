@@ -68,7 +68,7 @@ export function formatWebhookPayload(
   return { event, timestamp: ts, data: payload };
 }
 
-function isPrivateOrLoopbackIp(ip: string): boolean {
+export function isPrivateOrLoopbackIp(ip: string): boolean {
   if (ip === '::1' || ip === '::') return true;
   const lower = ip.toLowerCase();
   if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
@@ -86,7 +86,7 @@ function isPrivateOrLoopbackIp(ip: string): boolean {
   return false;
 }
 
-async function resolvesToPrivateIp(hostname: string): Promise<boolean> {
+export async function resolvesToPrivateIp(hostname: string): Promise<boolean> {
   if (net.isIP(hostname) !== 0) {
     return isPrivateOrLoopbackIp(hostname);
   }

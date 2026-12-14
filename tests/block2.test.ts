@@ -271,11 +271,13 @@ describe('Block 2: Free Deploy Persistence, Security, WS & GraphQL Parity', () =
       setTimeout(() => reject(new Error('WS maxPayload timeout')), 3000).unref();
     });
 
-    // Verify frontend exponential backoff code
+    // Verify frontend exponential backoff code (extracted into frontend/realtime.js)
     const appJs = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'frontend/app.js'), 'utf-8');
-    assert.ok(appJs.includes('wsReconnectAttempt'));
-    assert.ok(appJs.includes('500 * Math.pow(2, wsReconnectAttempt)'));
-    assert.ok(appJs.includes('30000'));
+    const realtimeJs = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'frontend/realtime.js'), 'utf-8');
+    assert.ok(appJs.includes('/realtime.js'));
+    assert.ok(realtimeJs.includes('wsReconnectAttempt'));
+    assert.ok(realtimeJs.includes('500 * Math.pow(2, wsReconnectAttempt)'));
+    assert.ok(realtimeJs.includes('30000'));
   });
 
   it('unifies GraphQL sendMessage with REST (4000 char limit, notifications, enriched sender_username)', async () => {

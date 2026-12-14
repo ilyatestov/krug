@@ -1,5 +1,6 @@
 import {
   filterChatsLocally,
+  formatLastSeen,
   getAvatarInitials,
   getAvatarTone,
 } from '/format.js';
@@ -109,6 +110,7 @@ export function openHelpModal({ openModal }) {
       ['Отправить сообщение', 'Enter'],
       ['Перенос строки в сообщении', 'Shift + Enter'],
       ['Быстрый переход по чатам', 'Ctrl / Cmd + K'],
+      ['Предыдущий / следующий чат', 'Alt + ↑ / ↓'],
       ['Поиск по текущему чату', '/'],
       ['Открыть эту справку', '?'],
       ['Закрыть окно / поиск', 'Esc'],
@@ -130,15 +132,119 @@ export function openHelpModal({ openModal }) {
 
     const mdTitle = document.createElement('b');
     mdTitle.style.marginTop = '0.4rem';
-    mdTitle.textContent = 'Форматирование Markdown';
+    mdTitle.textContent = 'Возможности мессенджера';
     const mdInfo = document.createElement('div');
     mdInfo.className = 'card-item';
     mdInfo.textContent =
-      'Поддерживаются **жирный**, *курсив*, `код`, многострочные блоки ```код```, списки (- пункт) и ссылки https://...';
+      'Поддерживаются **жирный**, *курсив*, `код`, блоки ```код```, списки (- пункт), предпросмотр ссылок https://..., упоминания (@имя), опросы, голосовые сообщения, закрепление чатов наверху и просмотр профиля собеседника по клику на аватар или имя.';
 
     stack.append(mdTitle, mdInfo);
     body.appendChild(stack);
   });
+}
+
+export async function openUserProfileModal({
+  userId,
+  currentUser,
+  api,
+  openModal,
+  closeModal,
+  showToast,
+  onOpenDirectChat,
+}) {
+  if (!userId) return;
+  try {
+    const profile = await api(`/users/${userId}`);
+    const displayName = profile.display_name || profile.username || `#${userId}`;
+    openModal('Профиль пользователя', (body) => {
+      const stack = document.createElement('div');
+      stack.className = 'stack';
+
+      const hero = document.createElement('div');
+      hero.className = 'profile-card-hero';
+      const av = createAvatarElement(displayName, profile.id, false);
+      av.classList.add('lg');
+
+      const heroText = document.createElement('div');
+      heroText.className = 'profile-card-meta';
+      const titleEl = document.createElement('div');
+      titleEl.className = 'profile-card-name';
+      titleEl.textContent = displayName;
+      const handleEl = document.createElement('div');
+      handleEl.className = 'muted-text';
+      const roleLabel =
+        profile.role === 'admin' ? 'администратор' : profile.role === 'moderator' ? 'модератор' : 'участник';
+      handleEl.textContent = `@${profile.username} · ${roleLabel}`;
+
+      const statusEl = document.createElement('div');
+      statusEl.className = `profile-presence${profile.is_online ? ' online' : ''}`;
+      statusEl.textContent = formatLastSeen(
+        Boolean(profile.is_online),
+        profile.last_seen_at,
+        new Date(),
+        Boolean(profile.presence_hidden)
+      );
+
+      heroText.append(titleEl, handleEl, statusEl);
+      hero.append(av, heroText);
+      stack.appendChild(hero);
+
+      if (profile.bio) {
+        const bioCard = document.createElement('div');
+        bioCard.className = 'card-item';
+        const bioLbl = document.createElement('div');
+        bioLbl.className = 'muted-text';
+        bioLbl.textContent = 'О себе';
+        const bioVal = document.createElement('div');
+        bioVal.style.marginTop = '0.2rem';
+        bioVal.textContent = profile.bio;
+        bioCard.append(bioLbl, bioVal);
+        stack.appendChild(bioCard);
+      }
+
+      if (profile.email || profile.phone) {
+        const contactCard = document.createElement('div');
+        contactCard.className = 'card-item stack';
+        if (profile.email) {
+          const emailRow = document.createElement('div');
+          emailRow.textContent = `Email: ${profile.email}`;
+          contactCard.appendChild(emailRow);
+        }
+        if (profile.phone) {
+          const phoneRow = document.createElement('div');
+          phoneRow.textContent = `Телефон: ${profile.phone}`;
+          contactCard.appendChild(phoneRow);
+        }
+        stack.appendChild(contactCard);
+      }
+
+      if (typeof onOpenDirectChat === 'function') {
+        const isSelf = currentUser && Number(currentUser.id) === Number(profile.id);
+        const msgBtn = document.createElement('button');
+        msgBtn.type = 'button';
+        msgBtn.textContent = isSelf ? 'Открыть «Избранное»' : 'Написать сообщение';
+        msgBtn.addEventListener('click', async () => {
+          msgBtn.disabled = true;
+          try {
+            const directChat = await api('/chats/direct', {
+              method: 'POST',
+              body: JSON.stringify({ user_id: profile.id }),
+            });
+            closeModal();
+            await onOpenDirectChat(directChat.id);
+          } catch (err) {
+            showToast(err?.message || 'Не удалось открыть личный чат');
+            msgBtn.disabled = false;
+          }
+        });
+        stack.appendChild(msgBtn);
+      }
+
+      body.appendChild(stack);
+    });
+  } catch (err) {
+    showToast(err?.message || 'Не удалось загрузить профиль пользователя');
+  }
 }
 
 export function openForwardMessageModal({
@@ -297,6 +403,7 @@ export async function openMembersModal({
   closeModal,
   showToast,
   onChanged,
+  onOpenUserProfile,
 }) {
   try {
     const [members, dir] = await Promise.all([
@@ -311,12 +418,20 @@ export async function openMembersModal({
         card.className = 'card-item row';
         card.style.justifyContent = 'space-between';
 
-        const left = document.createElement('span');
-        left.className = 'row';
+        const left = document.createElement('button');
+        left.type = 'button';
+        left.className = 'member-profile-trigger';
         left.append(createAvatarElement(m.display_name || m.username, m.user_id, true));
         const info = document.createElement('span');
-        info.textContent = `${m.display_name || m.username} (${m.role})${m.is_online ? ' · в сети' : ''}`;
+        const statusText = m.is_online ? ' · в сети' : m.last_seen_at ? ` · ${formatLastSeen(false, m.last_seen_at)}` : '';
+        info.textContent = `${m.display_name || m.username} (${m.role})${statusText}`;
         left.appendChild(info);
+        if (typeof onOpenUserProfile === 'function') {
+          left.addEventListener('click', () => {
+            closeModal();
+            onOpenUserProfile(m.user_id);
+          });
+        }
         card.appendChild(left);
 
         if (m.role !== 'owner' && currentChatInfo && ['owner', 'admin'].includes(currentChatInfo.my_role)) {
@@ -383,6 +498,7 @@ export function openChatSettingsModal({
   showToast,
   onSaved,
   onArchived,
+  onTogglePinChat,
 }) {
   if (!currentChatInfo) return;
   openModal('Настройки чата', (body) => {
@@ -413,6 +529,16 @@ export function openChatSettingsModal({
         showToast(err?.message || 'Не удалось сохранить настройки чата');
       }
     });
+    const pinBtn = document.createElement('button');
+    pinBtn.type = 'button';
+    pinBtn.className = 'secondary';
+    pinBtn.textContent = currentChatInfo.is_pinned ? 'Открепить чат из верха списка' : 'Закрепить чат наверху';
+    pinBtn.addEventListener('click', async () => {
+      if (typeof onTogglePinChat === 'function') {
+        await onTogglePinChat(currentChatId);
+        closeModal();
+      }
+    });
     const archBtn = document.createElement('button');
     archBtn.type = 'button';
     archBtn.className = 'secondary';
@@ -428,7 +554,7 @@ export function openChatSettingsModal({
         showToast(err?.message || 'Не удалось обновить статус архива');
       }
     });
-    stack.append(titleLbl, titleInp, topicLbl, topicInp, saveBtn, archBtn);
+    stack.append(titleLbl, titleInp, topicLbl, topicInp, saveBtn, pinBtn, archBtn);
     body.appendChild(stack);
   });
 }
@@ -524,7 +650,16 @@ export async function openProfileModal({
       const onlineLbl = document.createElement('label');
       onlineLbl.className = 'row';
       onlineLbl.style.margin = '0.2rem 0';
-      onlineLbl.append(onlineChk, document.createTextNode('Показывать онлайн-статус'));
+      onlineLbl.append(onlineChk, document.createTextNode('Показывать статус в сети и время последнего визита'));
+
+      const showEmailChk = document.createElement('input');
+      showEmailChk.type = 'checkbox';
+      showEmailChk.style.width = 'auto';
+      showEmailChk.checked = Boolean(me.privacy_show_email);
+      const showEmailLbl = document.createElement('label');
+      showEmailLbl.className = 'row';
+      showEmailLbl.style.margin = '0.2rem 0';
+      showEmailLbl.append(showEmailChk, document.createTextNode('Показывать Email другим участникам в профиле'));
 
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
@@ -545,10 +680,20 @@ export async function openProfileModal({
           });
           await api('/users/me/privacy', {
             method: 'PUT',
-            body: JSON.stringify({ online_visible: onlineChk.checked ? 1 : 0 }),
+            body: JSON.stringify({
+              online_visible: onlineChk.checked ? 1 : 0,
+              show_email: showEmailChk.checked ? 1 : 0,
+            }),
           });
           if (currentUser && updatedProfile) {
-            setCurrentUser({ ...currentUser, ...updatedProfile });
+            setCurrentUser({
+              ...currentUser,
+              display_name: updatedProfile.display_name ?? currentUser.display_name,
+              bio: updatedProfile.bio ?? currentUser.bio,
+              email: updatedProfile.email ?? currentUser.email,
+              privacy_online_visible: onlineChk.checked ? 1 : 0,
+              privacy_show_email: showEmailChk.checked ? 1 : 0,
+            });
           }
           showToast('Настройки сохранены');
           closeModal();
@@ -647,7 +792,7 @@ export async function openProfileModal({
       });
       pushRow.append(pushEnBtn, pushTestBtn);
 
-      stack.append(headerRow, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, saveBtn, tfaBtn, pushRow);
+      stack.append(headerRow, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, showEmailLbl, saveBtn, tfaBtn, pushRow);
 
       if (me.can_claim_admin && me.role !== 'admin') {
         const claimBtn = document.createElement('button');

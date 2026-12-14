@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v6';
+const CACHE_NAME = 'krug-shell-v8';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -8,7 +8,10 @@ const SHELL_ASSETS = [
   '/format.js',
   '/icons.js',
   '/modals.js',
+  '/polls.js',
+  '/realtime.js',
   '/ui.js',
+  '/voice.js',
   '/manifest.json',
   '/favicon.ico',
   '/icon-192.png',

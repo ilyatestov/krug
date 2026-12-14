@@ -59,21 +59,44 @@ docker compose up -d --build
 - Маршруты `/health`, `/`, `/ui` и статические файлы отвечают мгновенно, не дожидаясь ленивой гидратации PostgreSQL/Cloud SQL, чтобы healthcheck-пробы проходили без задержек.
 - Рекомендуется задавать `KRUG_TRUST_PROXY=1`, `KRUG_SECRET_KEY` и `KRUG_FILE_ENCRYPTION_KEY` в переменных среды сервиса.
 
-## 6. Мобильное приложение Android (APK через GitHub Releases)
+## 6. Как работает связь GitHub, сервера (`krug-studio.ai.studio`) и Android APK
 
-Проект включает сборку Android APK (`android/`) на базе GitHub Actions:
-1. **Релиз по тегу**:
+1. **Веб-приложение и API (`https://krug-studio.ai.studio`)**:
+   - На сервере работает единый процесс Express (`server.ts`), который раздаёт интерфейс (`frontend/`), REST API, GraphQL, WebSocket (`/ws`) и резервный поток SSE (`/events`).
+   - Исходный код в GitHub-репозитории `ilyatestov/krug` и опубликованная сборка в AI Studio / Cloud Run синхронизируются вручную: после изменений в AI Studio выполните **Publish**, а чтобы в GitHub появились те же файлы и исправленный пайплайн APK, отправьте коммит в ветку `main`.
+2. **Android-оболочка (`android/`)**:
+   - В `android/app/build.gradle` по умолчанию зашиты `KRUG_SERVER_URL = "https://krug-studio.ai.studio"` и `KRUG_FALLBACK_URLS` (резервные CDN/mirror-адреса через запятую).
+   - APK не содержит устаревшую копию фронтенда: при запуске он открывает актуальный веб-интерфейс с выбранного сервера, добавляет заголовок `X-Requested-With: ru.krug.chat`, умеет сохранять вложения, снимать фото камерой и синхронизировать тему.
+   - Пользователь в любой момент может поменять основной адрес и резервные зеркала на экране входа или в **Профиль → Адрес сервера (Android)** без пересборки APK.
+
+## 7. Сборка Android APK через GitHub Actions и Releases
+
+1. **Автоматический релиз по тегу**:
    ```bash
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag v1.0.1
+   git push origin v1.0.1
    ```
-   Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.0.apk`, `krug-v1.0.0-debug.apk` и `SHA256SUMS.txt`.
-2. **Ручной запуск**: **Actions → Build & Release Android APK → Run workflow** с указанием `server_url` и списка резервных CDN-зеркал `fallback_urls`.
-3. **Постоянная подпись**: добавьте `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` в GitHub Secrets.
-4. **Зеркала и настройки сервера в приложении**: на экране входа и в **Профиль → Адрес сервера (Android)** можно задать основной URL и список резервных CDN-зеркал (по одному в строке) для автоматического переключения при недоступности основного адреса.
-5. **Проксирование через CDN / Nginx / Cloudflare**: включите `KRUG_TRUST_PROXY=1`, проксируйте `/ws` (Upgrade) и `/events` (отключите буферизацию `proxy_buffering off` — сервер также выставляет `X-Accel-Buffering: no`). Если прокси блокирует WebSocket, клиент автоматически перейдёт на SSE (`/events`).
+   Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.1.apk`, `krug-v1.0.1-debug.apk` и `SHA256SUMS.txt` и прикрепит их к GitHub Release.
+2. **Ручной запуск (`workflow_dispatch`)**:
+   - Откройте **Actions → Build & Release Android APK → Run workflow**.
+   - Укажите `server_url` (по умолчанию `https://krug-studio.ai.studio`) и при необходимости `fallback_urls` (через запятую) и `release_tag` (если пусто — используется `v1.0.<run_number>`).
+   - Готовые файлы доступны как артефакт запуска **krug-android-apks** и как релиз в разделе **Releases**.
+3. **Почему раньше падала сборка на шаге `Set up Android SDK` и как это исправлено**:
+   - Сторонний action `android-actions/setup-android@v3` на новых раннерах GitHub `ubuntu-latest` при запуске без явных пакетов завершался ошибкой до старта Gradle.
+   - Теперь workflow использует предустановленный `ANDROID_HOME` (или докачивает `cmdline-tools`), принимает лицензии через `sdkmanager --licenses`, ставит `platforms;android-35` и `build-tools;35.0.0`, а в `android/app/build.gradle` отключена блокировка release-сборки линт-проверками.
+4. **Постоянная подпись релизного APK**: добавьте секреты `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` в настройках репозитория (**Settings → Secrets and variables → Actions**). Без них release APK подписывается временным ключом, который меняется от сборки к сборке.
 
-## 7. Проверка и тестирование
+## 8. Запуск своего мессенджера и настройка зеркал при блокировках (CDN / Reverse Proxy)
+
+1. Разверните сервер одним из способов выше (локально на VPS с Node.js 22+, через `docker compose up -d --build` с PostgreSQL/Redis или в Cloud Run).
+2. Настройте внешний домен и reverse proxy (Nginx / Caddy / Cloudflare):
+   - Задайте в `.env` на сервере: `KRUG_TRUST_PROXY=1` и `KRUG_ALLOWED_ORIGINS=https://chat.example.com,https://*.mirror.example.com`.
+   - Проксируйте `/ws` с поддержкой `Upgrade: websocket` и `Connection: upgrade`.
+   - Для `/events` (SSE-резерв на случай блокировки WebSocket) отключите буферизацию (`proxy_buffering off;` в Nginx — сервер также выставляет `X-Accel-Buffering: no`).
+3. Выпустите несколько зеркальных доменов (например, основной + CDN-прокси Cloudflare/резервный VPS) и укажите их в `KRUG_FALLBACK_URLS` при сборке APK или в диалоге **Адрес сервера (Android)** — при недоступности основного URL клиент переключится на следующее рабочее зеркало.
+4. Отключить серверную загрузку превью ссылок при строгих правилах исходящего трафика можно переменной `KRUG_DISABLE_LINK_PREVIEW=1`.
+
+## 9. Проверка и тестирование
 
 ```bash
 npm run build

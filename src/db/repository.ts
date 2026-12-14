@@ -29,6 +29,7 @@ import {
   type ChatRecord,
   type FileRecord,
   type GroupMemberRecord,
+  type LinkPreviewRecord,
   type MessageEditRecord,
   type MessageRecord,
   type NotificationRecord,
@@ -40,6 +41,16 @@ import {
   type WebhookDeliveryRecord,
   type WebhookRecord,
 } from '../store.ts';
+
+function parseLinkPreviewJson(raw: string | null | undefined): LinkPreviewRecord | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as LinkPreviewRecord;
+    return parsed && typeof parsed === 'object' && parsed.url ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 let hydrated = false;
 let hydrationPromise: Promise<void> | null = null;
@@ -187,6 +198,8 @@ export async function ensureHydratedFromDb(): Promise<void> {
           user_id: m.userId,
           role: m.role,
           muted: m.muted ?? 0,
+          is_pinned: m.isPinned ?? 0,
+          pinned_at: toIsoOrNull(m.pinnedAt),
           joined_at: toIso(m.joinedAt),
           last_read_at: toIsoOrNull(m.lastReadAt),
         });
@@ -227,6 +240,8 @@ export async function ensureHydratedFromDb(): Promise<void> {
           file_id: m.fileId,
           reply_to: m.replyTo,
           forwarded_from: m.forwardedFrom ?? null,
+          link_preview: parseLinkPreviewJson(m.linkPreviewJson),
+          voice_duration_sec: m.voiceDurationSec ?? null,
           created_at: toIso(m.createdAt),
           edited_at: toIsoOrNull(m.editedAt),
           read_at: toIsoOrNull(m.readAt),
@@ -655,6 +670,8 @@ export function syncChatMember(member: ChatMemberRecord): void {
         userId: member.user_id,
         role: member.role,
         muted: member.muted ?? 0,
+        isPinned: member.is_pinned ?? 0,
+        pinnedAt: member.pinned_at ? new Date(member.pinned_at) : null,
         joinedAt: new Date(member.joined_at),
         lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
       })
@@ -663,6 +680,8 @@ export function syncChatMember(member: ChatMemberRecord): void {
         set: {
           role: member.role,
           muted: member.muted ?? 0,
+          isPinned: member.is_pinned ?? 0,
+          pinnedAt: member.pinned_at ? new Date(member.pinned_at) : null,
           lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
         },
       });
@@ -688,6 +707,8 @@ export function syncMessage(msg: MessageRecord): void {
         fileId: msg.file_id,
         replyTo: msg.reply_to,
         forwardedFrom: msg.forwarded_from ?? null,
+        linkPreviewJson: msg.link_preview ? JSON.stringify(msg.link_preview) : null,
+        voiceDurationSec: msg.voice_duration_sec ?? null,
         createdAt: new Date(msg.created_at),
         editedAt: msg.edited_at ? new Date(msg.edited_at) : null,
         readAt: msg.read_at ? new Date(msg.read_at) : null,
@@ -699,6 +720,7 @@ export function syncMessage(msg: MessageRecord): void {
         target: messages.id,
         set: {
           body: msg.body,
+          linkPreviewJson: msg.link_preview ? JSON.stringify(msg.link_preview) : null,
           editedAt: msg.edited_at ? new Date(msg.edited_at) : null,
           readAt: msg.read_at ? new Date(msg.read_at) : null,
           isDeleted: msg.is_deleted,
@@ -1083,6 +1105,8 @@ export async function queryChatMessagesFromDb(opts: DbMessagesQueryOptions): Pro
       file_id: m.fileId,
       reply_to: m.replyTo,
       forwarded_from: m.forwardedFrom ?? null,
+      link_preview: parseLinkPreviewJson(m.linkPreviewJson),
+      voice_duration_sec: m.voiceDurationSec ?? null,
       created_at: toIso(m.createdAt),
       edited_at: toIsoOrNull(m.editedAt),
       read_at: toIsoOrNull(m.readAt),

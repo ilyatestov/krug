@@ -426,3 +426,99 @@ export function getFirstUnreadMessageId(messages, lastReadAt, currentUserId) {
   return null;
 }
 
+export function filterUnreadChats(items) {
+  const list = Array.isArray(items) ? items : [];
+  return list.filter((item) => Number(item?.unread_count || 0) > 0);
+}
+
+export function countUnreadStats(items) {
+  const list = Array.isArray(items) ? items : [];
+  let totalMessages = 0;
+  let unreadChats = 0;
+  for (const item of list) {
+    const count = Math.max(0, Number(item?.unread_count || 0));
+    if (count > 0) {
+      unreadChats += 1;
+      totalMessages += count;
+    }
+  }
+  return { totalMessages, unreadChats };
+}
+
+export function getAdjacentChatId(items, currentChatId, direction = 1) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length === 0) return null;
+  const ids = list.map((item) => item?.chat?.id ?? item?.id).filter((id) => id !== undefined && id !== null);
+  if (ids.length === 0) return null;
+  const curIdx = ids.indexOf(currentChatId);
+  if (curIdx < 0) return ids[0];
+  const step = direction >= 0 ? 1 : -1;
+  const nextIdx = (curIdx + step + ids.length) % ids.length;
+  return ids[nextIdx];
+}
+
+export function formatVoiceDuration(seconds) {
+  const raw = Number(seconds);
+  if (!Number.isFinite(raw) || raw < 0) return '0:00';
+  const total = Math.round(raw);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatLastSeen(isOnline, lastSeenIso, now = new Date(), hidden = false) {
+  if (hidden) return 'статус скрыт';
+  if (isOnline) return 'в сети';
+  if (!lastSeenIso) return 'не в сети';
+  const d = new Date(lastSeenIso);
+  if (Number.isNaN(d.getTime())) return 'не в сети';
+  const diffSec = Math.max(0, Math.floor((now.getTime() - d.getTime()) / 1000));
+  if (diffSec < 60) return 'был(а) в сети только что';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `был(а) в сети ${diffMin} мин назад`;
+  const timeStr = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  const dayKey = getMessageDateKey(d);
+  const todayKey = getMessageDateKey(now);
+  if (dayKey && dayKey === todayKey) {
+    return `был(а) в сети сегодня в ${timeStr}`;
+  }
+  const yesterday = new Date(now.getTime());
+  yesterday.setDate(now.getDate() - 1);
+  if (dayKey && dayKey === getMessageDateKey(yesterday)) {
+    return `был(а) в сети вчера в ${timeStr}`;
+  }
+  const dateOpts =
+    d.getFullYear() === now.getFullYear()
+      ? { day: '2-digit', month: '2-digit' }
+      : { day: '2-digit', month: '2-digit', year: 'numeric' };
+  const dateStr = d.toLocaleDateString('ru-RU', dateOpts);
+  return `был(а) в сети ${dateStr} в ${timeStr}`;
+}
+
+export function sortChatsByPinAndRecent(items) {
+  const list = Array.isArray(items) ? [...items] : [];
+  list.sort((a, b) => {
+    const pinA = a?.is_pinned ? 1 : 0;
+    const pinB = b?.is_pinned ? 1 : 0;
+    if (pinA !== pinB) return pinB - pinA;
+    if (pinA === 1 && pinB === 1) {
+      const pDiff = String(b?.pinned_at || '').localeCompare(String(a?.pinned_at || ''));
+      if (pDiff !== 0) return pDiff;
+    }
+    const tsA = String(a?.chat?.updated_at || a?.chat?.created_at || '');
+    const tsB = String(b?.chat?.updated_at || b?.chat?.created_at || '');
+    return tsB.localeCompare(tsA);
+  });
+  return list;
+}
+
+export function extractFirstUrl(text) {
+  const raw = String(text || '');
+  const m = /\bhttps?:\/\/[^\s<>\]"']+/i.exec(raw);
+  if (!m) return null;
+  let candidate = m[0];
+  while (/[.,!?:;)\]]$/.test(candidate)) {
+    candidate = candidate.slice(0, -1);
+  }
+  return isSafeHttpUrl(candidate) ? candidate : null;
+}

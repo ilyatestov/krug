@@ -14,11 +14,12 @@ import {
   syncMessageEdit,
   syncNotification,
   syncPoll,
-  syncPollVotes,
   syncReaction,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
+import { extractFirstHttpUrl, fetchLinkPreview, getCachedLinkPreview } from './linkPreview.ts';
 import { notifyMentionEmails } from './mailer.ts';
+import { buildPollView, createPollRouter } from './polls.ts';
 import { dispatchWebPushToUser } from './push.ts';
 import {
   addChatMember,
@@ -31,13 +32,11 @@ import {
   getChatMessages,
   getMessageReactions,
   getPollByMessageId,
-  getPollVotes,
   getUserChatIds,
   isChatMember,
   nowIso,
   removeAllChatMembers,
   removeChatMember,
-  setPollVotesForUser,
   toggleMessageReaction,
   type ChatRecord,
   type MessageRecord,
@@ -45,6 +44,8 @@ import {
 } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 import { broadcastChat, notifyNewMessage } from './ws.ts';
+
+export { buildPollView };
 
 export const chatRouter = Router();
 
@@ -100,39 +101,6 @@ export function extractMentionedUsernames(text: string): string[] {
   return Array.from(found);
 }
 
-export function buildPollView(poll: PollRecord, viewerUserId?: number) {
-  const votes = getPollVotes(poll.id);
-  const counts = new Map<number, number>();
-  const uniqueVoters = new Set<number>();
-  const myOptionIds: number[] = [];
-  for (const v of votes) {
-    counts.set(v.option_id, (counts.get(v.option_id) || 0) + 1);
-    uniqueVoters.add(v.user_id);
-    if (viewerUserId !== undefined && v.user_id === viewerUserId) {
-      myOptionIds.push(v.option_id);
-    }
-  }
-  return {
-    id: poll.id,
-    chat_id: poll.chat_id,
-    message_id: poll.message_id,
-    creator_id: poll.creator_id,
-    question: poll.question,
-    allows_multiple: poll.allows_multiple,
-    is_closed: poll.is_closed,
-    created_at: poll.created_at,
-    closed_at: poll.closed_at,
-    total_votes: votes.length,
-    total_voters: uniqueVoters.size,
-    my_option_ids: myOptionIds,
-    options: poll.options.map((opt) => ({
-      id: opt.id,
-      text: opt.text,
-      votes: counts.get(opt.id) || 0,
-    })),
-  };
-}
-
 export function enrichMessage(m: MessageRecord, viewerUserId?: number) {
   const sender = db.users.get(m.sender_id);
   const file = m.file_id ? db.files.get(m.file_id) : undefined;
@@ -165,11 +133,38 @@ export interface CreateChatMessageInput {
   replyTo?: number | null;
   forwardedFrom?: number | null;
   allowForwardedFile?: boolean;
+  voiceDurationSec?: unknown;
   pollDraft?: {
     question: string;
     options: string[];
     allowsMultiple: boolean;
   };
+}
+
+function normalizeVoiceDurationSec(raw: unknown): number | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.min(3600, Math.round(n));
+}
+
+function scheduleLinkPreviewEnrichment(msg: MessageRecord): void {
+  if (process.env['KRUG_DISABLE_LINK_PREVIEW'] === '1') return;
+  const firstUrl = extractFirstHttpUrl(msg.body);
+  if (!firstUrl) return;
+  const expectedBody = msg.body;
+  void fetchLinkPreview(firstUrl)
+    .then((preview) => {
+      if (!preview) return;
+      const latest = db.messages.get(msg.id);
+      if (!latest || latest.is_deleted || latest.body !== expectedBody) return;
+      latest.link_preview = preview;
+      syncMessage(latest);
+      invalidateChatCache(latest.chat_id);
+      schedulePersistenceFlush();
+      broadcastChat(latest.chat_id, { event: 'message_edited', chat_id: latest.chat_id, message: enrichMessage(latest) }, 0);
+    })
+    .catch(() => {});
 }
 
 export function createChatMessage(input: CreateChatMessageInput) {
@@ -198,14 +193,20 @@ export function createChatMessage(input: CreateChatMessageInput) {
     }
   }
 
+  const resolvedMsgType = fileId ? String(input.msgType || 'file') : String(input.msgType || 'text');
   const rawBody = input.body !== undefined && input.body !== null ? String(input.body) : '';
-  const body = rawBody ? sanitizeText(rawBody) : (fileId ? '📎 Файл' : '');
+  const defaultAttachBody = resolvedMsgType === 'voice' ? '🎤 Голосовое сообщение' : '📎 Файл';
+  const body = rawBody ? sanitizeText(rawBody) : (fileId ? defaultAttachBody : '');
   if (!body) {
     throw new ChatActionError(400, 'Сообщение не может быть пустым');
   }
   if (body.length > MAX_MESSAGE_LENGTH) {
     throw new ChatActionError(400, `Сообщение слишком длинное (максимум ${MAX_MESSAGE_LENGTH} символов)`);
   }
+
+  const firstUrl = !fileId && !input.pollDraft ? extractFirstHttpUrl(body) : null;
+  const cachedPreview = firstUrl ? getCachedLinkPreview(firstUrl) : null;
+  const voiceDurationSec = resolvedMsgType === 'voice' ? normalizeVoiceDurationSec(input.voiceDurationSec) : null;
 
   const now = nowIso();
   const messageId = ++db.seq.message;
@@ -216,10 +217,12 @@ export function createChatMessage(input: CreateChatMessageInput) {
     chat_id: chatId,
     sender_id: userId,
     body,
-    msg_type: fileId ? String(input.msgType || 'file') : String(input.msgType || 'text'),
+    msg_type: resolvedMsgType,
     file_id: fileId,
     reply_to: replyTo,
     forwarded_from: forwardedFrom,
+    link_preview: cachedPreview,
+    voice_duration_sec: voiceDurationSec,
     created_at: now,
     edited_at: null,
     read_at: null,
@@ -229,6 +232,9 @@ export function createChatMessage(input: CreateChatMessageInput) {
   };
   addMessage(msg);
   syncMessage(msg);
+  if (firstUrl && !cachedPreview) {
+    scheduleLinkPreviewEnrichment(msg);
+  }
 
   if (input.pollDraft) {
     const pollId = ++db.seq.poll;
@@ -367,6 +373,80 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   }
 });
 
+chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
+  const targetUserId = Number(req.body?.user_id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    res.status(400).json({ detail: 'Укажите корректный user_id' });
+    return;
+  }
+  const targetUser = db.users.get(targetUserId);
+  if (!targetUser || !targetUser.is_active) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+
+  for (const cid of getUserChatIds(userId)) {
+    const c = db.chats.get(cid);
+    if (!c || c.kind !== 'direct' || c.is_archived) continue;
+    const members = getChatMembers(cid);
+    if (targetUserId === userId) {
+      if (members.length === 1 && members[0].user_id === userId) {
+        res.json(c);
+        return;
+      }
+    } else if (members.length === 2 && members.some((m) => m.user_id === targetUserId)) {
+      res.json(c);
+      return;
+    }
+  }
+
+  const chatId = ++db.seq.chat;
+  const now = nowIso();
+  const title =
+    targetUserId === userId
+      ? 'Избранное'
+      : targetUser.display_name || targetUser.username;
+  const chat: ChatRecord = {
+    id: chatId,
+    kind: 'direct',
+    title,
+    description: null,
+    topic: null,
+    is_private: 1,
+    is_archived: 0,
+    created_by: userId,
+    created_at: now,
+    updated_at: now,
+  };
+  db.chats.set(chatId, chat);
+  syncChat(chat);
+  const ownerMember = {
+    chat_id: chatId,
+    user_id: userId,
+    role: 'owner',
+    joined_at: now,
+    last_read_at: null,
+  };
+  addChatMember(ownerMember);
+  syncChatMember(ownerMember);
+  if (targetUserId !== userId) {
+    const peerMember = {
+      chat_id: chatId,
+      user_id: targetUserId,
+      role: 'member',
+      joined_at: now,
+      last_read_at: null,
+    };
+    addChatMember(peerMember);
+    syncChatMember(peerMember);
+  }
+  invalidateChatCache(chatId);
+  schedulePersistenceFlush(true);
+  logAction(userId, 'direct_chat_created', `chat_id=${chatId} target=${targetUserId}`, req.ip || '');
+  res.json(chat);
+});
+
 export function countUnreadMessages(chatId: number, userId: number): number {
   const member = getChatMember(chatId, userId);
   if (!member) return 0;
@@ -426,22 +506,66 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
     items.push(c);
   }
 
-  if (sort === 'title') {
-    items.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-  } else if (sort === 'created') {
-    items.sort((a, b) => b.created_at.localeCompare(a.created_at));
-  } else {
-    items.sort((a, b) => (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at));
-  }
+  const comparePrimary = (a: ChatRecord, b: ChatRecord): number => {
+    if (sort === 'title') {
+      return (a.title || '').localeCompare(b.title || '');
+    }
+    if (sort === 'created') {
+      return b.created_at.localeCompare(a.created_at);
+    }
+    return (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at);
+  };
+
+  items.sort((a, b) => {
+    const ma = getChatMember(a.id, userId);
+    const mb = getChatMember(b.id, userId);
+    const pinA = ma?.is_pinned ? 1 : 0;
+    const pinB = mb?.is_pinned ? 1 : 0;
+    if (pinA !== pinB) return pinB - pinA;
+    if (pinA === 1 && pinB === 1) {
+      const pinDiff = (mb?.pinned_at || '').localeCompare(ma?.pinned_at || '');
+      if (pinDiff !== 0) return pinDiff;
+    }
+    return comparePrimary(a, b);
+  });
 
   const total = items.length;
-  const paged = items.slice((page - 1) * perPage, page * perPage).map((c) => ({
-    chat: c,
-    member_count: getChatMembers(c.id).length,
-    muted: getChatMember(c.id, userId)?.muted || 0,
-    unread_count: countUnreadMessages(c.id, userId),
-    last_message_preview: getLastChatPreview(c.id),
-  }));
+  const paged = items.slice((page - 1) * perPage, page * perPage).map((c) => {
+    const member = getChatMember(c.id, userId);
+    const chatMembersList = getChatMembers(c.id);
+    let directPeer: {
+      user_id: number;
+      username: string;
+      display_name: string | null;
+      is_online: number;
+      last_seen_at: string | null;
+    } | null = null;
+    if (c.kind === 'direct') {
+      const peerMember = chatMembersList.find((m) => m.user_id !== userId) || chatMembersList[0];
+      if (peerMember) {
+        const pu = db.users.get(peerMember.user_id);
+        const pp = db.presence.get(peerMember.user_id);
+        const canSee = Boolean(pu?.privacy_online_visible) || peerMember.user_id === userId || isSystemAdmin(userId);
+        directPeer = {
+          user_id: peerMember.user_id,
+          username: pu?.username || '',
+          display_name: pu?.display_name || null,
+          is_online: canSee ? (pp?.is_online || 0) : 0,
+          last_seen_at: canSee ? (pp?.last_seen_at || pu?.last_login_at || null) : null,
+        };
+      }
+    }
+    return {
+      chat: c,
+      member_count: chatMembersList.length,
+      muted: member?.muted || 0,
+      is_pinned: member?.is_pinned || 0,
+      pinned_at: member?.pinned_at || null,
+      unread_count: countUnreadMessages(c.id, userId),
+      last_message_preview: getLastChatPreview(c.id),
+      direct_peer: directPeer,
+    };
+  });
 
   const payload = { items: paged, page, per_page: perPage, total };
   cacheSet(cacheKey, payload, 60);
@@ -461,6 +585,24 @@ function buildPinnedPreview(chat: ChatRecord) {
   };
 }
 
+function buildChatMembersPayload(chatId: number, viewerId: number) {
+  const viewerIsAdmin = isSystemAdmin(viewerId);
+  return getChatMembers(chatId).map((m) => {
+    const u = db.users.get(m.user_id);
+    const p = db.presence.get(m.user_id);
+    const canSeePresence = m.user_id === viewerId || viewerIsAdmin || Boolean(u?.privacy_online_visible);
+    return {
+      user_id: m.user_id,
+      role: m.role,
+      joined_at: m.joined_at,
+      username: u?.username || '',
+      display_name: u?.display_name || null,
+      is_online: canSeePresence ? (p?.is_online || 0) : 0,
+      last_seen_at: canSeePresence ? (p?.last_seen_at || u?.last_login_at || null) : null,
+    };
+  });
+}
+
 chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
@@ -468,13 +610,9 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
 
   const member = getChatMember(chatId, userId);
   const myMuted = member?.muted || 0;
+  const myPinned = member?.is_pinned || 0;
+  const myPinnedAt = member?.pinned_at || null;
   const myLastReadAt = member?.last_read_at || null;
-  const cacheKey = `chat:${chatId}:info`;
-  const cached = cacheGet<Record<string, unknown>>(cacheKey);
-  if (cached) {
-    res.json({ ...cached, my_role: getChatRole(chatId, userId), muted: myMuted, last_read_at: myLastReadAt });
-    return;
-  }
 
   const chat = db.chats.get(chatId);
   if (!chat) {
@@ -482,26 +620,18 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
     return;
   }
 
-  const members = getChatMembers(chatId).map((m) => {
-    const u = db.users.get(m.user_id);
-    const p = db.presence.get(m.user_id);
-    return {
-      user_id: m.user_id,
-      role: m.role,
-      joined_at: m.joined_at,
-      username: u?.username || '',
-      display_name: u?.display_name || null,
-      is_online: p?.is_online || 0,
-    };
-  });
+  const members = buildChatMembersPayload(chatId, userId);
 
-  const payload = {
+  res.json({
     ...chat,
     members,
     pinned_message: buildPinnedPreview(chat),
-  };
-  cacheSet(cacheKey, payload, 120);
-  res.json({ ...payload, my_role: getChatRole(chatId, userId), muted: myMuted, last_read_at: myLastReadAt });
+    my_role: getChatRole(chatId, userId),
+    muted: myMuted,
+    is_pinned: myPinned,
+    pinned_at: myPinnedAt,
+    last_read_at: myLastReadAt,
+  });
 });
 
 chatRouter.put('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -638,12 +768,34 @@ chatRouter.post('/:chat_id/mute', requireUser, (req: AuthenticatedRequest, res: 
   res.json({ chat_id: chatId, muted: nextMuted });
 });
 
+chatRouter.post('/:chat_id/pin-chat', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const member = getChatMember(chatId, userId);
+  if (!member) {
+    res.status(404).json({ detail: 'Участник чата не найден' });
+    return;
+  }
+  const nextPinned = req.body?.pinned === undefined ? (member.is_pinned ? 0 : 1) : (req.body.pinned ? 1 : 0);
+  member.is_pinned = nextPinned;
+  member.pinned_at = nextPinned ? nowIso() : null;
+  syncChatMember(member);
+  invalidateChatCache(chatId);
+  schedulePersistenceFlush();
+  res.json({ chat_id: chatId, is_pinned: nextPinned, pinned_at: member.pinned_at });
+});
+
 chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatMember(chatId, req.userId!, res)) return;
+  const viewerId = req.userId!;
+  if (!ensureChatMember(chatId, viewerId, res)) return;
+  const viewerIsAdmin = isSystemAdmin(viewerId);
   const members = getChatMembers(chatId).map((m) => {
     const u = db.users.get(m.user_id);
     const p = db.presence.get(m.user_id);
+    const canSeePresence = m.user_id === viewerId || viewerIsAdmin || Boolean(u?.privacy_online_visible);
     return {
       user_id: m.user_id,
       role: m.role,
@@ -651,7 +803,8 @@ chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res
       last_read_at: m.last_read_at,
       username: u?.username || '',
       display_name: u?.display_name || null,
-      is_online: p?.is_online || 0,
+      is_online: canSeePresence ? (p?.is_online || 0) : 0,
+      last_seen_at: canSeePresence ? (p?.last_seen_at || u?.last_login_at || null) : null,
     };
   });
   res.json(members);
@@ -752,6 +905,7 @@ chatRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, r
       msgType: req.body?.msg_type,
       fileId: req.body?.file_id ? Number(req.body.file_id) : null,
       replyTo: req.body?.reply_to ? Number(req.body.reply_to) : null,
+      voiceDurationSec: req.body?.voice_duration_sec,
     });
     res.json(payload);
   } catch (err) {
@@ -931,7 +1085,12 @@ chatRouter.put('/:chat_id/messages/:message_id', requireUser, (req: Authenticate
     syncMessageEdit(editRec);
     msg.body = body;
     msg.edited_at = now;
+    const nextUrl = !msg.file_id ? extractFirstHttpUrl(body) : null;
+    msg.link_preview = nextUrl ? getCachedLinkPreview(nextUrl) : null;
     syncMessage(msg);
+    if (nextUrl && !msg.link_preview) {
+      scheduleLinkPreviewEnrichment(msg);
+    }
     invalidateChatCache(chatId);
     const enriched = enrichMessage(msg);
     broadcastChat(chatId, { event: 'message_edited', chat_id: chatId, message: enriched }, 0);
@@ -1045,163 +1204,25 @@ chatRouter.post('/:chat_id/typing', requireUser, (req: AuthenticatedRequest, res
   res.json({ ok: true });
 });
 
-chatRouter.post('/:chat_id/polls', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  const chatId = Number(req.params.chat_id);
-  const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
-
-  try {
-    const question = sanitizeText(String(req.body?.question || '')).trim();
-    if (!question || question.length > 300) {
-      res.status(400).json({ detail: 'Укажите вопрос опроса (до 300 символов)' });
-      return;
-    }
-    const rawOptions = Array.isArray(req.body?.options) ? req.body.options : [];
-    const seen = new Set<string>();
-    const options: string[] = [];
-    for (const item of rawOptions) {
-      const text = sanitizeText(String(item || '')).trim();
-      if (!text) continue;
-      if (text.length > 120) {
-        res.status(400).json({ detail: 'Вариант ответа не должен превышать 120 символов' });
-        return;
-      }
-      const key = text.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        options.push(text);
-      }
-    }
-    if (options.length < 2 || options.length > 10) {
-      res.status(400).json({ detail: 'Укажите от 2 до 10 уникальных вариантов ответа' });
-      return;
-    }
-
-    const allowsMultiple = Boolean(req.body?.allows_multiple);
-    const payload = createChatMessage({
-      chatId,
-      userId,
-      body: `📊 Опрос: ${question}`,
-      msgType: 'poll',
-      pollDraft: { question, options, allowsMultiple },
-    });
-    logAction(userId, 'poll_created', `chat_id=${chatId} poll_id=${payload.poll?.id ?? 0}`, req.ip || '');
-    res.json(payload);
-  } catch (err) {
-    if (err instanceof ChatActionError) {
-      res.status(err.status).json({ detail: err.message });
-      return;
-    }
-    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания опроса' });
-  }
-});
-
-chatRouter.post('/:chat_id/polls/:poll_id/vote', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  const chatId = Number(req.params.chat_id);
-  const pollId = Number(req.params.poll_id);
-  const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
-
-  const poll = db.polls.get(pollId);
-  if (!poll || poll.chat_id !== chatId) {
-    res.status(404).json({ detail: 'Опрос не найден' });
-    return;
-  }
-  if (poll.is_closed) {
-    res.status(400).json({ detail: 'Голосование в этом опросе уже закрыто' });
-    return;
-  }
-
-  const validOptionIds = new Set(poll.options.map((o) => o.id));
-  const currentUserVotes = getPollVotes(pollId)
-    .filter((v) => v.user_id === userId)
-    .map((v) => v.option_id);
-
-  let nextOptionIds: number[] = [];
-  if (Array.isArray(req.body?.option_ids)) {
-    const requested = req.body.option_ids.map(Number).filter((id: number) => Number.isInteger(id));
-    for (const oid of requested) {
-      if (!validOptionIds.has(oid)) {
-        res.status(400).json({ detail: 'Указан несуществующий вариант ответа' });
-        return;
-      }
-    }
-    nextOptionIds = Array.from(new Set(requested));
-    if (!poll.allows_multiple && nextOptionIds.length > 1) {
-      res.status(400).json({ detail: 'В этом опросе можно выбрать только один вариант' });
-      return;
-    }
-  } else {
-    const optionId = Number(req.body?.option_id);
-    if (!Number.isInteger(optionId) || !validOptionIds.has(optionId)) {
-      res.status(400).json({ detail: 'Укажите корректный option_id' });
-      return;
-    }
-    if (poll.allows_multiple) {
-      const nextSet = new Set(currentUserVotes);
-      if (nextSet.has(optionId)) nextSet.delete(optionId);
-      else nextSet.add(optionId);
-      nextOptionIds = Array.from(nextSet);
-    } else {
-      nextOptionIds = currentUserVotes.includes(optionId) && currentUserVotes.length === 1 ? [] : [optionId];
-    }
-  }
-
-  const savedVotes = setPollVotesForUser(pollId, userId, nextOptionIds);
-  syncPollVotes(pollId, userId, savedVotes);
-  invalidateChatCache(chatId);
-  schedulePersistenceFlush();
-
-  broadcastChat(
-    chatId,
-    {
-      event: 'poll_updated',
-      chat_id: chatId,
-      message_id: poll.message_id,
-      poll: buildPollView(poll),
-      voter_id: userId,
-      voter_option_ids: nextOptionIds,
-    },
-    0
-  );
-
-  res.json({ poll: buildPollView(poll, userId) });
-});
-
-chatRouter.post('/:chat_id/polls/:poll_id/close', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  const chatId = Number(req.params.chat_id);
-  const pollId = Number(req.params.poll_id);
-  const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
-
-  const poll = db.polls.get(pollId);
-  if (!poll || poll.chat_id !== chatId) {
-    res.status(404).json({ detail: 'Опрос не найден' });
-    return;
-  }
-
-  const role = getChatRole(chatId, userId);
-  const canClose = poll.creator_id === userId || role === 'owner' || role === 'admin' || isSystemAdmin(userId);
-  if (!canClose) {
-    res.status(403).json({ detail: 'Недостаточно прав для закрытия опроса' });
-    return;
-  }
-
-  if (!poll.is_closed) {
-    poll.is_closed = true;
-    poll.closed_at = nowIso();
-    syncPoll(poll);
-    invalidateChatCache(chatId);
-    schedulePersistenceFlush();
-  }
-
-  broadcastChat(
-    chatId,
-    { event: 'poll_updated', chat_id: chatId, message_id: poll.message_id, poll: buildPollView(poll) },
-    0
-  );
-  res.json({ poll: buildPollView(poll, userId) });
-});
+chatRouter.use(
+  '/:chat_id/polls',
+  createPollRouter({
+    requireUser,
+    ensureChatMember,
+    getChatRole,
+    isSystemAdmin,
+    invalidateChatCache,
+    createPollMessage: ({ chatId, userId, question, options, allowsMultiple }) =>
+      createChatMessage({
+        chatId,
+        userId,
+        body: `📊 Опрос: ${question}`,
+        msgType: 'poll',
+        pollDraft: { question, options, allowsMultiple },
+      }),
+    getActionErrorStatus: (err) => (err instanceof ChatActionError ? err.status : null),
+  })
+);
 
 chatRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
@@ -1260,6 +1281,7 @@ chatRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: Aut
       fileId: sourceMsg.file_id,
       forwardedFrom: sourceMsg.id,
       allowForwardedFile: true,
+      voiceDurationSec: sourceMsg.voice_duration_sec ?? null,
     });
     logAction(userId, 'message_forwarded', `from=${chatId}:${messageId} to=${targetChatId}`, req.ip || '');
     res.json(created);

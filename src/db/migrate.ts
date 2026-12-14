@@ -101,6 +101,21 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`CREATE INDEX IF NOT EXISTS poll_votes_poll_idx ON public.poll_votes (poll_id)`);
     },
   },
+  {
+    version: '0005_mini_telegram_features',
+    description: 'Add is_pinned/pinned_at to chat_members and link_preview_json/voice_duration_sec to messages',
+    checkExists: async () =>
+      (await columnExists('chat_members', 'is_pinned')) &&
+      (await columnExists('chat_members', 'pinned_at')) &&
+      (await columnExists('messages', 'link_preview_json')) &&
+      (await columnExists('messages', 'voice_duration_sec')),
+    up: async () => {
+      await db.execute(sql`ALTER TABLE public.chat_members ADD COLUMN IF NOT EXISTS is_pinned integer NOT NULL DEFAULT 0`);
+      await db.execute(sql`ALTER TABLE public.chat_members ADD COLUMN IF NOT EXISTS pinned_at timestamptz`);
+      await db.execute(sql`ALTER TABLE public.messages ADD COLUMN IF NOT EXISTS link_preview_json text`);
+      await db.execute(sql`ALTER TABLE public.messages ADD COLUMN IF NOT EXISTS voice_duration_sec integer`);
+    },
+  },
 ];
 
 let migrationsApplied = false;

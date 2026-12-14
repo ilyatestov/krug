@@ -99,7 +99,8 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(wf.includes("tags:"));
     assert.ok(wf.includes("'v*'"));
     assert.ok(wf.includes('actions/setup-java@v4'));
-    assert.ok(wf.includes('android-actions/setup-android@v3'));
+    assert.ok(wf.includes('ANDROID_HOME'));
+    assert.ok(wf.includes('sdkmanager'));
     assert.ok(wf.includes('gradle/actions/setup-gradle@v4'));
     assert.ok(wf.includes('assembleDebug assembleRelease'));
     assert.ok(wf.includes('softprops/action-gh-release@v2'));

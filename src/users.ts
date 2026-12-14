@@ -38,12 +38,14 @@ usersRouter.get('/users', requireUser, (req: AuthenticatedRequest, res: Response
     .slice(0, 50)
     .map((u) => {
       const p = db.presence.get(u.id);
+      const canSee = Boolean(u.privacy_online_visible);
       return {
         id: u.id,
         username: u.username,
         display_name: u.display_name,
         role: u.role,
-        is_online: u.privacy_online_visible ? Boolean(p?.is_online) : false,
+        is_online: canSee ? Boolean(p?.is_online) : false,
+        last_seen_at: canSee ? (p?.last_seen_at || u.last_login_at || null) : null,
       };
     });
   res.json({ users: list });
@@ -80,7 +82,13 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
     syncUser(user);
     schedulePersistenceFlush();
     logAction(user.id, 'profile_updated', '', req.ip || '');
-    res.json({ message: 'Профиль обновлен' });
+    res.json({
+      message: 'Профиль обновлен',
+      display_name: user.display_name,
+      bio: user.bio,
+      email: user.email,
+      phone: user.phone,
+    });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка обновления профиля' });
   }
@@ -92,9 +100,12 @@ usersRouter.put('/users/me/privacy', requireUser, (req: AuthenticatedRequest, re
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  if (req.body?.show_email !== undefined) user.privacy_show_email = req.body.show_email ? 1 : 0;
-  if (req.body?.show_phone !== undefined) user.privacy_show_phone = req.body.show_phone ? 1 : 0;
-  if (req.body?.online_visible !== undefined) user.privacy_online_visible = req.body.online_visible ? 1 : 0;
+  const showEmail = req.body?.show_email ?? req.body?.privacy_show_email;
+  const showPhone = req.body?.show_phone ?? req.body?.privacy_show_phone;
+  const onlineVisible = req.body?.online_visible ?? req.body?.privacy_online_visible;
+  if (showEmail !== undefined) user.privacy_show_email = showEmail ? 1 : 0;
+  if (showPhone !== undefined) user.privacy_show_phone = showPhone ? 1 : 0;
+  if (onlineVisible !== undefined) user.privacy_online_visible = onlineVisible ? 1 : 0;
   syncUser(user);
   schedulePersistenceFlush();
   res.json({ message: 'Настройки приватности сохранены' });
@@ -179,6 +190,8 @@ usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res:
 
   const viewer = db.users.get(viewerId);
   const isAdmin = viewer?.role === 'admin';
+  const presence = db.presence.get(user.id);
+  const canSeePresence = viewerId === targetId || isAdmin || Boolean(user.privacy_online_visible);
   const result: Record<string, unknown> = {
     id: user.id,
     username: user.username,
@@ -186,13 +199,16 @@ usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res:
     bio: user.bio,
     avatar_path: user.avatar_path,
     role: user.role,
+    is_online: canSeePresence ? Boolean(presence?.is_online) : null,
+    last_seen_at: canSeePresence ? (presence?.last_seen_at || user.last_login_at || null) : null,
+    presence_hidden: !canSeePresence,
     last_login_at: user.last_login_at,
     created_at: user.created_at,
   };
-  if (viewerId === targetId || (isAdmin && user.privacy_show_email)) {
+  if (viewerId === targetId || user.privacy_show_email) {
     result.email = user.email;
   }
-  if (viewerId === targetId || (isAdmin && user.privacy_show_phone)) {
+  if (viewerId === targetId || user.privacy_show_phone) {
     result.phone = user.phone;
   }
   res.json(result);
@@ -201,14 +217,15 @@ usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res:
 usersRouter.get('/users/:user_id/presence', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const viewerId = req.userId!;
+  const viewer = db.users.get(viewerId);
   const user = db.users.get(targetId);
   const presence = db.presence.get(targetId);
-  if (!presence) {
-    res.json({ is_online: false, last_seen_at: null });
+  if (user && !user.privacy_online_visible && viewerId !== targetId && viewer?.role !== 'admin') {
+    res.json({ is_online: null, last_seen_at: null, hidden: true });
     return;
   }
-  if (user && !user.privacy_online_visible && viewerId !== targetId && user.role !== 'admin') {
-    res.json({ is_online: null, last_seen_at: null, hidden: true });
+  if (!presence) {
+    res.json({ is_online: false, last_seen_at: user?.last_login_at || null });
     return;
   }
   res.json({ is_online: Boolean(presence.is_online), last_seen_at: presence.last_seen_at });

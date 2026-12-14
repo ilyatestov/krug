@@ -54,6 +54,17 @@ export interface ChatMemberRecord {
   joined_at: string;
   last_read_at: string | null;
   muted?: number;
+  is_pinned?: number;
+  pinned_at?: string | null;
+}
+
+export interface LinkPreviewRecord {
+  url: string;
+  title: string;
+  description: string | null;
+  image: string | null;
+  site_name: string | null;
+  fetched_at: string;
 }
 
 export interface MessageRecord {
@@ -65,6 +76,8 @@ export interface MessageRecord {
   file_id: number | null;
   reply_to: number | null;
   forwarded_from?: number | null;
+  link_preview?: LinkPreviewRecord | null;
+  voice_duration_sec?: number | null;
   created_at: string;
   edited_at: string | null;
   read_at: string | null;

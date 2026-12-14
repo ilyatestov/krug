@@ -56,6 +56,49 @@ components:
         role:
           type: string
           enum: [member, moderator, admin]
+    UserProfile:
+      type: object
+      properties:
+        id:
+          type: integer
+        username:
+          type: string
+        display_name:
+          type: [string, "null"]
+        bio:
+          type: [string, "null"]
+        avatar_path:
+          type: [string, "null"]
+        email:
+          type: [string, "null"]
+        phone:
+          type: [string, "null"]
+        role:
+          type: string
+          enum: [member, moderator, admin]
+        is_online:
+          type: [boolean, "null"]
+        last_seen_at:
+          type: [string, "null"]
+          format: date-time
+        presence_hidden:
+          type: boolean
+    LinkPreview:
+      type: object
+      properties:
+        url:
+          type: string
+        title:
+          type: string
+        description:
+          type: [string, "null"]
+        image:
+          type: [string, "null"]
+        site_name:
+          type: [string, "null"]
+        fetched_at:
+          type: string
+          format: date-time
     Message:
       type: object
       properties:
@@ -71,9 +114,15 @@ components:
           type: string
         msg_type:
           type: string
-          enum: [text, file, media, system]
+          enum: [text, file, media, system, poll, voice]
         file_id:
           type: [integer, "null"]
+        voice_duration_sec:
+          type: [integer, "null"]
+        link_preview:
+          oneOf:
+            - $ref: "#/components/schemas/LinkPreview"
+            - type: "null"
         reply_to:
           type: [integer, "null"]
         forwarded_from:
@@ -87,6 +136,44 @@ components:
         read_at:
           type: [string, "null"]
           format: date-time
+        poll:
+          $ref: "#/components/schemas/PollView"
+    PollView:
+      type: object
+      properties:
+        id:
+          type: integer
+        chat_id:
+          type: integer
+        message_id:
+          type: integer
+        creator_id:
+          type: integer
+        question:
+          type: string
+        allows_multiple:
+          type: boolean
+        is_closed:
+          type: boolean
+        total_votes:
+          type: integer
+        total_voters:
+          type: integer
+        my_option_ids:
+          type: array
+          items:
+            type: integer
+        options:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              text:
+                type: string
+              votes:
+                type: integer
     FileInfo:
       type: object
       properties:
@@ -338,13 +425,13 @@ paths:
   /chats/:
     get:
       tags: [Chats]
-      summary: Список чатов текущего пользователя
+      summary: Список чатов текущего пользователя (с учетом закреплений, непрочитанных и архива)
       security:
         - bearerAuth: []
         - cookieSession: []
       responses:
         "200":
-          description: Массив чатов с последними сообщениями и непрочитанными
+          description: Массив чатов с последними сообщениями, is_pinned, pinned_at, direct_peer и непрочитанными
     post:
       tags: [Chats]
       summary: Создание личного, группового чата или канала
@@ -354,10 +441,30 @@ paths:
       responses:
         "200":
           description: Чат создан
+  /chats/direct:
+    post:
+      tags: [Chats]
+      summary: Открытие существующего или создание нового личного чата 1-на-1 с пользователем
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_id]
+              properties:
+                user_id:
+                  type: integer
+      responses:
+        "200":
+          description: Карточка личного чата (существующего или вновь созданного)
   /chats/{chat_id}:
     get:
       tags: [Chats]
-      summary: Детальная информация о чате и закрепленном сообщении
+      summary: Детальная информация о чате, участниках (с онлайн-статусом) и закрепленном сообщении
       security:
         - bearerAuth: []
         - cookieSession: []
@@ -370,6 +477,22 @@ paths:
       responses:
         "200":
           description: Карточка чата
+  /chats/{chat_id}/members:
+    get:
+      tags: [Chats]
+      summary: Список участников чата с учётом приватности онлайн-статуса и last_seen_at
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Массив участников чата
   /chats/{chat_id}/messages:
     get:
       tags: [Chats]
@@ -429,6 +552,31 @@ paths:
       responses:
         "200":
           description: Обновленное закрепленное сообщение
+  /chats/{chat_id}/pin-chat:
+    post:
+      tags: [Chats]
+      summary: Персональное закрепление или открепление чата вверху списка
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pinned:
+                  type: boolean
+      responses:
+        "200":
+          description: Статус закрепления ({ chat_id, is_pinned, pinned_at })
   /chats/{chat_id}/mute:
     post:
       tags: [Chats]
@@ -466,6 +614,119 @@ paths:
       responses:
         "200":
           description: Созданное пересланное сообщение
+  /events:
+    get:
+      tags: [System]
+      summary: Резервный поток событий реального времени (Server-Sent Events) для CDN/proxy
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Поток text/event-stream с событиями чата и сердцебиением
+  /chats/{chat_id}/typing:
+    post:
+      tags: [Chats]
+      summary: Отправка индикатора набора текста через HTTP при работе по SSE
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Индикатор разослан участникам чата
+  /chats/{chat_id}/polls:
+    post:
+      tags: [Chats]
+      summary: Создание интерактивного опроса в чате (от 2 до 10 вариантов)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question, options]
+              properties:
+                question:
+                  type: string
+                options:
+                  type: array
+                  items:
+                    type: string
+                allows_multiple:
+                  type: boolean
+      responses:
+        "200":
+          description: Созданное сообщение с опросом
+  /chats/{chat_id}/polls/{poll_id}/vote:
+    post:
+      tags: [Chats]
+      summary: Голосование или изменение голоса в опросе
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: poll_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                option_id:
+                  type: integer
+                option_ids:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        "200":
+          description: Обновленное состояние опроса
+  /chats/{chat_id}/polls/{poll_id}/close:
+    post:
+      tags: [Chats]
+      summary: Досрочное завершение опроса автором или администратором чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: poll_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Закрытый опрос
 
   /files/upload:
     post:
@@ -559,6 +820,52 @@ paths:
       responses:
         "200":
           description: Список пользователей
+  /users/me/profile:
+    put:
+      tags: [Users]
+      summary: Обновление имени, биографии и контактов текущего пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Обновлённый профиль
+  /users/{user_id}:
+    get:
+      tags: [Users]
+      summary: Публичный профиль пользователя с учётом настроек приватности и времени последнего визита
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Профиль пользователя
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+  /users/{user_id}/presence:
+    get:
+      tags: [Users]
+      summary: Онлайн-статус и время последнего визита пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: user_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Статус присутствия ({ is_online, last_seen_at })
   /users/me/push-subscribe:
     post:
       tags: [Users]

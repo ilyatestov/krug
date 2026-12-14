@@ -28,7 +28,7 @@
     <div class="brand-wrap">
       <img class="brand-logo" src="/icon-192.png" alt="Круг" width="28" height="28">
       <span class="brand-title">Круг</span>
-      <span id="wsStatus" class="ws-state off hidden" role="status" title="Состояние подключения WebSocket">Офлайн</span>
+      <button id="wsStatus" type="button" class="ws-state off hidden" role="status" title="Нажмите для переподключения">Офлайн</button>
     </div>
   </div>
   <div class="header-right">
@@ -80,6 +80,7 @@
       </div>
       <div id="sidebarTabs">
         <button id="tabActiveChats" type="button" class="sm">Активные</button>
+        <button id="tabUnreadChats" type="button" class="secondary sm" aria-label="Чаты с непрочитанными сообщениями">Новые</button>
         <button id="tabArchivedChats" type="button" class="secondary sm">Архив</button>
       </div>
     </div>
@@ -101,6 +102,7 @@
         </div>
       </div>
       <div id="chatHeaderActions">
+        <button id="pinChatBtn" type="button" class="secondary sm icon-btn" title="Закрепить чат наверху" aria-label="Закрепить чат наверху"></button>
         <button id="muteChatBtn" type="button" class="secondary sm icon-btn" title="Уведомления чата" aria-label="Отключить уведомления чата"></button>
         <button id="searchToggleBtn" type="button" class="secondary sm icon-btn" title="Поиск сообщений (/)" aria-label="Поиск сообщений"></button>
         <button id="membersBtn" type="button" class="secondary sm icon-btn" title="Участники" aria-label="Участники"></button>
@@ -133,6 +135,17 @@
     </div>
     <div id="composerWrap">
       <div id="mentionPopup" class="mention-popup hidden" role="listbox" aria-label="Упоминание участника"></div>
+      <div id="voiceRecordBar" class="voice-record-bar hidden" role="status" aria-live="polite">
+        <span class="voice-record-status">
+          <span class="voice-rec-dot" aria-hidden="true"></span>
+          <span>Запись голосового</span>
+          <span id="voiceRecordTimer" class="tabular-nums">0:00</span>
+        </span>
+        <div class="voice-record-actions">
+          <button id="voiceCancelBtn" type="button" class="secondary sm">Отмена</button>
+          <button id="voiceSendBtn" type="button" class="sm">Отправить</button>
+        </div>
+      </div>
       <div id="formatToolbar">
         <div class="format-btns" role="toolbar" aria-label="Форматирование текста">
           <button type="button" data-md="bold" title="Жирный (**текст**)"><b>B</b></button>
@@ -147,7 +160,8 @@
         <input id="fileInput" type="file" class="hidden" aria-label="Выбор файла для отправки">
         <button id="attachBtn" type="button" class="secondary icon-btn" title="Прикрепить файл (или перетащите в чат)" aria-label="Прикрепить файл"></button>
         <button id="pollBtn" type="button" class="secondary icon-btn" title="Создать опрос" aria-label="Создать опрос"></button>
-        <textarea id="msgInput" rows="1" placeholder="Напишите сообщение…" title="Поддерживается **жирный**, *курсив*, `код`, ссылки, @упоминания" aria-label="Текст сообщения"></textarea>
+        <button id="voiceBtn" type="button" class="secondary icon-btn" title="Записать голосовое сообщение" aria-label="Записать голосовое сообщение"></button>
+        <textarea id="msgInput" rows="1" placeholder="Сообщение…" title="Поддерживается **жирный**, *курсив*, `код`, ссылки, @упоминания" aria-label="Текст сообщения"></textarea>
         <button id="sendBtn" type="submit" aria-label="Отправить" title="Отправить (Enter)"></button>
       </form>
     </div>
