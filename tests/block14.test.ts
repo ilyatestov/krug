@@ -550,4 +550,105 @@ describe('Block 14: Folders, Channels, Shared Media, Multi-Pin, Selection, Avata
     assert.match(openapi, /\/users\/me\/avatar:/);
     assert.match(openapi, /\/chats\/\{chat_id\}\/avatar:/);
   });
+
+  it('resolves peer-specific direct chat titles dynamically and ignores self-read for read_at', async () => {
+    const regA = await api(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: { username: 'dm_alice', password: 'Password123!' },
+    });
+    assert.equal(regA.status, 200);
+    const loginA = await api(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { username: 'dm_alice', password: 'Password123!' },
+    });
+    const tokenA = loginA.json.token as string;
+    const userAId = regA.json.user.id as number;
+
+    const regB = await api(baseUrl, '/auth/register', {
+      method: 'POST',
+      body: { username: 'dm_bob', password: 'Password123!' },
+    });
+    assert.equal(regB.status, 200);
+    const loginB = await api(baseUrl, '/auth/login', {
+      method: 'POST',
+      body: { username: 'dm_bob', password: 'Password123!' },
+    });
+    const tokenB = loginB.json.token as string;
+    const userBId = regB.json.user.id as number;
+
+    // Alice opens direct chat with Bob -> Alice sees Bob, Bob sees Alice
+    const dmA = await api(baseUrl, '/chats/direct', {
+      method: 'POST',
+      token: tokenA,
+      body: { user_id: userBId },
+    });
+    assert.equal(dmA.status, 200);
+    assert.equal(dmA.json.title, 'dm_bob');
+    const dmId = dmA.json.id as number;
+
+    const dmDetailB = await api(baseUrl, `/chats/${dmId}`, { token: tokenB });
+    assert.equal(dmDetailB.status, 200);
+    assert.equal(dmDetailB.json.title, 'dm_alice');
+
+    const dmListB = await api(baseUrl, '/chats/', { token: tokenB });
+    const entryB = dmListB.json.items.find((x: any) => x.chat.id === dmId);
+    assert.equal(entryB?.chat?.title, 'dm_alice');
+
+    // Alice updates display_name -> Bob immediately sees the updated title (cache invalidated)
+    const profRes = await api(baseUrl, '/users/me/profile', {
+      method: 'PUT',
+      token: tokenA,
+      body: { display_name: 'Алиса Смирнова' },
+    });
+    assert.equal(profRes.status, 200);
+
+    const dmListBAfter = await api(baseUrl, '/chats/', { token: tokenB });
+    const entryBAfter = dmListBAfter.json.items.find((x: any) => x.chat.id === dmId);
+    assert.equal(entryBAfter?.chat?.title, 'Алиса Смирнова');
+
+    const searchByB = await api(baseUrl, '/search?q=' + encodeURIComponent('Алиса'), { token: tokenB });
+    assert.ok(searchByB.json.chats.some((c: any) => c.id === dmId && c.title === 'Алиса Смирнова'));
+
+    // Self-read MUST NOT mark own message's read_at; peer read marks it
+    const dmMsg = await api(baseUrl, `/chats/${dmId}/messages`, {
+      method: 'POST',
+      token: tokenA,
+      body: { body: 'Проверка статуса прочтения' },
+    });
+    assert.equal(dmMsg.status, 200);
+    assert.equal(dmMsg.json.read_at, null);
+
+    const selfRead = await api(baseUrl, `/chats/${dmId}/messages/read`, {
+      method: 'POST',
+      token: tokenA,
+      body: { message_ids: [dmMsg.json.id] },
+    });
+    assert.equal(selfRead.status, 200);
+    assert.equal(selfRead.json.marked, 0);
+
+    const msgsAfterSelfRead = await api(baseUrl, `/chats/${dmId}/messages`, { token: tokenA });
+    const targetMsg1 = msgsAfterSelfRead.json.find((m: any) => m.id === dmMsg.json.id);
+    assert.equal(targetMsg1.read_at, null);
+
+    const peerRead = await api(baseUrl, `/chats/${dmId}/messages/read`, {
+      method: 'POST',
+      token: tokenB,
+      body: { message_ids: [dmMsg.json.id] },
+    });
+    assert.equal(peerRead.status, 200);
+    assert.equal(peerRead.json.marked, 1);
+
+    const msgsAfterPeerRead = await api(baseUrl, `/chats/${dmId}/messages`, { token: tokenA });
+    const targetMsg2 = msgsAfterPeerRead.json.find((m: any) => m.id === dmMsg.json.id);
+    assert.ok(targetMsg2.read_at);
+
+    // Ensure Alice still sees Bob's username when calling /chats/direct with userAId vs userBId
+    const dmB = await api(baseUrl, '/chats/direct', {
+      method: 'POST',
+      token: tokenB,
+      body: { user_id: userAId },
+    });
+    assert.equal(dmB.json.id, dmId);
+    assert.equal(dmB.json.title, 'Алиса Смирнова');
+  });
 });

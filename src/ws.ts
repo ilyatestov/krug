@@ -334,9 +334,9 @@ export function attachWebSocket(server: HttpServer): void {
         let maxMsgCreatedAt = '';
         for (const mid of data.message_ids) {
           const msg = db.messages.get(Number(mid));
-          if (msg && msg.chat_id === chatId) {
+          if (msg && msg.chat_id === chatId && !msg.is_deleted) {
             if (msg.created_at > maxMsgCreatedAt) maxMsgCreatedAt = msg.created_at;
-            if (!msg.read_at) {
+            if (msg.sender_id !== userId && !msg.read_at) {
               msg.read_at = now;
               syncMessage(msg);
               marked += 1;

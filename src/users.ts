@@ -15,7 +15,7 @@ import {
   saveBackupSnapshotToDisk,
   schedulePersistenceFlush,
 } from './backup.ts';
-import { cacheClear, flushWriteBehind } from './cache.ts';
+import { cacheClear, cacheDeleteByPrefix, flushWriteBehind } from './cache.ts';
 import {
   deleteGroupMemberInDb,
   isDbPersistenceActive,
@@ -69,9 +69,11 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
   }
   try {
     let changed = false;
+    let displayNameChanged = false;
     if (req.body?.display_name !== undefined) {
       user.display_name = req.body.display_name ? sanitizeText(String(req.body.display_name)) : null;
       changed = true;
+      displayNameChanged = true;
     }
     if (req.body?.bio !== undefined) {
       user.bio = req.body.bio ? sanitizeText(String(req.body.bio)) : null;
@@ -90,6 +92,17 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       return;
     }
     syncUser(user);
+    if (displayNameChanged) {
+      cacheDeleteByPrefix('chatslist:');
+      for (const cid of getUserChatIds(user.id)) {
+        cacheDeleteByPrefix(`chat:${cid}:`);
+        broadcastChat(
+          cid,
+          { event: 'user_updated', user_id: user.id, avatar_path: user.avatar_path || null, display_name: user.display_name },
+          0
+        );
+      }
+    }
     schedulePersistenceFlush();
     logAction(user.id, 'profile_updated', '', req.ip || '');
     res.json({
@@ -148,7 +161,9 @@ usersRouter.post(
       deleteFileRecordByAvatarPath(oldPath);
       schedulePersistenceFlush(true);
       logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, req.ip || '');
+      cacheDeleteByPrefix('chatslist:');
       for (const cid of getUserChatIds(user.id)) {
+        cacheDeleteByPrefix(`chat:${cid}:`);
         broadcastChat(
           cid,
           { event: 'user_updated', user_id: user.id, avatar_path: user.avatar_path, display_name: user.display_name },
@@ -177,7 +192,9 @@ usersRouter.delete('/users/me/avatar', requireUser, (req: AuthenticatedRequest, 
   deleteFileRecordByAvatarPath(oldPath);
   schedulePersistenceFlush(true);
   logAction(user.id, 'avatar_deleted', '', req.ip || '');
+  cacheDeleteByPrefix('chatslist:');
   for (const cid of getUserChatIds(user.id)) {
+    cacheDeleteByPrefix(`chat:${cid}:`);
     broadcastChat(
       cid,
       { event: 'user_updated', user_id: user.id, avatar_path: null, display_name: user.display_name },

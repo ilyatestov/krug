@@ -726,7 +726,12 @@ function handleRealtimeEvent(msg) {
     for (const item of chats) {
       if (item.direct_peer && Number(item.direct_peer.user_id) === Number(msg.user_id)) {
         item.direct_peer.avatar_path = msg.avatar_path ?? null;
-        if (msg.display_name !== undefined) item.direct_peer.display_name = msg.display_name;
+        if (msg.display_name !== undefined) {
+          item.direct_peer.display_name = msg.display_name;
+          if (!item.is_saved && item.chat?.kind === 'direct') {
+            item.chat.title = msg.display_name || item.direct_peer.username || item.chat.title;
+          }
+        }
         listChanged = true;
       }
     }
@@ -737,6 +742,11 @@ function handleRealtimeEvent(msg) {
         m.avatar_path = msg.avatar_path ?? null;
         if (msg.display_name !== undefined) m.display_name = msg.display_name;
         if (currentChatInfo.kind === 'direct' && !currentChatInfo.is_saved) {
+          if (msg.display_name !== undefined) {
+            const nextTitle = msg.display_name || m.username || currentChatInfo.title;
+            currentChatInfo.title = nextTitle;
+            chatHeaderTitle.textContent = nextTitle;
+          }
           applyAvatarElement(chatHeaderAvatar, msg.avatar_path ?? null, currentChatInfo.title, currentChatId, fetchAvatarUrl);
         }
       }
@@ -3085,6 +3095,9 @@ chatSettingsBtn.addEventListener('click', () => {
     onArchived: () => {
       currentChatId = null;
       currentChatInfo = null;
+      setSelectionMode(false);
+      closeEmojiPicker();
+      hideMentionPopup();
       chatHeaderAvatar.classList.add('hidden');
       chatHeaderTitle.textContent = 'Выберите чат';
       chatHeaderMeta.textContent = '';

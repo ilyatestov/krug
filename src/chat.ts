@@ -120,6 +120,24 @@ function sanitizeChatPublic(chat: ChatRecord): Omit<ChatRecord, 'invite_token'> 
   return pub;
 }
 
+function resolveChatTitleForViewer(
+  chat: ChatRecord,
+  members: ChatMemberRecord[],
+  viewerId: number
+): string | null {
+  if (isSavedMessagesChat(chat, members, viewerId)) {
+    return 'Избранное';
+  }
+  if (chat.kind === 'direct' && members.length === 2 && members.some((m) => m.user_id === viewerId)) {
+    const peerMember = members.find((m) => m.user_id !== viewerId);
+    const peerUser = peerMember ? db.users.get(peerMember.user_id) : undefined;
+    if (peerUser) {
+      return peerUser.display_name || peerUser.username;
+    }
+  }
+  return chat.title;
+}
+
 function findChatByInviteToken(token: string): ChatRecord | null {
   for (const chat of db.chats.values()) {
     if (chat.invite_token && chat.invite_token === token) {
@@ -520,7 +538,13 @@ chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Respons
   }
   try {
     const chat = getOrCreateDirectOrSavedChat(userId, targetUserId, req.ip || '');
-    res.json({ ...sanitizeChatPublic(chat), is_saved: targetUserId === userId });
+    const members = getChatMembers(chat.id);
+    const isSaved = isSavedMessagesChat(chat, members, userId);
+    res.json({
+      ...sanitizeChatPublic(chat),
+      title: resolveChatTitleForViewer(chat, members, userId),
+      is_saved: isSaved,
+    });
   } catch (err) {
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
@@ -580,28 +604,33 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   }
 
   const userChatIds = getUserChatIds(userId);
-  const items: ChatRecord[] = [];
+  const resolvedEntries: Array<{ chat: ChatRecord; resolvedTitle: string | null }> = [];
   for (const cid of userChatIds) {
     const c = db.chats.get(cid);
     if (!c) continue;
     if (c.is_archived !== archived) continue;
-    if (q && !(c.title || '').toLowerCase().includes(q)) continue;
-    items.push(c);
+    const chatMembersList = getChatMembers(c.id);
+    const resolvedTitle = resolveChatTitleForViewer(c, chatMembersList, userId);
+    if (q && !(resolvedTitle || '').toLowerCase().includes(q)) continue;
+    resolvedEntries.push({ chat: c, resolvedTitle });
   }
 
-  const comparePrimary = (a: ChatRecord, b: ChatRecord): number => {
+  const comparePrimary = (
+    a: { chat: ChatRecord; resolvedTitle: string | null },
+    b: { chat: ChatRecord; resolvedTitle: string | null }
+  ): number => {
     if (sort === 'title') {
-      return (a.title || '').localeCompare(b.title || '');
+      return (a.resolvedTitle || '').localeCompare(b.resolvedTitle || '');
     }
     if (sort === 'created') {
-      return b.created_at.localeCompare(a.created_at);
+      return b.chat.created_at.localeCompare(a.chat.created_at);
     }
-    return (b.updated_at || b.created_at).localeCompare(a.updated_at || a.created_at);
+    return (b.chat.updated_at || b.chat.created_at).localeCompare(a.chat.updated_at || a.chat.created_at);
   };
 
-  items.sort((a, b) => {
-    const ma = getChatMember(a.id, userId);
-    const mb = getChatMember(b.id, userId);
+  resolvedEntries.sort((a, b) => {
+    const ma = getChatMember(a.chat.id, userId);
+    const mb = getChatMember(b.chat.id, userId);
     const pinA = ma?.is_pinned ? 1 : 0;
     const pinB = mb?.is_pinned ? 1 : 0;
     if (pinA !== pinB) return pinB - pinA;
@@ -612,8 +641,8 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
     return comparePrimary(a, b);
   });
 
-  const total = items.length;
-  const paged = items.slice((page - 1) * perPage, page * perPage).map((c) => {
+  const total = resolvedEntries.length;
+  const paged = resolvedEntries.slice((page - 1) * perPage, page * perPage).map(({ chat: c, resolvedTitle }) => {
     const member = getChatMember(c.id, userId);
     const chatMembersList = getChatMembers(c.id);
     let directPeer: {
@@ -641,7 +670,7 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
       }
     }
     return {
-      chat: sanitizeChatPublic(c),
+      chat: { ...sanitizeChatPublic(c), title: resolvedTitle },
       member_count: chatMembersList.length,
       is_saved: isSavedMessagesChat(c, chatMembersList, userId),
       muted: member?.muted || 0,
@@ -754,9 +783,11 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
   const { invite_token: rawInviteToken, ...publicChat } = chat;
   const pinnedIds = getChatPinnedIds(chat);
   const pinnedMessages = buildPinnedMessagesList(chat);
+  const resolvedTitle = resolveChatTitleForViewer(chat, rawMembers, userId);
 
   res.json({
     ...publicChat,
+    title: resolvedTitle,
     ...(canManageInvite ? { invite_token: rawInviteToken || null } : {}),
     is_saved: isSavedMessagesChat(chat, rawMembers, userId),
     members,
@@ -1748,9 +1779,9 @@ chatRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedReque
   let maxMsgCreatedAt = '';
   for (const id of ids) {
     const msg = db.messages.get(Number(id));
-    if (msg && msg.chat_id === chatId) {
+    if (msg && msg.chat_id === chatId && !msg.is_deleted) {
       if (msg.created_at > maxMsgCreatedAt) maxMsgCreatedAt = msg.created_at;
-      if (!msg.read_at) {
+      if (msg.sender_id !== userId && !msg.read_at) {
         msg.read_at = now;
         syncMessage(msg);
         marked += 1;
@@ -1983,7 +2014,8 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
       c.kind === 'direct'
         ? db.users.get((membersList.find((m) => m.user_id !== userId) || membersList[0])?.user_id || 0)
         : undefined;
-    const haystack = [c.title, c.topic, c.description, peerUser?.username, peerUser?.display_name]
+    const resolvedTitle = resolveChatTitleForViewer(c, membersList, userId);
+    const haystack = [resolvedTitle, c.title, c.topic, c.description, peerUser?.username, peerUser?.display_name]
       .filter(Boolean)
       .join(' ')
       .toLowerCase();
@@ -1992,7 +2024,7 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
       matchedChats.push({
         id: c.id,
         kind: c.kind,
-        title: c.title,
+        title: resolvedTitle,
         topic: c.topic,
         avatar_path: c.kind === 'direct' ? (peerUser?.avatar_path || null) : (c.avatar_path || null),
         is_saved: isSavedMessagesChat(c, membersList, userId),
@@ -2032,11 +2064,13 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
     .slice(0, limit)
     .map((m) => {
       const chat = db.chats.get(m.chat_id);
+      const chatMembersList = chat ? getChatMembers(chat.id) : [];
       const sender = db.users.get(m.sender_id);
+      const chatTitle = chat ? resolveChatTitleForViewer(chat, chatMembersList, userId) : null;
       return {
         id: m.id,
         chat_id: m.chat_id,
-        chat_title: chat?.title || `Чат #${m.chat_id}`,
+        chat_title: chatTitle || `Чат #${m.chat_id}`,
         sender_id: m.sender_id,
         sender_username: sender ? sender.display_name || sender.username : null,
         body: m.body.slice(0, 220),

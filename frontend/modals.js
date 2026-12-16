@@ -1838,7 +1838,10 @@ export function openAttachmentCaptionModal({
     }
   };
   let submitted = false;
-  openModal('Отправить вложение', (body) => {
+  openModal('Отправить вложение', (body, onCleanup) => {
+    if (typeof onCleanup === 'function') {
+      onCleanup(cleanup);
+    }
     const stack = document.createElement('div');
     stack.className = 'stack';
 

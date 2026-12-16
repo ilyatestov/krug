@@ -39,12 +39,13 @@ test.describe('Krug E2E Flows', () => {
     await page.click('#modalBody button:has-text("Сохранить")');
     await expect(page.locator('#messages')).toContainText('Привет (отредактировано)');
 
-    // File attachment
+    // File attachment (opens attachment caption modal)
     await page.setInputFiles('#fileInput', {
       name: 'note.txt',
       mimeType: 'text/plain',
       buffer: Buffer.from('hello attachment'),
     });
+    await page.click('#modalBody button:has-text("Отправить")');
     await expect(page.locator('#messages')).toContainText('note.txt');
 
     // Offline queue simulation
