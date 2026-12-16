@@ -66,6 +66,7 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(appGradle.includes('buildConfig true'));
     assert.ok(appGradle.includes('KRUG_SERVER_URL'));
     assert.ok(appGradle.includes('compileSdk 35'));
+    assert.ok(appGradle.includes('buildToolsVersion "35.0.0"'));
     assert.ok(appGradle.includes('applicationId "com.krug.chat"'));
 
     const manifest = fs.readFileSync(path.join(androidDir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
@@ -98,11 +99,13 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     const wf = fs.readFileSync(wfPath, 'utf-8');
     assert.ok(wf.includes("tags:"));
     assert.ok(wf.includes("'v*'"));
-    assert.ok(wf.includes('actions/setup-java@v4'));
+    assert.match(wf, /actions\/setup-java@v\d+/);
     assert.ok(wf.includes('ANDROID_HOME'));
     assert.ok(wf.includes('sdkmanager'));
-    assert.ok(wf.includes('gradle/actions/setup-gradle@v4'));
+    assert.ok(wf.includes('android/local.properties'));
+    assert.match(wf, /gradle\/actions\/setup-gradle@v\d+/);
     assert.ok(wf.includes('assembleDebug assembleRelease'));
+    assert.ok(wf.includes('krug-android-apk-build-log'));
     assert.ok(wf.includes('softprops/action-gh-release@v2'));
     assert.ok(wf.includes('ANDROID_KEYSTORE_BASE64'));
 
@@ -111,5 +114,7 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(gitignore.includes('*.jks'));
     assert.ok(gitignore.includes('android/app/build/'));
     assert.ok(gitignore.includes('android/.gradle/'));
+    assert.ok(gitignore.includes('android/local.properties'));
+    assert.ok(gitignore.includes('bun.lock'));
   });
 });

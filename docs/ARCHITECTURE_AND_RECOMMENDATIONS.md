@@ -23,3 +23,34 @@
 2. **Настройте постоянную подпись Android APK**: добавьте `ANDROID_KEYSTORE_*` в секреты GitHub, чтобы обновления APK устанавливались поверх предыдущей версии без удаления приложения на устройствах пользователей.
 3. **Изоляция исходящих запросов предпросмотра ссылок**: при запуске в закрытых корпоративных сетях используйте `KRUG_DISABLE_LINK_PREVIEW=1` или проксируйте только разрешённый egress-трафик, хотя встроенный парсер уже блокирует внутренние адреса и редиректы.
 4. **Подключайте PostgreSQL + Redis при росте аудитории**: для нескольких реплик сервера заполните `SQL_*` и `KRUG_REDIS_URL` — это синхронизирует сессии, онлайн-статусы (`krug:presence:<id>`) и события реального времени между всеми инстансами.
+
+## 4. Краткий справочник API и примеры интеграции
+
+Полная интерактивная спецификация доступна после запуска сервера по адресу `/api/docs` (исходник: [docs/openapi.yaml](openapi.yaml)). Авторизация: `Authorization: Bearer <token>` или `HttpOnly` cookie `krug_session`.
+
+- **Аутентификация (`/auth`)**: `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /auth/me`, `POST /auth/claim-admin`, `GET /auth/sessions`, `POST /auth/2fa/setup|enable|disable`, `GET /auth/csrf-token`.
+- **Чаты и сообщения (`/chats`)**: `POST /chats/`, `POST /chats/direct`, `GET /chats/`, `POST /chats/{chat_id}/pin-chat`, `POST /chats/{chat_id}/pin`, `POST /chats/{chat_id}/mute`, `POST /chats/{chat_id}/archive`, `POST /chats/{chat_id}/messages`, `GET /chats/{chat_id}/messages`, `GET /chats/{chat_id}/messages/search`, `PUT /chats/{chat_id}/messages/{message_id}`, `POST /chats/{chat_id}/messages/{message_id}/reactions`, `POST /chats/{chat_id}/messages/{message_id}/forward`, `POST /chats/{chat_id}/polls*`.
+- **Пользователи, файлы, GraphQL, вебхуки**: `GET /users`, `GET /users/{user_id}`, `PUT /users/me/profile|privacy|notifications|theme`, `POST /files/upload`, `GET /files/{file_id}`, `POST /files/rotate-keys`, `POST /graphql`, `GET|POST /webhooks`, `GET /events` (SSE), `WS /ws`.
+
+```bash
+# Регистрация и создание чата
+curl -X POST "http://localhost:3000/auth/register" -H "Content-Type: application/json" \
+  -d '{"username": "john_doe", "password": "secure_password"}'
+
+curl -X POST "http://localhost:3000/chats/" -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" -d '{"kind": "group", "title": "Рабочая группа"}'
+```
+
+Проверка HMAC-подписи вебхука (`X-Krug-Signature`) в Node.js:
+```js
+import crypto from 'node:crypto';
+export function verifyKrugWebhook(rawBody, signatureHeader, secret) {
+  const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatureHeader || ''));
+}
+```
+
+## 5. Тестирование и контроль производительности
+
+- Запуск всех юнит- и интеграционных тестов: `npm test` (включая функциональные тесты API/WS/файлов и нагрузочные замеры `tests/perf.test.ts` с проверкой `p95 < 250 мс`).
+- Заголовок `X-Process-Time-Ms` показывает серверное время обработки каждого запроса; `GET /health`, `GET /metrics` и `GET /metrics/prometheus` предоставляют телеметрию в реальном времени.

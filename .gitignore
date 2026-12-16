@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+bun.lock
 
 # Environment & Secrets
 .env
@@ -19,6 +20,7 @@ logs/
 android/app/build/
 android/.gradle/
 android/build/
+android/local.properties
 
 # TypeScript / Test Artifacts
 dist/

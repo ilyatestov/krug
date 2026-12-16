@@ -24,6 +24,7 @@ def hasReleaseKeystore = ksFile != null && ksFile.exists()
 android {
     namespace 'com.krug.chat'
     compileSdk 35
+    buildToolsVersion "35.0.0"
 
     defaultConfig {
         applicationId "com.krug.chat"

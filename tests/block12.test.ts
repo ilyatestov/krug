@@ -101,25 +101,48 @@ describe('Block 12: Repo Cleanup, APK Workflow Fix & Mini-Telegram Features', ()
 
   it('removes redundant technical files and fixes release-apk.yml SDK setup & lint flags', () => {
     for (const removed of [
-      'bun.lock',
       '.clinerules',
+      '.devcontainer',
       'docs/for_cline/README.md',
+      'docs/api_documentation.md',
+      'docs/examples.md',
+      'docs/faq_and_troubleshooting.md',
+      'docs/project_documentation.md',
+      'docs/testing_and_performance.md',
+      'tasks/README.md',
+      'tasks/task_01_api_endpoints.md',
       'walkthrough.md',
       'favicon.ico',
       'public/favicon.ico',
     ]) {
       assert.equal(fs.existsSync(path.resolve(removed)), false, `${removed} should be removed`);
     }
-    assert.equal(fs.existsSync(path.resolve('frontend/favicon.ico')), true);
+    for (const kept of [
+      'frontend/favicon.ico',
+      'tasks/REPORT.md',
+      'docs/for_users/README.md',
+      'docs/for_admins/README.md',
+      'docs/INSTALL.md',
+      'docs/ARCHITECTURE_AND_RECOMMENDATIONS.md',
+      'docs/openapi.yaml',
+    ]) {
+      assert.equal(fs.existsSync(path.resolve(kept)), true, `${kept} should exist`);
+    }
+
+    const gitignore = fs.readFileSync(path.resolve('.gitignore'), 'utf8');
+    assert.match(gitignore, /^bun\.lock$/m);
+    assert.match(gitignore, /^android\/local\.properties$/m);
 
     const workflow = fs.readFileSync(path.resolve('.github/workflows/release-apk.yml'), 'utf8');
     assert.match(workflow, /ANDROID_HOME/);
     assert.match(workflow, /sdkmanager/);
     assert.match(workflow, /platforms;android-35/);
+    assert.match(workflow, /build-tools;35\.0\.0/);
     assert.match(workflow, /\$\{\{\s*env\.RELEASE_TAG\s*\}\}/);
     assert.doesNotMatch(workflow, /android-actions\/setup-android/);
 
     const gradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
+    assert.match(gradle, /buildToolsVersion\s+"35\.0\.0"/);
     assert.match(gradle, /checkReleaseBuilds\s+false/);
     assert.match(gradle, /abortOnError\s+false/);
 

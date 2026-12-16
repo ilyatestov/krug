@@ -38,20 +38,25 @@ jobs:
       - name: Set up Android SDK & Licenses
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          if [ ! -d "${SDK_ROOT}" ]; then
+          if [ ! -d "${SDK_ROOT}" ] || [ ! -w "${SDK_ROOT}" ]; then
             SDK_ROOT="${RUNNER_TEMP}/android-sdk"
             mkdir -p "${SDK_ROOT}/cmdline-tools"
             curl -sSfL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "${RUNNER_TEMP}/cmdline-tools.zip"
             unzip -q "${RUNNER_TEMP}/cmdline-tools.zip" -d "${SDK_ROOT}/cmdline-tools"
+            rm -rf "${SDK_ROOT}/cmdline-tools/latest"
             mv "${SDK_ROOT}/cmdline-tools/cmdline-tools" "${SDK_ROOT}/cmdline-tools/latest"
           fi
-          SDKMANAGER="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1)"
-          if [ -n "${SDKMANAGER}" ]; then
-            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
-            if [ ! -d "${SDK_ROOT}/platforms/android-35" ] || [ ! -d "${SDK_ROOT}/build-tools/35.0.0" ]; then
-              "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-            fi
+          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1 || command -v sdkmanager || true)"
+          if [ -z "${SDKMANAGER}" ]; then
+            echo "sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
           fi
+          mkdir -p "${SDK_ROOT}/licenses"
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses || true
+          if [ ! -d "${SDK_ROOT}/platforms/android-35" ] || [ ! -d "${SDK_ROOT}/build-tools/35.0.0" ]; then
+            yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          printf 'sdk.dir=%s\n' "${SDK_ROOT}" > android/local.properties
           {
             echo "ANDROID_HOME=${SDK_ROOT}"
             echo "ANDROID_SDK_ROOT=${SDK_ROOT}"
@@ -88,7 +93,7 @@ jobs:
 
           KEYSTORE_PATH="${RUNNER_TEMP}/krug-release.keystore"
           if [ -n "${KS_B64}" ]; then
-            printf '%s' "${KS_B64}" | base64 --decode > "${KEYSTORE_PATH}"
+            printf '%s' "${KS_B64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
             FINAL_KS_PASS="${KS_PASS}"
             FINAL_ALIAS="${KS_ALIAS:-krug}"
             FINAL_KEY_PASS="${KEY_PASS:-${KS_PASS}}"
@@ -104,6 +109,7 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 3650 \
               -dname "CN=Krug Chat, OU=Mobile, O=Krug, L=Moscow, S=Moscow, C=RU"
           fi
+          keytool -list -keystore "${KEYSTORE_PATH}" -storepass "${FINAL_KS_PASS}" >/dev/null
 
           {
             echo "VERSION_NAME=${VERSION_NAME}"
@@ -123,16 +129,27 @@ jobs:
 
       - name: Build Debug and Signed Release APKs
         working-directory: android
+        env:
+          KRUG_KEYSTORE_PATH: ${{ env.KEYSTORE_PATH }}
+          KRUG_KEYSTORE_PASSWORD: ${{ env.FINAL_KS_PASS }}
+          KRUG_KEY_ALIAS: ${{ env.FINAL_ALIAS }}
+          KRUG_KEY_PASSWORD: ${{ env.FINAL_KEY_PASS }}
         run: |
-          gradle --no-daemon assembleDebug assembleRelease \
+          set -o pipefail
+          gradle --no-daemon --stacktrace assembleDebug assembleRelease \
             -PKRUG_SERVER_URL="${SERVER_URL}" \
             -PKRUG_FALLBACK_URLS="${FALLBACK_URLS}" \
             -PKRUG_VERSION_NAME="${VERSION_NAME}" \
-            -PKRUG_VERSION_CODE="${VERSION_CODE}" \
-            -PKRUG_KEYSTORE_PATH="${KEYSTORE_PATH}" \
-            -PKRUG_KEYSTORE_PASSWORD="${FINAL_KS_PASS}" \
-            -PKRUG_KEY_ALIAS="${FINAL_ALIAS}" \
-            -PKRUG_KEY_PASSWORD="${FINAL_KEY_PASS}"
+            -PKRUG_VERSION_CODE="${VERSION_CODE}" 2>&1 | tee "${RUNNER_TEMP}/gradle-build.log"
+
+      - name: Upload APK build failure log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: krug-android-apk-build-log
+          path: ${{ runner.temp }}/gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Package APKs and SHA-256 checksums
         run: |

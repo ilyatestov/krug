@@ -87,10 +87,8 @@ npm start
 
 ## Документация
 
-- [Руководство пользователя (клавиши, форматирование, файлы, 2FA)](docs/for_users/README.md)
-- [Руководство администратора (мониторинг, бэкапы, безопасность)](docs/for_admins/README.md)
-- [Установка, Docker и Cloud Run](docs/INSTALL.md)
-- [Архитектура и рекомендации](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md)
-- [Документация API](docs/api_documentation.md) и [OpenAPI 3.1 YAML](docs/openapi.yaml)
-- [FAQ и устранение неполадок](docs/faq_and_troubleshooting.md)
-- [Тестирование и производительность](docs/testing_and_performance.md)
+- [Руководство пользователя (чаты, голос, клавиши, FAQ)](docs/for_users/README.md)
+- [Руководство администратора (мониторинг, бэкапы, устранение неполадок)](docs/for_admins/README.md)
+- [Установка, Docker, Cloud Run, сборка APK и зеркала](docs/INSTALL.md)
+- [Архитектура, справочник API, примеры и тестирование](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md)
+- [OpenAPI 3.1 спецификация](docs/openapi.yaml) и [Итоговый отчёт этапов](tasks/REPORT.md)

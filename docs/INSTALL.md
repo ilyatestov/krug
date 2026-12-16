@@ -80,10 +80,11 @@ docker compose up -d --build
 2. **Ручной запуск (`workflow_dispatch`)**:
    - Откройте **Actions → Build & Release Android APK → Run workflow**.
    - Укажите `server_url` (по умолчанию `https://krug-studio.ai.studio`) и при необходимости `fallback_urls` (через запятую) и `release_tag` (если пусто — используется `v1.0.<run_number>`).
-   - Готовые файлы доступны как артефакт запуска **krug-android-apks** и как релиз в разделе **Releases**.
-3. **Почему раньше падала сборка на шаге `Set up Android SDK` и как это исправлено**:
-   - Сторонний action `android-actions/setup-android@v3` на новых раннерах GitHub `ubuntu-latest` при запуске без явных пакетов завершался ошибкой до старта Gradle.
-   - Теперь workflow использует предустановленный `ANDROID_HOME` (или докачивает `cmdline-tools`), принимает лицензии через `sdkmanager --licenses`, ставит `platforms;android-35` и `build-tools;35.0.0`, а в `android/app/build.gradle` отключена блокировка release-сборки линт-проверками.
+   - Готовые файлы доступны как артефакт запуска **krug-android-apk** и как релиз в разделе **Releases**.
+3. **Настройка Android SDK, лицензий и диагностика сбоев в CI**:
+   - Workflow проверяет права на запись в `ANDROID_HOME` (и при необходимости разворачивает свежий SDK в `${RUNNER_TEMP}/android-sdk`), принудительно принимает лицензии через `sdkmanager --licenses`, ставит `platforms;android-35` и `build-tools;35.0.0`, а также записывает `sdk.dir` в `android/local.properties`.
+   - В `android/app/build.gradle` зафиксированы `compileSdk 35`, `buildToolsVersion "35.0.0"` и отключена блокировка release-сборки линт-проверками; пароли хранилища ключей передаются через маскированные переменные окружения, а не в аргументах CLI.
+   - При любом сбое Gradle подробный лог (`--stacktrace`) автоматически сохраняется в артефакт `krug-android-apk-build-log` (без раскрытия секретов) для мгновенной диагностики.
 4. **Постоянная подпись релизного APK**: добавьте секреты `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` в настройках репозитория (**Settings → Secrets and variables → Actions**). Без них release APK подписывается временным ключом, который меняется от сборки к сборке.
 
 ## 8. Запуск своего мессенджера и настройка зеркал при блокировках (CDN / Reverse Proxy)
