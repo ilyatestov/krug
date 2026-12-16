@@ -108,11 +108,32 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(wf.includes('ANDROID_HOME'));
     assert.ok(wf.includes('sdkmanager'));
     assert.ok(wf.includes('android/local.properties'));
+    assert.ok(wf.includes('platforms/android-35/android.jar'));
+    assert.ok(wf.includes('build-tools/35.0.0/aapt2'));
+    assert.ok(wf.includes('jarsigner'));
+    assert.ok(wf.includes('GITHUB_STEP_SUMMARY'));
+    assert.ok(wf.includes('clean_gradle_cache'));
     assert.match(wf, /gradle\/actions\/setup-gradle@v\d+/);
     assert.ok(wf.includes('assembleDebug assembleRelease'));
     assert.ok(wf.includes('krug-android-apk-build-log'));
     assert.ok(wf.includes('softprops/action-gh-release@v2'));
     assert.ok(wf.includes('ANDROID_KEYSTORE_BASE64'));
+
+    const proguard = fs.readFileSync(path.join(androidDir, 'app/proguard-rules.pro'), 'utf-8');
+    assert.ok(proguard.includes('-keepattributes *Annotation*'));
+    assert.ok(proguard.includes('com.krug.chat.MainActivity$KrugAndroidBridge'));
+
+    const manifestXml = fs.readFileSync(path.join(androidDir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
+    const colorsXml = fs.readFileSync(path.join(resDir, 'values/colors.xml'), 'utf-8');
+    const stringsXml = fs.readFileSync(path.join(resDir, 'values/strings.xml'), 'utf-8');
+    const stylesXml = fs.readFileSync(path.join(resDir, 'values/styles.xml'), 'utf-8');
+    assert.ok(manifestXml.includes('@style/Theme.Krug'));
+    assert.ok(stylesXml.includes('Theme.Krug'));
+    assert.ok(colorsXml.includes('ic_launcher_background'));
+    assert.ok(stringsXml.includes('app_name'));
+
+    const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf-8');
+    assert.ok(readme.includes('release-apk.yml/badge.svg'));
 
     const gitignore = fs.readFileSync(path.join(root, '.gitignore'), 'utf-8');
     assert.ok(gitignore.includes('*.keystore'));

@@ -19,6 +19,11 @@ on:
         type: boolean
         required: false
         default: false
+      clean_gradle_cache:
+        description: 'Bypass restored Gradle cache on manual run'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -37,6 +42,7 @@ jobs:
 
       - name: Set up Android SDK & Licenses
         run: |
+          set -euo pipefail
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           if [ ! -d "${SDK_ROOT}" ] || [ ! -w "${SDK_ROOT}" ]; then
             SDK_ROOT="${RUNNER_TEMP}/android-sdk"
@@ -46,15 +52,32 @@ jobs:
             rm -rf "${SDK_ROOT}/cmdline-tools/latest"
             mv "${SDK_ROOT}/cmdline-tools/cmdline-tools" "${SDK_ROOT}/cmdline-tools/latest"
           fi
-          SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n1 || command -v sdkmanager || true)"
+          if [ -x "${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKMANAGER="$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -Vr | head -n1 || command -v sdkmanager || true)"
+          fi
           if [ -z "${SDKMANAGER}" ]; then
-            echo "sdkmanager not found under ${SDK_ROOT}" >&2
+            echo "::error::sdkmanager not found under ${SDK_ROOT}" >&2
             exit 1
           fi
           mkdir -p "${SDK_ROOT}/licenses"
-          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses || true
-          if [ ! -d "${SDK_ROOT}/platforms/android-35" ] || [ ! -d "${SDK_ROOT}/build-tools/35.0.0" ]; then
+          yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+          if [ ! -f "${SDK_ROOT}/platforms/android-35/android.jar" ] || [ ! -x "${SDK_ROOT}/build-tools/35.0.0/aapt2" ]; then
             yes | "${SDKMANAGER}" --sdk_root="${SDK_ROOT}" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          if [ ! -f "${SDK_ROOT}/platforms/android-35/android.jar" ]; then
+            echo "::error::Android platform 35 (android.jar) is missing under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          if [ ! -x "${SDK_ROOT}/build-tools/35.0.0/aapt2" ]; then
+            echo "::error::Android build-tools 35.0.0 (aapt2) is missing under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          "${SDK_ROOT}/build-tools/35.0.0/aapt2" version
+          if [ ! -f "${SDK_ROOT}/licenses/android-sdk-license" ]; then
+            echo "::error::Android SDK license file was not created under ${SDK_ROOT}/licenses" >&2
+            exit 1
           fi
           printf 'sdk.dir=%s\n' "${SDK_ROOT}" > android/local.properties
           {
@@ -66,6 +89,7 @@ jobs:
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.9'
+          cache-disabled: ${{ github.event_name == 'workflow_dispatch' && inputs.clean_gradle_cache == true }}
 
       - name: Prepare version, server URL, and signing keystore
         id: meta
@@ -79,6 +103,7 @@ jobs:
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             RAW_TAG="${GITHUB_REF_NAME#v}"
             VERSION_NAME="${RAW_TAG}"
@@ -88,11 +113,15 @@ jobs:
             RELEASE_TAG="v${VERSION_NAME}"
           fi
           VERSION_CODE="${GITHUB_RUN_NUMBER}"
-          SERVER_URL="${INPUT_SERVER_URL:-${VAR_SERVER_URL:-https://krug-studio.ai.studio}}"
-          FALLBACK_URLS="${INPUT_FALLBACK_URLS:-${VAR_FALLBACK_URLS:-}}"
+          SERVER_URL="$(printf '%s' "${INPUT_SERVER_URL:-${VAR_SERVER_URL:-https://krug-studio.ai.studio}}" | tr -d '\r\n')"
+          FALLBACK_URLS="$(printf '%s' "${INPUT_FALLBACK_URLS:-${VAR_FALLBACK_URLS:-}}" | tr -d '\r\n')"
 
           KEYSTORE_PATH="${RUNNER_TEMP}/krug-release.keystore"
           if [ -n "${KS_B64}" ]; then
+            if [ -z "${KS_PASS}" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD is empty" >&2
+              exit 1
+            fi
             printf '%s' "${KS_B64}" | tr -d '\r\n ' | base64 --decode > "${KEYSTORE_PATH}"
             FINAL_KS_PASS="${KS_PASS}"
             FINAL_ALIAS="${KS_ALIAS:-krug}"
@@ -109,7 +138,18 @@ jobs:
               -keyalg RSA -keysize 2048 -validity 3650 \
               -dname "CN=Krug Chat, OU=Mobile, O=Krug, L=Moscow, S=Moscow, C=RU"
           fi
-          keytool -list -keystore "${KEYSTORE_PATH}" -storepass "${FINAL_KS_PASS}" >/dev/null
+          if ! keytool -list -keystore "${KEYSTORE_PATH}" -storepass "${FINAL_KS_PASS}" -alias "${FINAL_ALIAS}" >/dev/null 2>&1; then
+            echo "::error::Keystore verification failed for alias '${FINAL_ALIAS}'" >&2
+            exit 1
+          fi
+          PROBE_JAR="${RUNNER_TEMP}/keystore-probe.jar"
+          printf 'krug-probe\n' > "${RUNNER_TEMP}/probe.txt"
+          jar cf "${PROBE_JAR}" -C "${RUNNER_TEMP}" probe.txt
+          if ! jarsigner -keystore "${KEYSTORE_PATH}" -storepass "${FINAL_KS_PASS}" -keypass "${FINAL_KEY_PASS}" "${PROBE_JAR}" "${FINAL_ALIAS}" >/dev/null 2>&1; then
+            echo "::error::Key password or alias verification failed for '${FINAL_ALIAS}'" >&2
+            exit 1
+          fi
+          rm -f "${PROBE_JAR}" "${RUNNER_TEMP}/probe.txt"
 
           {
             echo "VERSION_NAME=${VERSION_NAME}"
@@ -136,11 +176,36 @@ jobs:
           KRUG_KEY_PASSWORD: ${{ env.FINAL_KEY_PASS }}
         run: |
           set -o pipefail
+          {
+            java -version
+            gradle --version
+          } > "${RUNNER_TEMP}/gradle-build.log" 2>&1
           gradle --no-daemon --stacktrace assembleDebug assembleRelease \
             -PKRUG_SERVER_URL="${SERVER_URL}" \
             -PKRUG_FALLBACK_URLS="${FALLBACK_URLS}" \
             -PKRUG_VERSION_NAME="${VERSION_NAME}" \
-            -PKRUG_VERSION_CODE="${VERSION_CODE}" 2>&1 | tee "${RUNNER_TEMP}/gradle-build.log"
+            -PKRUG_VERSION_CODE="${VERSION_CODE}" 2>&1 | tee -a "${RUNNER_TEMP}/gradle-build.log"
+
+      - name: Print APK build failure diagnostics
+        if: failure()
+        run: |
+          LOG_FILE="${RUNNER_TEMP}/gradle-build.log"
+          if [ -f "${LOG_FILE}" ]; then
+            ERR_LINE="$(grep -m1 -E '^(FAILURE:|> |Execution failed for task)' "${LOG_FILE}" || true)"
+            if [ -n "${ERR_LINE}" ]; then
+              echo "::error::Gradle APK build failed: ${ERR_LINE}"
+            fi
+            {
+              echo "### Android APK Build Failure"
+              echo '```text'
+              tail -n 120 "${LOG_FILE}"
+              echo '```'
+            } >> "${GITHUB_STEP_SUMMARY}"
+            echo "=== Last 120 lines of gradle-build.log ==="
+            tail -n 120 "${LOG_FILE}"
+          else
+            echo "::error::Gradle build log was not created at ${LOG_FILE}"
+          fi
 
       - name: Upload APK build failure log
         if: failure()

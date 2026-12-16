@@ -1,5 +1,8 @@
 # Круг — командный и корпоративный мессенджер реального времени
 
+[![Krug CI](https://github.com/ilyatestov/krug/actions/workflows/ci.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/ci.yml)
+[![Build & Release Android APK](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml)
+
 **Круг** — мессенджер реального времени на **Node.js (>=22.18) + Express 5 + TypeScript + WebSocket (`ws`) + GraphQL** с модульным PWA-клиентом (`frontend/`) и Android-приложением (`android/`).
 
 Основной режим работы (регистрация, вход с паролем + TOTP 2FA, чаты, каналы, сообщения, опросы, шифрованные файлы, голосовые сообщения и офлайн-очередь) полностью автономен и не требует обязательных внешних СУБД или платных облачных сервисов. При необходимости подключаются **PostgreSQL (Drizzle ORM)**, **Redis**, **Firebase Auth** и внешние **OAuth 2.0 / OIDC** провайдеры.

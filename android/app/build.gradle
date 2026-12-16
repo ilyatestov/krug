@@ -2,22 +2,27 @@ plugins {
     id 'com.android.application'
 }
 
-def defaultServerUrl = (project.findProperty("KRUG_SERVER_URL")
+def escapeJavaString = { Object raw ->
+    return (raw ?: "").toString().trim().replace('\\', '\\\\').replace('"', '')
+}
+
+def defaultServerUrl = escapeJavaString(project.findProperty("KRUG_SERVER_URL")
         ?: System.getenv("KRUG_SERVER_URL")
-        ?: "https://krug-studio.ai.studio").toString().replace('"', '')
-def defaultFallbackUrls = (project.findProperty("KRUG_FALLBACK_URLS")
+        ?: "https://krug-studio.ai.studio") ?: "https://krug-studio.ai.studio"
+def defaultFallbackUrls = escapeJavaString(project.findProperty("KRUG_FALLBACK_URLS")
         ?: System.getenv("KRUG_FALLBACK_URLS")
-        ?: "").toString().replace('"', '')
-def appVersionCode = Integer.parseInt((project.findProperty("KRUG_VERSION_CODE")
+        ?: "")
+def rawVersionCode = (project.findProperty("KRUG_VERSION_CODE")
         ?: System.getenv("KRUG_VERSION_CODE")
-        ?: "1").toString())
-def appVersionName = (project.findProperty("KRUG_VERSION_NAME")
+        ?: "1").toString().trim()
+def appVersionCode = rawVersionCode.isInteger() ? Math.max(1, Integer.parseInt(rawVersionCode)) : 1
+def appVersionName = escapeJavaString(project.findProperty("KRUG_VERSION_NAME")
         ?: System.getenv("KRUG_VERSION_NAME")
-        ?: "1.0.0").toString().replace('"', '')
+        ?: "1.0.0") ?: "1.0.0"
 
 def ksPath = (project.findProperty("KRUG_KEYSTORE_PATH")
         ?: System.getenv("KRUG_KEYSTORE_PATH")
-        ?: "").toString()
+        ?: "").toString().trim()
 def ksFile = ksPath ? file(ksPath) : null
 def hasReleaseKeystore = ksFile != null && ksFile.exists()
 
