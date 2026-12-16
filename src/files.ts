@@ -220,6 +220,9 @@ const ALLOWED_EXTENSIONS = new Set([
   '.zip', '.gz', '.tar', '.rar', '.7z',
 ]);
 
+const ALLOWED_AVATAR_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
+export const MAX_AVATAR_SIZE = 5 * 1024 * 1024;
+
 const COMPRESSIBLE_EXTENSIONS = new Set(['.txt', '.md', '.csv', '.json', '.doc', '.pdf']);
 
 const INLINE_PREVIEW_SAFE = new Set([
@@ -229,25 +232,55 @@ const INLINE_PREVIEW_SAFE = new Set([
 
 const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), 'krug-uploads');
 
+const uploadDiskStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    try {
+      fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
+      cb(null, TEMP_UPLOAD_DIR);
+    } catch (err) {
+      cb(err instanceof Error ? err : new Error('Temp upload directory failed'), TEMP_UPLOAD_DIR);
+    }
+  },
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').replace(/[^A-Za-z0-9.]/g, '').slice(0, 12);
+    cb(null, `up_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
+  },
+});
+
 const uploadMiddleware = multer({
-  storage: multer.diskStorage({
-    destination: (_req, _file, cb) => {
-      try {
-        fs.mkdirSync(TEMP_UPLOAD_DIR, { recursive: true });
-        cb(null, TEMP_UPLOAD_DIR);
-      } catch (err) {
-        cb(err instanceof Error ? err : new Error('Temp upload directory failed'), TEMP_UPLOAD_DIR);
-      }
-    },
-    filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || '').replace(/[^A-Za-z0-9.]/g, '').slice(0, 12);
-      cb(null, `up_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
-    },
-  }),
+  storage: uploadDiskStorage,
   limits: { fileSize: MAX_FILE_SIZE },
 });
 
-function cleanupTempFile(filePath: string | undefined): void {
+const avatarUploadMulter = multer({
+  storage: uploadDiskStorage,
+  limits: { fileSize: MAX_AVATAR_SIZE },
+});
+
+const avatarMulterFields = avatarUploadMulter.fields([
+  { name: 'avatar', maxCount: 1 },
+  { name: 'upload', maxCount: 1 },
+]);
+
+export const uploadAvatarMiddleware = (req: AuthenticatedRequest, res: Response, next: (err?: unknown) => void) => {
+  avatarMulterFields(req, res, (err: unknown) => {
+    if (err) {
+      if (err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE') {
+        res.status(413).json({ detail: 'Файл превышает максимально допустимый размер' });
+        return;
+      }
+      res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки файла' });
+      return;
+    }
+    const filesMap = (req.files && typeof req.files === 'object' ? req.files : {}) as Record<string, Express.Multer.File[]>;
+    if (!req.file) {
+      req.file = filesMap.avatar?.[0] || filesMap.upload?.[0];
+    }
+    next();
+  });
+};
+
+export function cleanupTempFile(filePath: string | undefined): void {
   if (!filePath) return;
   try {
     if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
@@ -630,6 +663,70 @@ async function storeUploadedFilePath(
   );
 }
 
+function assertAvatarExtensionAndSize(originalName: string, size: number): void {
+  const safeName = safeFilename(originalName);
+  const ext = path.extname(safeName).toLowerCase();
+  if (!ALLOWED_AVATAR_EXTENSIONS.has(ext)) {
+    throw new Error('Для аватара допускаются только изображения PNG, JPG, GIF или WebP');
+  }
+  if (size <= 0) {
+    throw new Error('Пустой файл не допускается');
+  }
+  if (size > MAX_AVATAR_SIZE) {
+    throw new FileQuotaError('Размер аватара не должен превышать 5 МБ');
+  }
+}
+
+export async function storeAvatarImageBuffer(
+  userId: number,
+  originalName: string,
+  mimeType: string,
+  data: Buffer,
+  chatId: number | null = null
+) {
+  assertAvatarExtensionAndSize(originalName, data.length);
+  const info = await storeUploadedBuffer(userId, originalName, mimeType || 'image/png', data, chatId, null);
+  return { ...info, avatar_path: `/files/${info.id}?preview=1` };
+}
+
+export async function storeAvatarImageFile(
+  userId: number,
+  originalName: string,
+  mimeType: string,
+  tempPath: string,
+  fileSize: number,
+  chatId: number | null = null
+) {
+  assertAvatarExtensionAndSize(originalName, fileSize);
+  const info = await storeUploadedFilePath(userId, originalName, mimeType || 'image/png', tempPath, fileSize, chatId, null);
+  return { ...info, avatar_path: `/files/${info.id}?preview=1` };
+}
+
+export function deleteFileRecordByAvatarPath(avatarPath: string | null | undefined): void {
+  if (!avatarPath) return;
+  const match = /^\/files\/(\d+)/.exec(String(avatarPath));
+  if (!match) return;
+  const oldId = Number(match[1]);
+  if (!Number.isInteger(oldId) || oldId <= 0) return;
+
+  const prefix = `/files/${oldId}`;
+  const isReferencedByUser = Array.from(db.users.values()).some(
+    (u) => u.avatar_path && (u.avatar_path === prefix || u.avatar_path.startsWith(`${prefix}?`))
+  );
+  const isReferencedByChat = Array.from(db.chats.values()).some(
+    (c) => c.avatar_path && (c.avatar_path === prefix || c.avatar_path.startsWith(`${prefix}?`))
+  );
+  if (isReferencedByUser || isReferencedByChat) return;
+
+  const oldFile = db.files.get(oldId);
+  if (!oldFile) return;
+  db.files.delete(oldId);
+  unindexFileRecord(oldFile);
+  deleteFileInDb(oldId);
+  void deleteEncryptedObject(`file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`).catch(() => {});
+  cacheDelete(`filedata:${oldId}`);
+}
+
 export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryptionKeyId()): Promise<{
   rotated: number;
   skipped: number;
@@ -918,6 +1015,34 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   if (!allowed) {
     for (const cid of getUserChatIds(userId)) {
       if (getChatMessages(cid).some((m) => !m.is_deleted && m.file_id === fileId)) {
+        allowed = true;
+        break;
+      }
+    }
+  }
+
+  if (!allowed) {
+    const expectedAvatarPrefix = `/files/${fileId}`;
+    for (const u of db.users.values()) {
+      if (
+        u.is_active &&
+        u.avatar_path &&
+        (u.avatar_path === expectedAvatarPrefix || u.avatar_path.startsWith(`${expectedAvatarPrefix}?`))
+      ) {
+        allowed = true;
+        break;
+      }
+    }
+  }
+
+  if (!allowed) {
+    const expectedAvatarPrefix = `/files/${fileId}`;
+    for (const c of db.chats.values()) {
+      if (
+        c.avatar_path &&
+        (c.avatar_path === expectedAvatarPrefix || c.avatar_path.startsWith(`${expectedAvatarPrefix}?`)) &&
+        isChatMemberOrAdmin(c.id, userId)
+      ) {
         allowed = true;
         break;
       }

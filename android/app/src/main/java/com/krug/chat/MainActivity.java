@@ -23,6 +23,7 @@ import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
@@ -74,6 +75,10 @@ public class MainActivity extends AppCompatActivity {
     private WebChromeClient.FileChooserParams pendingChooserParams;
     @Nullable
     private Uri pendingCameraUri;
+    @Nullable
+    private PermissionRequest pendingWebPermissionRequest;
+    @Nullable
+    private String[] pendingWebPermissionResources;
 
     private volatile boolean innerScrollAtTop = true;
     private volatile String authToken = "";
@@ -109,6 +114,39 @@ public class MainActivity extends AppCompatActivity {
                 WebChromeClient.FileChooserParams params = pendingChooserParams;
                 pendingChooserParams = null;
                 launchFileAndCameraChooser(params, Boolean.TRUE.equals(granted));
+            });
+
+    private final ActivityResultLauncher<String[]> webPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestMultiplePermissions(), result -> {
+                PermissionRequest req = pendingWebPermissionRequest;
+                String[] resources = pendingWebPermissionResources;
+                pendingWebPermissionRequest = null;
+                pendingWebPermissionResources = null;
+                if (req == null) {
+                    return;
+                }
+                boolean granted = true;
+                if (resources != null) {
+                    for (String res : resources) {
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                && !Boolean.TRUE.equals(result.get(Manifest.permission.RECORD_AUDIO))
+                                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                                        != PackageManager.PERMISSION_GRANTED) {
+                            granted = false;
+                        }
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                && !Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA))
+                                && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                                        != PackageManager.PERMISSION_GRANTED) {
+                            granted = false;
+                        }
+                    }
+                }
+                if (granted && resources != null && resources.length > 0) {
+                    req.grant(resources);
+                } else {
+                    req.deny();
+                }
             });
 
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
@@ -246,6 +284,14 @@ public class MainActivity extends AppCompatActivity {
                     return true;
                 }
                 return launchFileAndCameraChooser(fileChooserParams, wantsCamera);
+            }
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                if (request == null) {
+                    return;
+                }
+                runOnUiThread(() -> handleWebPermissionRequest(request));
             }
         });
 
@@ -394,6 +440,67 @@ public class MainActivity extends AppCompatActivity {
         } catch (Exception ignored) {
         }
         return null;
+    }
+
+    private void handleWebPermissionRequest(PermissionRequest request) {
+        if (!isTrustedServerOrigin(request.getOrigin())) {
+            request.deny();
+            return;
+        }
+        String[] requested = request.getResources();
+        if (requested == null || requested.length == 0) {
+            request.deny();
+            return;
+        }
+        List<String> allowed = new ArrayList<>();
+        List<String> missingPermissions = new ArrayList<>();
+        for (String res : requested) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                allowed.add(res);
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    missingPermissions.add(Manifest.permission.RECORD_AUDIO);
+                }
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                allowed.add(res);
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    missingPermissions.add(Manifest.permission.CAMERA);
+                }
+            }
+        }
+        if (allowed.isEmpty()) {
+            request.deny();
+            return;
+        }
+        String[] allowedArr = allowed.toArray(new String[0]);
+        if (missingPermissions.isEmpty()) {
+            request.grant(allowedArr);
+            return;
+        }
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+        }
+        pendingWebPermissionRequest = request;
+        pendingWebPermissionResources = allowedArr;
+        webPermissionLauncher.launch(missingPermissions.toArray(new String[0]));
+    }
+
+    private boolean isTrustedServerOrigin(@Nullable Uri originUri) {
+        if (originUri == null || originUri.getHost() == null) {
+            return false;
+        }
+        String host = originUri.getHost();
+        for (String candidate : getAllServerUrls()) {
+            try {
+                Uri serverUri = Uri.parse(candidate);
+                if (serverUri.getHost() != null && host.equalsIgnoreCase(serverUri.getHost())) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return isSameHostAsActiveServer(originUri);
     }
 
     private boolean isSameHostAsActiveServer(Uri downloadUri) {

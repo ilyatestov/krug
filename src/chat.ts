@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
@@ -7,6 +8,7 @@ import {
   deleteChatMemberInDb,
   isDbPersistenceActive,
   queryChatMessagesFromDb,
+  searchGlobalMessagesInDb,
   searchMessagesRussianFts,
   syncChat,
   syncChatMember,
@@ -17,7 +19,15 @@ import {
   syncReaction,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
-import { extractFirstHttpUrl, fetchLinkPreview, getCachedLinkPreview } from './linkPreview.ts';
+import {
+  cleanupTempFile,
+  deleteFileRecordByAvatarPath,
+  FileQuotaError,
+  storeAvatarImageBuffer,
+  storeAvatarImageFile,
+  uploadAvatarMiddleware,
+} from './files.ts';
+import { extractAllHttpUrls, extractFirstHttpUrl, fetchLinkPreview, getCachedLinkPreview } from './linkPreview.ts';
 import { notifyMentionEmails } from './mailer.ts';
 import { buildPollView, createPollRouter } from './polls.ts';
 import { dispatchWebPushToUser } from './push.ts';
@@ -38,6 +48,7 @@ import {
   removeAllChatMembers,
   removeChatMember,
   toggleMessageReaction,
+  type ChatMemberRecord,
   type ChatRecord,
   type MessageRecord,
   type PollRecord,
@@ -48,8 +59,10 @@ import { broadcastChat, notifyNewMessage } from './ws.ts';
 export { buildPollView };
 
 export const chatRouter = Router();
+export const inviteRouter = Router();
+export const searchRouter = Router();
 
-const VALID_CHAT_KINDS = new Set(['direct', 'group', 'topic']);
+const VALID_CHAT_KINDS = new Set(['direct', 'group', 'topic', 'channel']);
 export const MAX_MESSAGE_LENGTH = 4000;
 
 export class ChatActionError extends Error {
@@ -67,6 +80,13 @@ function getChatRole(chatId: number, userId: number): string | null {
 
 function isSystemAdmin(userId: number): boolean {
   return db.users.get(userId)?.role === 'admin';
+}
+
+function canPostInChat(chat: ChatRecord | undefined, userId: number): boolean {
+  if (!chat) return false;
+  if (chat.kind !== 'channel') return true;
+  const role = getChatRole(chat.id, userId);
+  return role === 'owner' || role === 'admin' || isSystemAdmin(userId);
 }
 
 function ensureChatMember(chatId: number, userId: number, res: Response): boolean {
@@ -91,6 +111,28 @@ function invalidateChatCache(chatId: number): void {
   cacheDeleteByPrefix('chatslist:');
 }
 
+function isSavedMessagesChat(chat: ChatRecord, members: ChatMemberRecord[], userId: number): boolean {
+  return chat.kind === 'direct' && members.length === 1 && members[0].user_id === userId;
+}
+
+function sanitizeChatPublic(chat: ChatRecord): Omit<ChatRecord, 'invite_token'> {
+  const { invite_token: _inviteToken, ...pub } = chat;
+  return pub;
+}
+
+function findChatByInviteToken(token: string): ChatRecord | null {
+  for (const chat of db.chats.values()) {
+    if (chat.invite_token && chat.invite_token === token) {
+      return chat;
+    }
+  }
+  return null;
+}
+
+function isValidInviteTokenSyntax(raw: string): boolean {
+  return /^[A-Za-z0-9_-]{12,64}$/.test(raw);
+}
+
 export function extractMentionedUsernames(text: string): string[] {
   const found = new Set<string>();
   const re = /(?:^|[\s(])@([A-Za-z0-9_.-]{2,32})\b/g;
@@ -113,6 +155,7 @@ export function enrichMessage(m: MessageRecord, viewerUserId?: number) {
   return {
     ...m,
     sender_username: sender ? sender.display_name || sender.username : null,
+    sender_avatar_path: sender?.avatar_path || null,
     file: file
       ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
       : null,
@@ -171,6 +214,10 @@ export function createChatMessage(input: CreateChatMessageInput) {
   const { chatId, userId } = input;
   if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
     throw new ChatActionError(403, 'Доступ запрещен');
+  }
+  const targetChat = db.chats.get(chatId);
+  if (!canPostInChat(targetChat, userId)) {
+    throw new ChatActionError(403, 'В канале могут публиковать только администраторы');
   }
 
   const fileId = input.fileId !== undefined && input.fileId !== null ? Number(input.fileId) : null;
@@ -315,7 +362,7 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   try {
     const kind = String(req.body?.kind || 'group');
     if (!VALID_CHAT_KINDS.has(kind)) {
-      res.status(400).json({ detail: 'kind должен быть direct, group или topic' });
+      res.status(400).json({ detail: 'kind должен быть direct, group, topic или channel' });
       return;
     }
     const title = req.body?.title ? sanitizeText(String(req.body.title)) : null;
@@ -334,6 +381,9 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
       topic,
       is_private: isPrivate,
       is_archived: 0,
+      pinned_message_id: null,
+      pinned_message_ids: [],
+      avatar_path: null,
       created_by: userId,
       created_at: now,
       updated_at: now,
@@ -373,17 +423,10 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   }
 });
 
-chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  const userId = req.userId!;
-  const targetUserId = Number(req.body?.user_id);
-  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
-    res.status(400).json({ detail: 'Укажите корректный user_id' });
-    return;
-  }
+function getOrCreateDirectOrSavedChat(userId: number, targetUserId: number, ip: string): ChatRecord {
   const targetUser = db.users.get(targetUserId);
   if (!targetUser || !targetUser.is_active) {
-    res.status(404).json({ detail: 'Пользователь не найден' });
-    return;
+    throw new ChatActionError(404, 'Пользователь не найден');
   }
 
   for (const cid of getUserChatIds(userId)) {
@@ -392,12 +435,14 @@ chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Respons
     const members = getChatMembers(cid);
     if (targetUserId === userId) {
       if (members.length === 1 && members[0].user_id === userId) {
-        res.json(c);
-        return;
+        if (c.title !== 'Избранное') {
+          c.title = 'Избранное';
+          syncChat(c);
+        }
+        return c;
       }
     } else if (members.length === 2 && members.some((m) => m.user_id === targetUserId)) {
-      res.json(c);
-      return;
+      return c;
     }
   }
 
@@ -443,8 +488,46 @@ chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Respons
   }
   invalidateChatCache(chatId);
   schedulePersistenceFlush(true);
-  logAction(userId, 'direct_chat_created', `chat_id=${chatId} target=${targetUserId}`, req.ip || '');
-  res.json(chat);
+  logAction(
+    userId,
+    targetUserId === userId ? 'saved_chat_created' : 'direct_chat_created',
+    `chat_id=${chatId} target=${targetUserId}`,
+    ip
+  );
+  return chat;
+}
+
+chatRouter.post('/saved', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
+  try {
+    const chat = getOrCreateDirectOrSavedChat(userId, userId, req.ip || '');
+    res.json({ ...sanitizeChatPublic(chat), is_saved: true });
+  } catch (err) {
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: 'Не удалось открыть «Избранное»' });
+  }
+});
+
+chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
+  const targetUserId = Number(req.body?.user_id);
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    res.status(400).json({ detail: 'Укажите корректный user_id' });
+    return;
+  }
+  try {
+    const chat = getOrCreateDirectOrSavedChat(userId, targetUserId, req.ip || '');
+    res.json({ ...sanitizeChatPublic(chat), is_saved: targetUserId === userId });
+  } catch (err) {
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: 'Не удалось открыть личный чат' });
+  }
 });
 
 export function countUnreadMessages(chatId: number, userId: number): number {
@@ -537,6 +620,7 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
       user_id: number;
       username: string;
       display_name: string | null;
+      avatar_path: string | null;
       is_online: number;
       last_seen_at: string | null;
     } | null = null;
@@ -550,14 +634,16 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
           user_id: peerMember.user_id,
           username: pu?.username || '',
           display_name: pu?.display_name || null,
+          avatar_path: pu?.avatar_path || null,
           is_online: canSee ? (pp?.is_online || 0) : 0,
           last_seen_at: canSee ? (pp?.last_seen_at || pu?.last_login_at || null) : null,
         };
       }
     }
     return {
-      chat: c,
+      chat: sanitizeChatPublic(c),
       member_count: chatMembersList.length,
+      is_saved: isSavedMessagesChat(c, chatMembersList, userId),
       muted: member?.muted || 0,
       is_pinned: member?.is_pinned || 0,
       pinned_at: member?.pinned_at || null,
@@ -572,17 +658,56 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   res.json(payload);
 });
 
-function buildPinnedPreview(chat: ChatRecord) {
-  if (!chat.pinned_message_id) return null;
-  const pinned = db.messages.get(chat.pinned_message_id);
-  if (!pinned || pinned.chat_id !== chat.id || pinned.is_deleted) return null;
+function getChatPinnedIds(chat: ChatRecord): number[] {
+  const raw = Array.isArray(chat.pinned_message_ids)
+    ? chat.pinned_message_ids
+    : (chat.pinned_message_id ? [chat.pinned_message_id] : []);
+  const valid: number[] = [];
+  const seen = new Set<number>();
+  for (const rawId of raw) {
+    const id = Number(rawId);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    const msg = db.messages.get(id);
+    if (!msg || msg.chat_id !== chat.id || msg.is_deleted) continue;
+    seen.add(id);
+    valid.push(id);
+  }
+  return valid;
+}
+
+function setChatPinnedIds(chat: ChatRecord, ids: number[]): number[] {
+  const cleaned = Array.from(
+    new Set(ids.map(Number).filter((id) => Number.isInteger(id) && id > 0))
+  ).slice(0, 20);
+  chat.pinned_message_ids = cleaned;
+  chat.pinned_message_id = cleaned[0] ?? null;
+  return cleaned;
+}
+
+function buildPinnedPreviewById(chatId: number, messageId: number | null | undefined) {
+  if (!messageId) return null;
+  const pinned = db.messages.get(messageId);
+  if (!pinned || pinned.chat_id !== chatId || pinned.is_deleted) return null;
   const sender = db.users.get(pinned.sender_id);
   return {
     id: pinned.id,
     body: pinned.body.slice(0, 160),
+    msg_type: pinned.msg_type,
     sender_username: sender ? sender.display_name || sender.username : null,
     created_at: pinned.created_at,
   };
+}
+
+function buildPinnedPreview(chat: ChatRecord) {
+  const ids = getChatPinnedIds(chat);
+  return buildPinnedPreviewById(chat.id, ids[0] ?? null);
+}
+
+function buildPinnedMessagesList(chat: ChatRecord) {
+  const ids = getChatPinnedIds(chat);
+  return ids
+    .map((id) => buildPinnedPreviewById(chat.id, id))
+    .filter((item): item is NonNullable<ReturnType<typeof buildPinnedPreviewById>> => Boolean(item));
 }
 
 function buildChatMembersPayload(chatId: number, viewerId: number) {
@@ -597,6 +722,7 @@ function buildChatMembersPayload(chatId: number, viewerId: number) {
       joined_at: m.joined_at,
       username: u?.username || '',
       display_name: u?.display_name || null,
+      avatar_path: u?.avatar_path || null,
       is_online: canSeePresence ? (p?.is_online || 0) : 0,
       last_seen_at: canSeePresence ? (p?.last_seen_at || u?.last_login_at || null) : null,
     };
@@ -620,13 +746,25 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
     return;
   }
 
+  const rawMembers = getChatMembers(chatId);
   const members = buildChatMembersPayload(chatId, userId);
+  const myRole = getChatRole(chatId, userId);
+  const canManageInvite =
+    chat.kind !== 'direct' && (myRole === 'owner' || myRole === 'admin' || isSystemAdmin(userId));
+  const { invite_token: rawInviteToken, ...publicChat } = chat;
+  const pinnedIds = getChatPinnedIds(chat);
+  const pinnedMessages = buildPinnedMessagesList(chat);
 
   res.json({
-    ...chat,
+    ...publicChat,
+    ...(canManageInvite ? { invite_token: rawInviteToken || null } : {}),
+    is_saved: isSavedMessagesChat(chat, rawMembers, userId),
     members,
-    pinned_message: buildPinnedPreview(chat),
-    my_role: getChatRole(chatId, userId),
+    pinned_message_id: pinnedIds[0] ?? null,
+    pinned_message_ids: pinnedIds,
+    pinned_message: pinnedMessages[0] ?? null,
+    pinned_messages: pinnedMessages,
+    my_role: myRole,
     muted: myMuted,
     is_pinned: myPinned,
     pinned_at: myPinnedAt,
@@ -720,34 +858,281 @@ chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: R
   }
 
   const rawId = req.body?.message_id;
+  const action = String(req.body?.action || (req.body?.unpin ? 'unpin' : 'pin')).toLowerCase();
+
   if (rawId === null || rawId === undefined || rawId === '') {
-    chat.pinned_message_id = null;
+    setChatPinnedIds(chat, []);
     chat.updated_at = nowIso();
     syncChat(chat);
     invalidateChatCache(chatId);
-    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+    const pinPayload = {
+      pinned_message_id: null,
+      pinned_message_ids: [] as number[],
+      pinned_message: null,
+      pinned_messages: [],
+    };
+    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...pinPayload }, 0);
     schedulePersistenceFlush();
     logAction(userId, 'message_unpinned', `chat_id=${chatId}`, req.ip || '');
-    res.json({ pinned_message_id: null, pinned_message: null });
+    res.json(pinPayload);
     return;
   }
 
   const messageId = Number(rawId);
+  if (action === 'unpin') {
+    const remaining = getChatPinnedIds(chat).filter((id) => id !== messageId);
+    const pinnedIds = setChatPinnedIds(chat, remaining);
+    chat.updated_at = nowIso();
+    syncChat(chat);
+    const pinnedMessages = buildPinnedMessagesList(chat);
+    const pinnedMessage = pinnedMessages[0] ?? null;
+    invalidateChatCache(chatId);
+    const pinPayload = {
+      pinned_message_id: chat.pinned_message_id ?? null,
+      pinned_message_ids: pinnedIds,
+      pinned_message: pinnedMessage,
+      pinned_messages: pinnedMessages,
+    };
+    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...pinPayload }, 0);
+    schedulePersistenceFlush();
+    logAction(userId, 'message_unpinned', `chat_id=${chatId} message_id=${messageId}`, req.ip || '');
+    res.json(pinPayload);
+    return;
+  }
+
   const msg = db.messages.get(messageId);
   if (!msg || msg.chat_id !== chatId || msg.is_deleted) {
     res.status(404).json({ detail: 'Сообщение для закрепления не найдено в этом чате' });
     return;
   }
 
-  chat.pinned_message_id = messageId;
+  const currentIds = getChatPinnedIds(chat).filter((id) => id !== messageId);
+  const nextIds = action === 'replace' ? [messageId] : [messageId, ...currentIds];
+  const pinnedIds = setChatPinnedIds(chat, nextIds);
   chat.updated_at = nowIso();
   syncChat(chat);
-  const pinnedMessage = buildPinnedPreview(chat);
+  const pinnedMessages = buildPinnedMessagesList(chat);
+  const pinnedMessage = pinnedMessages[0] ?? null;
   invalidateChatCache(chatId);
-  broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: messageId, pinned_message: pinnedMessage }, 0);
+  const pinPayload = {
+    pinned_message_id: chat.pinned_message_id ?? null,
+    pinned_message_ids: pinnedIds,
+    pinned_message: pinnedMessage,
+    pinned_messages: pinnedMessages,
+  };
+  broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...pinPayload }, 0);
   schedulePersistenceFlush();
   logAction(userId, 'message_pinned', `chat_id=${chatId} message_id=${messageId}`, req.ip || '');
-  res.json({ pinned_message_id: messageId, pinned_message: pinnedMessage });
+  res.json(pinPayload);
+});
+
+chatRouter.post(
+  '/:chat_id/avatar',
+  requireUser,
+  uploadAvatarMiddleware,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const chatId = Number(req.params.chat_id);
+    const userId = req.userId!;
+    if (!ensureChatAdmin(chatId, userId, res)) {
+      cleanupTempFile(req.file?.path);
+      return;
+    }
+
+    const chat = db.chats.get(chatId);
+    if (!chat) {
+      cleanupTempFile(req.file?.path);
+      res.status(404).json({ detail: 'Чат не найден' });
+      return;
+    }
+
+    try {
+      let stored: { avatar_path: string; id: number } | null = null;
+      if (req.file) {
+        stored = await storeAvatarImageFile(
+          userId,
+          req.file.originalname,
+          req.file.mimetype,
+          req.file.path,
+          req.file.size,
+          chatId
+        );
+      } else if (req.body?.filename && req.body?.content_base64) {
+        const buf = Buffer.from(String(req.body.content_base64), 'base64');
+        stored = await storeAvatarImageBuffer(
+          userId,
+          String(req.body.filename),
+          String(req.body.mime_type || 'image/png'),
+          buf,
+          chatId
+        );
+      } else {
+        res.status(400).json({ detail: 'Файл изображения не передан' });
+        return;
+      }
+
+      const oldPath = chat.avatar_path;
+      chat.avatar_path = stored.avatar_path;
+      chat.updated_at = nowIso();
+      syncChat(chat);
+      deleteFileRecordByAvatarPath(oldPath);
+      invalidateChatCache(chatId);
+      schedulePersistenceFlush(true);
+      broadcastChat(chatId, { event: 'chat_updated', chat_id: chatId, chat: sanitizeChatPublic(chat) }, 0);
+      logAction(userId, 'chat_avatar_updated', `chat_id=${chatId} file_id=${stored.id}`, req.ip || '');
+      res.json({ chat_id: chatId, avatar_path: chat.avatar_path });
+    } catch (err) {
+      const status = err instanceof FileQuotaError ? err.statusCode : 400;
+      res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки аватара чата' });
+    } finally {
+      cleanupTempFile(req.file?.path);
+    }
+  }
+);
+
+chatRouter.delete('/:chat_id/avatar', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatAdmin(chatId, userId, res)) return;
+
+  const chat = db.chats.get(chatId);
+  if (!chat) {
+    res.status(404).json({ detail: 'Чат не найден' });
+    return;
+  }
+  const oldPath = chat.avatar_path;
+  chat.avatar_path = null;
+  chat.updated_at = nowIso();
+  syncChat(chat);
+  deleteFileRecordByAvatarPath(oldPath);
+  invalidateChatCache(chatId);
+  schedulePersistenceFlush(true);
+  broadcastChat(chatId, { event: 'chat_updated', chat_id: chatId, chat: sanitizeChatPublic(chat) }, 0);
+  logAction(userId, 'chat_avatar_deleted', `chat_id=${chatId}`, req.ip || '');
+  res.json({ chat_id: chatId, avatar_path: null });
+});
+
+chatRouter.get('/:chat_id/media', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const rawTab = String(req.query.tab || 'all').toLowerCase();
+  const tab = ['all', 'media', 'files', 'voice', 'links'].includes(rawTab) ? rawTab : 'all';
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 60)));
+  const beforeIdRaw = req.query.before_id !== undefined ? Number(req.query.before_id) : null;
+  const beforeId = beforeIdRaw !== null && Number.isFinite(beforeIdRaw) && beforeIdRaw > 0 ? beforeIdRaw : null;
+
+  const isImageFile = (mimeType: string, filename: string) =>
+    (mimeType || '').toLowerCase().startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp)$/i.test(filename || '');
+
+  const counts = { media: 0, files: 0, voice: 0, links: 0 };
+  const matched: Array<{
+    id: string;
+    message_id: number;
+    kind: 'media' | 'files' | 'voice' | 'links';
+    created_at: string;
+    sender_id: number;
+    sender_username: string | null;
+    body: string;
+    file: { id: number; filename: string; mime_type: string; size: number } | null;
+    voice_duration_sec: number | null;
+    url: string | null;
+    link_preview: MessageRecord['link_preview'];
+  }> = [];
+
+  const list = getChatMessages(chatId);
+  for (let i = list.length - 1; i >= 0; i--) {
+    const m = list[i];
+    if (m.is_deleted) continue;
+    const sender = db.users.get(m.sender_id);
+    const senderName = sender ? sender.display_name || sender.username : null;
+    const file = m.file_id ? db.files.get(m.file_id) : undefined;
+    const fileMeta = file
+      ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
+      : null;
+
+    if (m.msg_type === 'voice') {
+      counts.voice += 1;
+      if ((tab === 'all' || tab === 'voice') && (beforeId === null || m.id < beforeId)) {
+        matched.push({
+          id: `voice-${m.id}`,
+          message_id: m.id,
+          kind: 'voice',
+          created_at: m.created_at,
+          sender_id: m.sender_id,
+          sender_username: senderName,
+          body: m.body,
+          file: fileMeta,
+          voice_duration_sec: m.voice_duration_sec ?? null,
+          url: null,
+          link_preview: null,
+        });
+      }
+    } else if (file && isImageFile(file.mime_type, file.filename)) {
+      counts.media += 1;
+      if ((tab === 'all' || tab === 'media') && (beforeId === null || m.id < beforeId)) {
+        matched.push({
+          id: `media-${m.id}`,
+          message_id: m.id,
+          kind: 'media',
+          created_at: m.created_at,
+          sender_id: m.sender_id,
+          sender_username: senderName,
+          body: m.body,
+          file: fileMeta,
+          voice_duration_sec: null,
+          url: null,
+          link_preview: null,
+        });
+      }
+    } else if (file) {
+      counts.files += 1;
+      if ((tab === 'all' || tab === 'files') && (beforeId === null || m.id < beforeId)) {
+        matched.push({
+          id: `files-${m.id}`,
+          message_id: m.id,
+          kind: 'files',
+          created_at: m.created_at,
+          sender_id: m.sender_id,
+          sender_username: senderName,
+          body: m.body,
+          file: fileMeta,
+          voice_duration_sec: null,
+          url: null,
+          link_preview: null,
+        });
+      }
+    }
+
+    const urls = extractAllHttpUrls(m.body);
+    if (urls.length > 0) {
+      counts.links += urls.length;
+      if ((tab === 'all' || tab === 'links') && (beforeId === null || m.id < beforeId)) {
+        urls.forEach((url, idx) => {
+          matched.push({
+            id: `links-${m.id}-${idx}`,
+            message_id: m.id,
+            kind: 'links',
+            created_at: m.created_at,
+            sender_id: m.sender_id,
+            sender_username: senderName,
+            body: m.body,
+            file: null,
+            voice_duration_sec: null,
+            url,
+            link_preview: idx === 0 && m.link_preview?.url === url ? m.link_preview : null,
+          });
+        });
+      }
+    }
+  }
+
+  res.json({
+    chat_id: chatId,
+    tab,
+    items: matched.slice(0, limit),
+    counts,
+  });
 });
 
 chatRouter.post('/:chat_id/mute', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -787,6 +1172,65 @@ chatRouter.post('/:chat_id/pin-chat', requireUser, (req: AuthenticatedRequest, r
   res.json({ chat_id: chatId, is_pinned: nextPinned, pinned_at: member.pinned_at });
 });
 
+chatRouter.post('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatAdmin(chatId, userId, res)) return;
+
+  const chat = db.chats.get(chatId);
+  if (!chat) {
+    res.status(404).json({ detail: 'Чат не найден' });
+    return;
+  }
+  if (chat.kind === 'direct') {
+    res.status(400).json({ detail: 'Для личного чата нельзя создать ссылку-приглашение' });
+    return;
+  }
+  if (chat.is_archived) {
+    res.status(400).json({ detail: 'Нельзя создать приглашение для архивного чата' });
+    return;
+  }
+
+  const rotate = Boolean(req.body?.rotate);
+  if (!chat.invite_token || rotate) {
+    let token = '';
+    do {
+      token = crypto.randomBytes(16).toString('base64url');
+    } while (findChatByInviteToken(token));
+    chat.invite_token = token;
+    chat.updated_at = nowIso();
+    syncChat(chat);
+    invalidateChatCache(chatId);
+    schedulePersistenceFlush();
+    logAction(userId, rotate ? 'invite_link_rotated' : 'invite_link_created', `chat_id=${chatId}`, req.ip || '');
+  }
+
+  res.json({
+    chat_id: chatId,
+    invite_token: chat.invite_token,
+    invite_path: `/?invite=${chat.invite_token}`,
+  });
+});
+
+chatRouter.delete('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatAdmin(chatId, userId, res)) return;
+
+  const chat = db.chats.get(chatId);
+  if (!chat) {
+    res.status(404).json({ detail: 'Чат не найден' });
+    return;
+  }
+  chat.invite_token = null;
+  chat.updated_at = nowIso();
+  syncChat(chat);
+  invalidateChatCache(chatId);
+  schedulePersistenceFlush();
+  logAction(userId, 'invite_link_revoked', `chat_id=${chatId}`, req.ip || '');
+  res.json({ chat_id: chatId, invite_token: null, revoked: true });
+});
+
 chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const viewerId = req.userId!;
@@ -803,6 +1247,7 @@ chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res
       last_read_at: m.last_read_at,
       username: u?.username || '',
       display_name: u?.display_name || null,
+      avatar_path: u?.avatar_path || null,
       is_online: canSeePresence ? (p?.is_online || 0) : 0,
       last_seen_at: canSeePresence ? (p?.last_seen_at || u?.last_login_at || null) : null,
     };
@@ -1042,11 +1487,29 @@ chatRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: Authenticat
   }
   if (deleted > 0) {
     const chat = db.chats.get(chatId);
-    if (chat && chat.pinned_message_id && deletedIds.has(chat.pinned_message_id)) {
-      chat.pinned_message_id = null;
-      chat.updated_at = nowIso();
-      syncChat(chat);
-      broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+    if (chat) {
+      const currentPinned = getChatPinnedIds(chat);
+      const hadDeletedPin =
+        (chat.pinned_message_id && deletedIds.has(chat.pinned_message_id)) ||
+        (Array.isArray(chat.pinned_message_ids) && chat.pinned_message_ids.some((id) => deletedIds.has(id)));
+      if (hadDeletedPin) {
+        const nextPinnedIds = setChatPinnedIds(chat, currentPinned);
+        chat.updated_at = nowIso();
+        syncChat(chat);
+        const pinnedMessages = buildPinnedMessagesList(chat);
+        broadcastChat(
+          chatId,
+          {
+            event: 'chat_pinned',
+            chat_id: chatId,
+            pinned_message_id: chat.pinned_message_id ?? null,
+            pinned_message_ids: nextPinnedIds,
+            pinned_message: pinnedMessages[0] ?? null,
+            pinned_messages: pinnedMessages,
+          },
+          0
+        );
+      }
     }
     invalidateChatCache(chatId);
     broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: Array.from(deletedIds) }, 0);
@@ -1056,11 +1519,81 @@ chatRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: Authenticat
   res.json({ deleted });
 });
 
+chatRouter.post('/:chat_id/messages/bulk-forward', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const targetChatId = Number(req.body?.target_chat_id);
+  if (!Number.isInteger(targetChatId) || targetChatId <= 0) {
+    res.status(400).json({ detail: 'Укажите корректный target_chat_id' });
+    return;
+  }
+  if (!ensureChatMember(targetChatId, userId, res)) return;
+
+  const targetChat = db.chats.get(targetChatId);
+  if (!canPostInChat(targetChat, userId)) {
+    res.status(403).json({ detail: 'В канале могут публиковать только администраторы' });
+    return;
+  }
+
+  const rawIds: number[] = Array.isArray(req.body?.message_ids)
+    ? Array.from(
+        new Set<number>(req.body.message_ids.map(Number).filter((id: number) => Number.isInteger(id) && id > 0))
+      ).slice(0, 100)
+    : [];
+  if (rawIds.length === 0) {
+    res.status(400).json({ detail: 'Выберите хотя бы одно сообщение для пересылки' });
+    return;
+  }
+
+  const sourceMsgs = rawIds
+    .map((id) => db.messages.get(id))
+    .filter((m): m is MessageRecord => Boolean(m && m.chat_id === chatId && !m.is_deleted))
+    .sort((a, b) => a.id - b.id);
+
+  if (sourceMsgs.length === 0) {
+    res.status(404).json({ detail: 'Сообщения для пересылки не найдены' });
+    return;
+  }
+
+  try {
+    const created = sourceMsgs.map((sourceMsg) => {
+      const origSender = db.users.get(sourceMsg.sender_id);
+      const origName = origSender?.display_name || origSender?.username || `#${sourceMsg.sender_id}`;
+      const forwardedBody = `↪ Переслано от ${origName}:\n${sourceMsg.body}`.slice(0, MAX_MESSAGE_LENGTH);
+      return createChatMessage({
+        chatId: targetChatId,
+        userId,
+        body: forwardedBody,
+        msgType: sourceMsg.file_id ? sourceMsg.msg_type : 'text',
+        fileId: sourceMsg.file_id,
+        forwardedFrom: sourceMsg.id,
+        allowForwardedFile: true,
+        voiceDurationSec: sourceMsg.voice_duration_sec ?? null,
+      });
+    });
+    logAction(userId, 'messages_bulk_forwarded', `from=${chatId} to=${targetChatId} count=${created.length}`, req.ip || '');
+    res.json({ forwarded: created, count: created.length });
+  } catch (err) {
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка пересылки сообщений' });
+  }
+});
+
 chatRouter.put('/:chat_id/messages/:message_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
   if (!ensureChatMember(chatId, userId, res)) return;
+  const chat = db.chats.get(chatId);
+  if (!canPostInChat(chat, userId)) {
+    res.status(403).json({ detail: 'В канале могут публиковать только администраторы' });
+    return;
+  }
 
   const msg = db.messages.get(messageId);
   if (!msg || msg.chat_id !== chatId || msg.sender_id !== userId || msg.is_deleted) {
@@ -1135,17 +1668,69 @@ chatRouter.delete('/:chat_id/messages/:message_id', requireUser, (req: Authentic
   msg.body = '';
   syncMessage(msg);
   const chat = db.chats.get(chatId);
-  if (chat && chat.pinned_message_id === messageId) {
-    chat.pinned_message_id = null;
-    chat.updated_at = nowIso();
-    syncChat(chat);
-    broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, pinned_message_id: null, pinned_message: null }, 0);
+  if (chat) {
+    const hadPin =
+      chat.pinned_message_id === messageId ||
+      (Array.isArray(chat.pinned_message_ids) && chat.pinned_message_ids.includes(messageId));
+    if (hadPin) {
+      const nextPinnedIds = setChatPinnedIds(chat, getChatPinnedIds(chat));
+      chat.updated_at = nowIso();
+      syncChat(chat);
+      const pinnedMessages = buildPinnedMessagesList(chat);
+      broadcastChat(
+        chatId,
+        {
+          event: 'chat_pinned',
+          chat_id: chatId,
+          pinned_message_id: chat.pinned_message_id ?? null,
+          pinned_message_ids: nextPinnedIds,
+          pinned_message: pinnedMessages[0] ?? null,
+          pinned_messages: pinnedMessages,
+        },
+        0
+      );
+    }
   }
   invalidateChatCache(chatId);
   broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
   schedulePersistenceFlush();
   logAction(userId, 'message_deleted', `chat_id=${chatId} message_id=${messageId}`, req.ip || '');
   res.json({ message: 'Сообщение удалено' });
+});
+
+chatRouter.get('/:chat_id/messages/:message_id/readers', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const messageId = Number(req.params.message_id);
+  const userId = req.userId!;
+  if (!ensureChatMember(chatId, userId, res)) return;
+
+  const msg = db.messages.get(messageId);
+  if (!msg || msg.chat_id !== chatId || msg.is_deleted) {
+    res.status(404).json({ detail: 'Сообщение не найдено' });
+    return;
+  }
+
+  const members = getChatMembers(chatId);
+  const readers = members
+    .filter((m) => m.user_id !== msg.sender_id && Boolean(m.last_read_at && m.last_read_at >= msg.created_at))
+    .map((m) => {
+      const u = db.users.get(m.user_id);
+      return {
+        user_id: m.user_id,
+        username: u?.username || '',
+        display_name: u?.display_name || null,
+        avatar_path: u?.avatar_path || null,
+        role: m.role,
+        read_at: m.last_read_at!,
+      };
+    })
+    .sort((a, b) => b.read_at.localeCompare(a.read_at));
+
+  res.json({
+    message_id: messageId,
+    readers,
+    total_members: members.length,
+  });
 });
 
 chatRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -1173,15 +1758,29 @@ chatRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedReque
     }
   }
   const member = getChatMember(chatId, userId);
+  let memberReadAdvanced = false;
+  const effectiveLastRead = maxMsgCreatedAt && maxMsgCreatedAt > now ? maxMsgCreatedAt : now;
   if (member) {
-    const effectiveLastRead = maxMsgCreatedAt && maxMsgCreatedAt > now ? maxMsgCreatedAt : now;
-    member.last_read_at = effectiveLastRead;
+    if (!member.last_read_at || effectiveLastRead > member.last_read_at) {
+      member.last_read_at = effectiveLastRead;
+      memberReadAdvanced = true;
+    }
     syncChatMember(member);
     invalidateChatCache(chatId);
     schedulePersistenceFlush();
   }
-  if (marked > 0) {
-    broadcastChat(chatId, { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: ids }, userId);
+  if (marked > 0 || memberReadAdvanced) {
+    broadcastChat(
+      chatId,
+      {
+        event: 'messages_read',
+        chat_id: chatId,
+        reader_id: userId,
+        message_ids: ids,
+        last_read_at: member?.last_read_at || effectiveLastRead,
+      },
+      userId
+    );
   }
   res.json({ marked });
 });
@@ -1191,6 +1790,7 @@ chatRouter.post('/:chat_id/typing', requireUser, (req: AuthenticatedRequest, res
   const userId = req.userId!;
   if (!ensureChatMember(chatId, userId, res)) return;
   const sender = db.users.get(userId);
+  const activity = req.body?.activity === 'recording_voice' ? 'recording_voice' : 'typing';
   broadcastChat(
     chatId,
     {
@@ -1198,6 +1798,7 @@ chatRouter.post('/:chat_id/typing', requireUser, (req: AuthenticatedRequest, res
       chat_id: chatId,
       user_id: userId,
       username: sender ? sender.display_name || sender.username : '',
+      activity,
     },
     userId
   );
@@ -1292,4 +1893,189 @@ chatRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: Aut
     }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка пересылки сообщения' });
   }
+});
+
+inviteRouter.get('/:token', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const token = String(req.params.token || '').trim();
+  if (!isValidInviteTokenSyntax(token)) {
+    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+    return;
+  }
+  const chat = findChatByInviteToken(token);
+  if (!chat || chat.kind === 'direct' || chat.is_archived) {
+    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+    return;
+  }
+  res.json({
+    chat: sanitizeChatPublic(chat),
+    member_count: getChatMembers(chat.id).length,
+    already_member: isChatMember(chat.id, req.userId!),
+  });
+});
+
+inviteRouter.post('/:token/join', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
+  const token = String(req.params.token || '').trim();
+  if (!isValidInviteTokenSyntax(token)) {
+    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+    return;
+  }
+  const chat = findChatByInviteToken(token);
+  if (!chat || chat.kind === 'direct' || chat.is_archived) {
+    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+    return;
+  }
+
+  const already = isChatMember(chat.id, userId);
+  if (!already) {
+    const now = nowIso();
+    const member: ChatMemberRecord = {
+      chat_id: chat.id,
+      user_id: userId,
+      role: 'member',
+      joined_at: now,
+      last_read_at: null,
+    };
+    addChatMember(member);
+    syncChatMember(member);
+    invalidateChatCache(chat.id);
+    schedulePersistenceFlush(true);
+    logAction(userId, 'chat_joined_by_invite', `chat_id=${chat.id}`, req.ip || '');
+    dispatchWebhook('member_added', { chat_id: chat.id, user_id: userId, via: 'invite' });
+  }
+
+  res.json({
+    joined: !already,
+    already_member: already,
+    chat: sanitizeChatPublic(chat),
+  });
+});
+
+searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const userId = req.userId!;
+  const rawQuery = String(req.query.q || req.query.query || '').trim();
+  const query = sanitizeText(rawQuery).slice(0, 120);
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit || 20)));
+  if (!query) {
+    res.json({ query: '', chats: [], messages: [], users: [] });
+    return;
+  }
+
+  const qLower = query.toLowerCase();
+  const accessibleChatIds: number[] = [];
+  const matchedChats: Array<{
+    id: number;
+    kind: string;
+    title: string | null;
+    topic: string | null;
+    avatar_path: string | null;
+    is_saved: boolean;
+    member_count: number;
+    is_pinned: number;
+  }> = [];
+
+  for (const cid of getUserChatIds(userId)) {
+    const c = db.chats.get(cid);
+    if (!c || c.is_archived) continue;
+    accessibleChatIds.push(cid);
+    const membersList = getChatMembers(cid);
+    const peerUser =
+      c.kind === 'direct'
+        ? db.users.get((membersList.find((m) => m.user_id !== userId) || membersList[0])?.user_id || 0)
+        : undefined;
+    const haystack = [c.title, c.topic, c.description, peerUser?.username, peerUser?.display_name]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    if (haystack.includes(qLower)) {
+      const me = getChatMember(cid, userId);
+      matchedChats.push({
+        id: c.id,
+        kind: c.kind,
+        title: c.title,
+        topic: c.topic,
+        avatar_path: c.kind === 'direct' ? (peerUser?.avatar_path || null) : (c.avatar_path || null),
+        is_saved: isSavedMessagesChat(c, membersList, userId),
+        member_count: membersList.length,
+        is_pinned: me?.is_pinned || 0,
+      });
+    }
+  }
+  matchedChats.sort((a, b) => b.is_pinned - a.is_pinned || b.id - a.id);
+
+  const matchedMsgMap = new Map<number, MessageRecord>();
+  const accessibleSet = new Set(accessibleChatIds);
+
+  if (isDbPersistenceActive() && accessibleChatIds.length > 0) {
+    const dbMsgIds = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
+    for (const id of dbMsgIds) {
+      const m = db.messages.get(id);
+      if (m && !m.is_deleted && accessibleSet.has(m.chat_id)) {
+        matchedMsgMap.set(m.id, m);
+      }
+    }
+  }
+
+  for (const cid of accessibleChatIds) {
+    const list = getChatMessages(cid);
+    for (let i = list.length - 1; i >= 0; i--) {
+      const m = list[i];
+      if (m.is_deleted) continue;
+      if (m.body.toLowerCase().includes(qLower)) {
+        matchedMsgMap.set(m.id, m);
+      }
+    }
+  }
+
+  const matchedMessages = Array.from(matchedMsgMap.values())
+    .sort((a, b) => b.id - a.id)
+    .slice(0, limit)
+    .map((m) => {
+      const chat = db.chats.get(m.chat_id);
+      const sender = db.users.get(m.sender_id);
+      return {
+        id: m.id,
+        chat_id: m.chat_id,
+        chat_title: chat?.title || `Чат #${m.chat_id}`,
+        sender_id: m.sender_id,
+        sender_username: sender ? sender.display_name || sender.username : null,
+        body: m.body.slice(0, 220),
+        msg_type: m.msg_type,
+        created_at: m.created_at,
+      };
+    });
+
+  const viewerIsAdmin = isSystemAdmin(userId);
+  const matchedUsers: Array<{
+    id: number;
+    username: string;
+    display_name: string | null;
+    avatar_path: string | null;
+    role: string;
+    is_online: number | null;
+  }> = [];
+  for (const u of db.users.values()) {
+    if (!u.is_active) continue;
+    const uname = (u.username || '').toLowerCase();
+    const dname = (u.display_name || '').toLowerCase();
+    if (!uname.includes(qLower) && !dname.includes(qLower)) continue;
+    const canSeePresence = u.id === userId || viewerIsAdmin || Boolean(u.privacy_online_visible);
+    const p = db.presence.get(u.id);
+    matchedUsers.push({
+      id: u.id,
+      username: u.username,
+      display_name: u.display_name,
+      avatar_path: u.avatar_path || null,
+      role: u.role,
+      is_online: canSeePresence ? (p?.is_online || 0) : null,
+    });
+    if (matchedUsers.length >= 15) break;
+  }
+
+  res.json({
+    query,
+    chats: matchedChats.slice(0, limit),
+    messages: matchedMessages,
+    users: matchedUsers,
+  });
 });

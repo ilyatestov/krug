@@ -489,7 +489,7 @@ describe('Block 8: Shared Redis Sessions, SMTP Retries, File Quotas/Retention, O
     assert.deepEqual(readOfflineQueue(storage, 7), []);
 
     const swContent = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'frontend/sw.js'), 'utf-8');
-    assert.match(swContent, /krug-shell-v[3-9]\d*/);
+    assert.match(swContent, /krug-shell-v(?:1\d+|[3-9]\d*)/);
     assert.ok(swContent.includes("addEventListener('push'"));
   });
 

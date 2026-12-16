@@ -71,6 +71,8 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
 
     const manifest = fs.readFileSync(path.join(androidDir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
     assert.ok(manifest.includes('android.permission.INTERNET'));
+    assert.ok(manifest.includes('android.permission.RECORD_AUDIO'));
+    assert.ok(manifest.includes('android.hardware.microphone'));
     assert.ok(manifest.includes('android:usesCleartextTraffic="true"'));
     assert.ok(manifest.includes('android.intent.action.MAIN'));
 
@@ -82,6 +84,9 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(javaSrc.includes('setDomStorageEnabled(true)'));
     assert.ok(javaSrc.includes('CookieManager.getInstance()'));
     assert.ok(javaSrc.includes('onShowFileChooser'));
+    assert.ok(javaSrc.includes('onPermissionRequest'));
+    assert.ok(javaSrc.includes('isTrustedServerOrigin'));
+    assert.ok(javaSrc.includes('Manifest.permission.RECORD_AUDIO'));
     assert.ok(javaSrc.includes('addJavascriptInterface(new KrugAndroidBridge(), "KrugAndroid")'));
     assert.ok(javaSrc.includes('saveBase64File'));
     assert.ok(javaSrc.includes('openServerSettings'));

@@ -1,37 +1,153 @@
 import {
+  buildSearchSnippet,
   filterChatsLocally,
+  formatBytes,
   formatLastSeen,
+  formatVoiceDuration,
   getAvatarInitials,
   getAvatarTone,
+  getCompactModePreference,
+  isSafeHttpUrl,
+  setCompactModePreference,
 } from '/format.js';
 
-export function createAvatarElement(label, seed, small = false) {
+export function applyAvatarElement(el, avatarPath, label, seed, fetchAvatarUrl) {
+  if (!el) return;
+  const isSm = el.classList.contains('sm');
+  const isLg = el.classList.contains('lg');
+  const isHidden = el.classList.contains('hidden');
+  el.className = `avatar${isSm ? ' sm' : ''}${isLg ? ' lg' : ''} tone-${getAvatarTone(seed ?? label)}${isHidden ? ' hidden' : ''}`;
+  const cleanPath = avatarPath ? String(avatarPath) : '';
+  el.dataset.avatarPath = cleanPath;
+  el.textContent = getAvatarInitials(label);
+
+  if (cleanPath && typeof fetchAvatarUrl === 'function') {
+    Promise.resolve(fetchAvatarUrl(cleanPath))
+      .then((blobUrl) => {
+        if (!blobUrl || el.dataset.avatarPath !== cleanPath) return;
+        const img = document.createElement('img');
+        img.className = 'avatar-img';
+        img.src = blobUrl;
+        img.alt = '';
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', () => {
+          if (el.dataset.avatarPath === cleanPath) {
+            el.textContent = getAvatarInitials(label);
+          }
+        });
+        el.textContent = '';
+        el.appendChild(img);
+      })
+      .catch(() => {});
+  }
+}
+
+export function createAvatarElement(label, seed, small = false, avatarPath = null, fetchAvatarUrl = null) {
   const av = document.createElement('span');
   av.className = `avatar${small ? ' sm' : ''} tone-${getAvatarTone(seed ?? label)}`;
-  av.textContent = getAvatarInitials(label);
   av.setAttribute('aria-hidden', 'true');
+  applyAvatarElement(av, avatarPath, label, seed, fetchAvatarUrl);
   return av;
 }
 
-export function openQuickSwitcherModal({ chats, openModal, closeModal, onSelectChat }) {
-  openModal('Быстрый переход к чату', (body) => {
+export function openQuickSwitcherModal({
+  chats,
+  api,
+  currentUser,
+  fetchAvatarUrl,
+  openModal,
+  closeModal,
+  showToast,
+  onSelectChat,
+  onJumpToMessage,
+  onOpenDirectChat,
+}) {
+  openModal('Поиск и быстрый переход', (body) => {
     const stack = document.createElement('div');
     stack.className = 'stack';
 
     const input = document.createElement('input');
-    input.placeholder = 'Введите название или тему чата…';
-    input.setAttribute('aria-label', 'Фильтр чатов');
+    input.placeholder = 'Поиск по чатам, сообщениям и людям…';
+    input.setAttribute('aria-label', 'Глобальный поиск');
+
+    const statusLine = document.createElement('div');
+    statusLine.className = 'muted-text hidden';
 
     const listEl = document.createElement('div');
     listEl.className = 'stack';
-    listEl.style.maxHeight = '45dvh';
+    listEl.style.maxHeight = '52dvh';
     listEl.style.overflowY = 'auto';
 
     let activeIdx = 0;
-    let filtered = filterChatsLocally(chats, '');
+    let actionButtons = [];
+    let debounceTimer = null;
+    let searchSeq = 0;
+    let closed = false;
 
-    const renderList = () => {
+    const syncActiveButtons = () => {
+      if (actionButtons.length === 0) return;
+      if (activeIdx >= actionButtons.length) activeIdx = 0;
+      if (activeIdx < 0) activeIdx = actionButtons.length - 1;
+      actionButtons.forEach((btn, idx) => {
+        btn.classList.toggle('active', idx === activeIdx);
+      });
+      actionButtons[activeIdx]?.scrollIntoView({ block: 'nearest' });
+    };
+
+    const makeSectionTitle = (text) => {
+      const h = document.createElement('div');
+      h.className = 'search-section-title';
+      h.textContent = text;
+      return h;
+    };
+
+    const renderChatButtons = (items) => {
+      for (const item of items) {
+        const c = item.chat || item;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'secondary search-result-btn';
+
+        const avPath = item.direct_peer?.avatar_path || c.avatar_path || null;
+        const left = document.createElement('span');
+        left.className = 'row';
+        left.style.minWidth = '0';
+        left.append(createAvatarElement(c.title || `#${c.id}`, c.id, true, avPath, fetchAvatarUrl));
+        const name = document.createElement('span');
+        name.className = 'search-result-title';
+        name.textContent = c.title || `Чат #${c.id}`;
+        left.appendChild(name);
+
+        const right = document.createElement('span');
+        right.className = 'tabular-nums search-result-meta';
+        const isSaved = Boolean(item.is_saved || c.is_saved);
+        const kindLabel = isSaved
+          ? 'Заметки'
+          : c.kind === 'direct'
+            ? 'Личный'
+            : c.kind === 'channel'
+              ? 'Канал'
+              : c.kind === 'topic'
+                ? 'Тема'
+                : 'Группа';
+        right.textContent = c.topic || kindLabel;
+
+        btn.append(left, right);
+        btn.addEventListener('click', () => {
+          closed = true;
+          closeModal();
+          onSelectChat(c.id);
+        });
+        actionButtons.push(btn);
+        listEl.appendChild(btn);
+      }
+    };
+
+    const renderLocalOnly = (query) => {
       listEl.innerHTML = '';
+      actionButtons = [];
+      activeIdx = 0;
+      const filtered = filterChatsLocally(chats, query);
       if (filtered.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'card-item muted-text';
@@ -39,63 +155,164 @@ export function openQuickSwitcherModal({ chats, openModal, closeModal, onSelectC
         listEl.appendChild(empty);
         return;
       }
-      if (activeIdx >= filtered.length) activeIdx = 0;
-      filtered.forEach((item, idx) => {
-        const c = item.chat;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = idx === activeIdx ? '' : 'secondary';
-        btn.style.justifyContent = 'space-between';
-        btn.style.width = '100%';
-
-        const left = document.createElement('span');
-        left.className = 'row';
-        left.append(createAvatarElement(c.title || `#${c.id}`, c.id, true));
-        const name = document.createElement('span');
-        name.textContent = c.title || `Чат #${c.id}`;
-        left.appendChild(name);
-
-        const right = document.createElement('span');
-        right.className = 'tabular-nums';
-        right.style.fontSize = '0.76rem';
-        right.style.opacity = '0.8';
-        const kindLabel = c.kind === 'direct' ? 'Личный' : c.kind === 'topic' ? 'Тема' : 'Группа';
-        right.textContent = c.topic || kindLabel;
-
-        btn.append(left, right);
-        btn.addEventListener('click', () => {
-          closeModal();
-          onSelectChat(c.id);
-        });
-        listEl.appendChild(btn);
-      });
+      renderChatButtons(filtered);
+      syncActiveButtons();
     };
 
-    input.addEventListener('input', () => {
-      filtered = filterChatsLocally(chats, input.value);
+    const renderGlobalResults = (data, query) => {
+      if (closed) return;
+      listEl.innerHTML = '';
+      actionButtons = [];
       activeIdx = 0;
-      renderList();
-    });
+
+      const chatRows = Array.isArray(data?.chats) ? data.chats : [];
+      const msgRows = Array.isArray(data?.messages) ? data.messages : [];
+      const userRows = Array.isArray(data?.users) ? data.users : [];
+
+      if (chatRows.length > 0) {
+        listEl.appendChild(makeSectionTitle(`Чаты (${chatRows.length})`));
+        renderChatButtons(chatRows);
+      }
+
+      if (msgRows.length > 0) {
+        listEl.appendChild(makeSectionTitle(`Сообщения (${msgRows.length})`));
+        for (const m of msgRows) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'secondary search-result-btn search-result-msg';
+
+          const top = document.createElement('div');
+          top.className = 'search-result-top';
+          const chatLbl = document.createElement('span');
+          chatLbl.className = 'search-result-title';
+          chatLbl.textContent = m.chat_title || `Чат #${m.chat_id}`;
+          const senderLbl = document.createElement('span');
+          senderLbl.className = 'search-result-meta';
+          senderLbl.textContent = m.sender_username ? `@${m.sender_username}` : '';
+          top.append(chatLbl, senderLbl);
+
+          const snippet = document.createElement('div');
+          snippet.className = 'search-result-snippet';
+          snippet.textContent = buildSearchSnippet(m.body, query, 130);
+
+          btn.append(top, snippet);
+          btn.addEventListener('click', () => {
+            closed = true;
+            closeModal();
+            if (typeof onJumpToMessage === 'function') {
+              void onJumpToMessage(m.chat_id, m.id);
+            } else {
+              onSelectChat(m.chat_id);
+            }
+          });
+          actionButtons.push(btn);
+          listEl.appendChild(btn);
+        }
+      }
+
+      if (userRows.length > 0) {
+        listEl.appendChild(makeSectionTitle(`Люди (${userRows.length})`));
+        for (const u of userRows) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'secondary search-result-btn';
+
+          const label = u.display_name || u.username;
+          const left = document.createElement('span');
+          left.className = 'row';
+          left.style.minWidth = '0';
+          left.append(createAvatarElement(label, u.id, true, u.avatar_path || null, fetchAvatarUrl));
+          const name = document.createElement('span');
+          name.className = 'search-result-title';
+          name.textContent = label;
+          left.appendChild(name);
+
+          const right = document.createElement('span');
+          right.className = 'search-result-meta';
+          right.textContent = `@${u.username}`;
+
+          btn.append(left, right);
+          btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            try {
+              const isSelf = currentUser && Number(currentUser.id) === Number(u.id);
+              const chat = await api(isSelf ? '/chats/saved' : '/chats/direct', {
+                method: 'POST',
+                body: JSON.stringify(isSelf ? {} : { user_id: u.id }),
+              });
+              closed = true;
+              closeModal();
+              if (typeof onOpenDirectChat === 'function') {
+                await onOpenDirectChat(chat.id);
+              } else {
+                onSelectChat(chat.id);
+              }
+            } catch (err) {
+              btn.disabled = false;
+              if (typeof showToast === 'function') {
+                showToast(err?.message || 'Не удалось открыть чат с пользователем');
+              }
+            }
+          });
+          actionButtons.push(btn);
+          listEl.appendChild(btn);
+        }
+      }
+
+      if (actionButtons.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'card-item muted-text';
+        empty.textContent = 'По вашему запросу ничего не найдено';
+        listEl.appendChild(empty);
+      } else {
+        syncActiveButtons();
+      }
+    };
+
+    const runSearch = () => {
+      const query = input.value.trim();
+      clearTimeout(debounceTimer);
+      if (!query || typeof api !== 'function') {
+        statusLine.classList.add('hidden');
+        renderLocalOnly(query);
+        return;
+      }
+      renderLocalOnly(query);
+      const seq = ++searchSeq;
+      statusLine.textContent = 'Ищем по сообщениям и пользователям…';
+      statusLine.classList.remove('hidden');
+      debounceTimer = setTimeout(async () => {
+        try {
+          const data = await api(`/search?q=${encodeURIComponent(query)}&limit=12`);
+          if (closed || seq !== searchSeq) return;
+          statusLine.classList.add('hidden');
+          renderGlobalResults(data, query);
+        } catch {
+          if (closed || seq !== searchSeq) return;
+          statusLine.classList.add('hidden');
+        }
+      }, 180);
+    };
+
+    input.addEventListener('input', runSearch);
 
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' && filtered.length > 0) {
+      if (e.key === 'ArrowDown' && actionButtons.length > 0) {
         e.preventDefault();
-        activeIdx = (activeIdx + 1) % filtered.length;
-        renderList();
-      } else if (e.key === 'ArrowUp' && filtered.length > 0) {
+        activeIdx = (activeIdx + 1) % actionButtons.length;
+        syncActiveButtons();
+      } else if (e.key === 'ArrowUp' && actionButtons.length > 0) {
         e.preventDefault();
-        activeIdx = (activeIdx - 1 + filtered.length) % filtered.length;
-        renderList();
-      } else if (e.key === 'Enter' && filtered[activeIdx]) {
+        activeIdx = (activeIdx - 1 + actionButtons.length) % actionButtons.length;
+        syncActiveButtons();
+      } else if (e.key === 'Enter' && actionButtons[activeIdx]) {
         e.preventDefault();
-        const picked = filtered[activeIdx].chat;
-        closeModal();
-        onSelectChat(picked.id);
+        actionButtons[activeIdx].click();
       }
     });
 
-    renderList();
-    stack.append(input, listEl);
+    renderLocalOnly('');
+    stack.append(input, statusLine, listEl);
     body.appendChild(stack);
     input.focus();
   });
@@ -147,6 +364,7 @@ export async function openUserProfileModal({
   userId,
   currentUser,
   api,
+  fetchAvatarUrl,
   openModal,
   closeModal,
   showToast,
@@ -162,7 +380,7 @@ export async function openUserProfileModal({
 
       const hero = document.createElement('div');
       hero.className = 'profile-card-hero';
-      const av = createAvatarElement(displayName, profile.id, false);
+      const av = createAvatarElement(displayName, profile.id, false, profile.avatar_path || null, fetchAvatarUrl);
       av.classList.add('lg');
 
       const heroText = document.createElement('div');
@@ -249,21 +467,32 @@ export async function openUserProfileModal({
 
 export function openForwardMessageModal({
   message,
+  messageIds,
   chats,
   currentChatId,
   api,
+  fetchAvatarUrl,
   openModal,
   closeModal,
   showToast,
   onForwarded,
 }) {
-  const targetOptions = chats.filter((item) => item.chat && !item.chat.is_archived);
-  openModal('Переслать сообщение', (body) => {
+  const bulkIds = Array.isArray(messageIds) && messageIds.length > 0 ? messageIds : null;
+  const isSavedTarget = (item) =>
+    Boolean(item?.is_saved || item?.chat?.is_saved || (item?.chat?.kind === 'direct' && item?.chat?.title === 'Избранное'));
+  const targetOptions = chats
+    .filter((item) => item.chat && !item.chat.is_archived)
+    .slice()
+    .sort((a, b) => Number(isSavedTarget(b)) - Number(isSavedTarget(a)));
+
+  openModal(bulkIds ? `Переслать сообщений: ${bulkIds.length}` : 'Переслать сообщение', (body) => {
     const stack = document.createElement('div');
     stack.className = 'stack';
     const preview = document.createElement('div');
     preview.className = 'card-item';
-    preview.textContent = message.body.slice(0, 140);
+    preview.textContent = bulkIds
+      ? `Выбрано сообщений: ${bulkIds.length}`
+      : (message?.body || '').slice(0, 140);
     stack.appendChild(preview);
 
     if (targetOptions.length === 0) {
@@ -274,24 +503,48 @@ export function openForwardMessageModal({
     } else {
       for (const item of targetOptions) {
         const c = item.chat;
+        const avPath = item.direct_peer?.avatar_path || c.avatar_path || null;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'secondary';
-        btn.style.justifyContent = 'flex-start';
-        btn.append(createAvatarElement(c.title || `#${c.id}`, c.id, true));
+        btn.style.justifyContent = 'space-between';
+        const left = document.createElement('span');
+        left.className = 'row';
+        left.append(createAvatarElement(c.title || `#${c.id}`, c.id, true, avPath, fetchAvatarUrl));
         const label = document.createElement('span');
         label.textContent = c.title || `Чат #${c.id}`;
-        btn.appendChild(label);
+        left.appendChild(label);
+        btn.appendChild(left);
+        if (isSavedTarget(item)) {
+          const hint = document.createElement('span');
+          hint.className = 'muted-text';
+          hint.textContent = 'Заметки';
+          btn.appendChild(hint);
+        } else if (c.kind === 'channel') {
+          const hint = document.createElement('span');
+          hint.className = 'muted-text';
+          hint.textContent = 'Канал';
+          btn.appendChild(hint);
+        }
         btn.addEventListener('click', async () => {
+          btn.disabled = true;
           try {
-            await api(`/chats/${currentChatId}/messages/${message.id}/forward`, {
-              method: 'POST',
-              body: JSON.stringify({ target_chat_id: c.id }),
-            });
+            if (bulkIds) {
+              await api(`/chats/${currentChatId}/messages/bulk-forward`, {
+                method: 'POST',
+                body: JSON.stringify({ target_chat_id: c.id, message_ids: bulkIds }),
+              });
+            } else {
+              await api(`/chats/${currentChatId}/messages/${message.id}/forward`, {
+                method: 'POST',
+                body: JSON.stringify({ target_chat_id: c.id }),
+              });
+            }
             closeModal();
             showToast(`Переслано в «${c.title || '#' + c.id}»`);
             onForwarded(c.id);
           } catch (err) {
+            btn.disabled = false;
             showToast(err?.message || 'Не удалось переслать сообщение');
           }
         });
@@ -321,6 +574,7 @@ export function openNewChatModal({
       const kindSel = document.createElement('select');
       for (const [val, label] of [
         ['group', 'Групповой'],
+        ['channel', 'Канал (публикуют только админы)'],
         ['direct', 'Личный (Direct)'],
         ['topic', 'Тематический'],
       ]) {
@@ -399,6 +653,7 @@ export async function openMembersModal({
   currentChatId,
   currentChatInfo,
   api,
+  fetchAvatarUrl,
   openModal,
   closeModal,
   showToast,
@@ -421,7 +676,7 @@ export async function openMembersModal({
         const left = document.createElement('button');
         left.type = 'button';
         left.className = 'member-profile-trigger';
-        left.append(createAvatarElement(m.display_name || m.username, m.user_id, true));
+        left.append(createAvatarElement(m.display_name || m.username, m.user_id, true, m.avatar_path || null, fetchAvatarUrl));
         const info = document.createElement('span');
         const statusText = m.is_online ? ' · в сети' : m.last_seen_at ? ` · ${formatLastSeen(false, m.last_seen_at)}` : '';
         info.textContent = `${m.display_name || m.username} (${m.role})${statusText}`;
@@ -492,7 +747,9 @@ export async function openMembersModal({
 export function openChatSettingsModal({
   currentChatId,
   currentChatInfo,
+  currentUser,
   api,
+  fetchAvatarUrl,
   openModal,
   closeModal,
   showToast,
@@ -504,6 +761,91 @@ export function openChatSettingsModal({
   openModal('Настройки чата', (body) => {
     const stack = document.createElement('div');
     stack.className = 'stack';
+
+    const canEditChat =
+      currentChatInfo.kind !== 'direct' &&
+      ((currentUser && currentUser.role === 'admin') || ['owner', 'admin'].includes(currentChatInfo.my_role));
+
+    if (canEditChat) {
+      const avRow = document.createElement('div');
+      avRow.className = 'avatar-edit-row';
+      const avPreview = createAvatarElement(
+        currentChatInfo.title || `#${currentChatId}`,
+        currentChatId,
+        false,
+        currentChatInfo.avatar_path || null,
+        fetchAvatarUrl
+      );
+      avPreview.classList.add('lg');
+
+      const avRight = document.createElement('div');
+      avRight.className = 'stack';
+      const avLbl = document.createElement('div');
+      avLbl.className = 'muted-text';
+      avLbl.textContent = 'Аватарка чата (PNG/JPG/WebP, до 5 МБ)';
+      const avBtns = document.createElement('div');
+      avBtns.className = 'avatar-edit-actions';
+
+      const avInput = document.createElement('input');
+      avInput.type = 'file';
+      avInput.accept = 'image/png,image/jpeg,image/gif,image/webp';
+      avInput.className = 'hidden';
+
+      const uploadAvBtn = document.createElement('button');
+      uploadAvBtn.type = 'button';
+      uploadAvBtn.className = 'secondary sm';
+      uploadAvBtn.textContent = 'Загрузить фото';
+      uploadAvBtn.addEventListener('click', () => avInput.click());
+
+      const removeAvBtn = document.createElement('button');
+      removeAvBtn.type = 'button';
+      removeAvBtn.className = 'danger sm';
+      removeAvBtn.textContent = 'Удалить';
+      removeAvBtn.classList.toggle('hidden', !currentChatInfo.avatar_path);
+
+      avInput.addEventListener('change', async () => {
+        const file = avInput.files && avInput.files[0];
+        avInput.value = '';
+        if (!file) return;
+        uploadAvBtn.disabled = true;
+        try {
+          const fd = new FormData();
+          fd.append('avatar', file);
+          const res = await api(`/chats/${currentChatId}/avatar`, { method: 'POST', body: fd });
+          currentChatInfo.avatar_path = res.avatar_path;
+          applyAvatarElement(avPreview, res.avatar_path, currentChatInfo.title || `#${currentChatId}`, currentChatId, fetchAvatarUrl);
+          removeAvBtn.classList.remove('hidden');
+          showToast('Аватарка чата обновлена');
+          onSaved();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось обновить аватарку чата');
+        } finally {
+          uploadAvBtn.disabled = false;
+        }
+      });
+
+      removeAvBtn.addEventListener('click', async () => {
+        removeAvBtn.disabled = true;
+        try {
+          await api(`/chats/${currentChatId}/avatar`, { method: 'DELETE' });
+          currentChatInfo.avatar_path = null;
+          applyAvatarElement(avPreview, null, currentChatInfo.title || `#${currentChatId}`, currentChatId, fetchAvatarUrl);
+          removeAvBtn.classList.add('hidden');
+          showToast('Аватарка чата удалена');
+          onSaved();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось удалить аватарку чата');
+        } finally {
+          removeAvBtn.disabled = false;
+        }
+      });
+
+      avBtns.append(uploadAvBtn, removeAvBtn, avInput);
+      avRight.append(avLbl, avBtns);
+      avRow.append(avPreview, avRight);
+      stack.appendChild(avRow);
+    }
+
     const titleLbl = document.createElement('label');
     titleLbl.textContent = 'Название чата';
     const titleInp = document.createElement('input');
@@ -554,7 +896,198 @@ export function openChatSettingsModal({
         showToast(err?.message || 'Не удалось обновить статус архива');
       }
     });
-    stack.append(titleLbl, titleInp, topicLbl, topicInp, saveBtn, pinBtn, archBtn);
+    stack.append(titleLbl, titleInp, topicLbl, topicInp, saveBtn, pinBtn);
+
+    const canManageInvite = canEditChat;
+
+    if (canManageInvite) {
+      const inviteCard = document.createElement('div');
+      inviteCard.className = 'card-item stack';
+
+      const renderInviteSection = () => {
+        inviteCard.innerHTML = '';
+        const invTitle = document.createElement('b');
+        invTitle.textContent = 'Пригласительная ссылка';
+        inviteCard.appendChild(invTitle);
+
+        const token = currentChatInfo.invite_token;
+        if (token) {
+          const inviteUrl = `${window.location.origin}/?invite=${encodeURIComponent(token)}`;
+          const urlInput = document.createElement('input');
+          urlInput.readOnly = true;
+          urlInput.value = inviteUrl;
+          urlInput.setAttribute('aria-label', 'Ссылка-приглашение в чат');
+          urlInput.addEventListener('focus', () => urlInput.select());
+
+          const btnsRow = document.createElement('div');
+          btnsRow.className = 'invite-url-row';
+
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'sm';
+          copyBtn.textContent = 'Копировать';
+          copyBtn.addEventListener('click', async () => {
+            try {
+              await navigator.clipboard.writeText(inviteUrl);
+              showToast('Ссылка-приглашение скопирована');
+            } catch {
+              urlInput.select();
+              showToast('Выделите и скопируйте ссылку вручную');
+            }
+          });
+
+          const rotBtn = document.createElement('button');
+          rotBtn.type = 'button';
+          rotBtn.className = 'secondary sm';
+          rotBtn.textContent = 'Обновить';
+          rotBtn.addEventListener('click', async () => {
+            rotBtn.disabled = true;
+            try {
+              const res = await api(`/chats/${currentChatId}/invite`, {
+                method: 'POST',
+                body: JSON.stringify({ rotate: true }),
+              });
+              currentChatInfo.invite_token = res.invite_token;
+              renderInviteSection();
+              showToast('Выпущена новая ссылка (старая отозвана)');
+            } catch (err) {
+              rotBtn.disabled = false;
+              showToast(err?.message || 'Не удалось обновить ссылку');
+            }
+          });
+
+          const revBtn = document.createElement('button');
+          revBtn.type = 'button';
+          revBtn.className = 'danger sm';
+          revBtn.textContent = 'Отозвать';
+          revBtn.addEventListener('click', async () => {
+            revBtn.disabled = true;
+            try {
+              await api(`/chats/${currentChatId}/invite`, { method: 'DELETE' });
+              currentChatInfo.invite_token = null;
+              renderInviteSection();
+              showToast('Пригласительная ссылка отозвана');
+            } catch (err) {
+              revBtn.disabled = false;
+              showToast(err?.message || 'Не удалось отозвать ссылку');
+            }
+          });
+
+          btnsRow.append(copyBtn, rotBtn, revBtn);
+          inviteCard.append(urlInput, btnsRow);
+        } else {
+          const hint = document.createElement('div');
+          hint.className = 'muted-text';
+          hint.textContent = 'Создайте ссылку, чтобы любой участник с аккаунтом мог вступить в чат.';
+          const genBtn = document.createElement('button');
+          genBtn.type = 'button';
+          genBtn.className = 'secondary sm';
+          genBtn.textContent = 'Создать ссылку-приглашение';
+          genBtn.addEventListener('click', async () => {
+            genBtn.disabled = true;
+            try {
+              const res = await api(`/chats/${currentChatId}/invite`, {
+                method: 'POST',
+                body: JSON.stringify({}),
+              });
+              currentChatInfo.invite_token = res.invite_token;
+              renderInviteSection();
+              showToast('Ссылка-приглашение создана');
+            } catch (err) {
+              genBtn.disabled = false;
+              showToast(err?.message || 'Не удалось создать ссылку');
+            }
+          });
+          inviteCard.append(hint, genBtn);
+        }
+      };
+
+      renderInviteSection();
+      stack.appendChild(inviteCard);
+    }
+
+    stack.appendChild(archBtn);
+    body.appendChild(stack);
+  });
+}
+
+export function openInviteJoinModal({
+  token,
+  inviteInfo,
+  api,
+  fetchAvatarUrl,
+  openModal,
+  closeModal,
+  showToast,
+  onJoined,
+}) {
+  if (!inviteInfo || !inviteInfo.chat) return;
+  const chat = inviteInfo.chat;
+  const kindLabel =
+    chat.kind === 'channel'
+      ? 'Канал'
+      : chat.kind === 'topic'
+        ? 'Тематический чат'
+        : 'Групповой чат';
+  openModal('Приглашение в чат', (body) => {
+    const stack = document.createElement('div');
+    stack.className = 'stack';
+
+    const hero = document.createElement('div');
+    hero.className = 'profile-card-hero';
+    const av = createAvatarElement(chat.title || `#${chat.id}`, chat.id, false, chat.avatar_path || null, fetchAvatarUrl);
+    av.classList.add('lg');
+
+    const meta = document.createElement('div');
+    meta.className = 'profile-card-meta';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'profile-card-name';
+    titleEl.textContent = chat.title || `Чат #${chat.id}`;
+    const subEl = document.createElement('div');
+    subEl.className = 'muted-text tabular-nums';
+    subEl.textContent = `${kindLabel} · участников: ${inviteInfo.member_count || 1}`;
+    meta.append(titleEl, subEl);
+    hero.append(av, meta);
+    stack.appendChild(hero);
+
+    if (chat.topic) {
+      const topicCard = document.createElement('div');
+      topicCard.className = 'card-item';
+      topicCard.textContent = chat.topic;
+      stack.appendChild(topicCard);
+    }
+
+    const joinBtn = document.createElement('button');
+    joinBtn.type = 'button';
+    joinBtn.textContent = inviteInfo.already_member ? 'Открыть чат' : 'Присоединиться к чату';
+    joinBtn.addEventListener('click', async () => {
+      if (inviteInfo.already_member) {
+        closeModal();
+        await onJoined(chat.id);
+        return;
+      }
+      joinBtn.disabled = true;
+      try {
+        const res = await api(`/invites/${encodeURIComponent(token)}/join`, {
+          method: 'POST',
+          body: JSON.stringify({}),
+        });
+        closeModal();
+        showToast(`Вы присоединились к «${chat.title || '#' + chat.id}»`);
+        await onJoined(res?.chat?.id || chat.id);
+      } catch (err) {
+        joinBtn.disabled = false;
+        showToast(err?.message || 'Не удалось вступить в чат');
+      }
+    });
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'secondary';
+    cancelBtn.textContent = 'Отмена';
+    cancelBtn.addEventListener('click', closeModal);
+
+    stack.append(joinBtn, cancelBtn);
     body.appendChild(stack);
   });
 }
@@ -601,6 +1134,7 @@ export async function openProfileModal({
   currentUser,
   setCurrentUser,
   api,
+  fetchAvatarUrl,
   openModal,
   closeModal,
   showToast,
@@ -608,6 +1142,8 @@ export async function openProfileModal({
   initSession,
   hasAndroidSettings,
   onAndroidSettings,
+  onCompactChange,
+  onProfileUpdated,
 }) {
   try {
     const [me, sessData] = await Promise.all([api('/auth/me'), api('/auth/sessions')]);
@@ -616,13 +1152,80 @@ export async function openProfileModal({
       stack.className = 'stack';
 
       const headerRow = document.createElement('div');
-      headerRow.className = 'row';
-      headerRow.style.gap = '0.75rem';
-      headerRow.append(createAvatarElement(me.display_name || me.username, me.id, false));
+      headerRow.className = 'avatar-edit-row';
+      const avEl = createAvatarElement(me.display_name || me.username, me.id, false, me.avatar_path || null, fetchAvatarUrl);
+      avEl.classList.add('lg');
+
+      const avRight = document.createElement('div');
+      avRight.className = 'stack';
       const info = document.createElement('div');
       info.className = 'muted-text';
       info.textContent = `@${me.username} · роль: ${me.role} · 2FA: ${me.two_factor_enabled ? 'вкл' : 'выкл'}`;
-      headerRow.appendChild(info);
+
+      const avBtns = document.createElement('div');
+      avBtns.className = 'avatar-edit-actions';
+      const avFileInp = document.createElement('input');
+      avFileInp.type = 'file';
+      avFileInp.accept = 'image/png,image/jpeg,image/gif,image/webp';
+      avFileInp.className = 'hidden';
+      const uploadAvBtn = document.createElement('button');
+      uploadAvBtn.type = 'button';
+      uploadAvBtn.className = 'secondary sm';
+      uploadAvBtn.textContent = 'Загрузить аватарку';
+      uploadAvBtn.addEventListener('click', () => avFileInp.click());
+
+      const delAvBtn = document.createElement('button');
+      delAvBtn.type = 'button';
+      delAvBtn.className = 'danger sm';
+      delAvBtn.textContent = 'Удалить';
+      delAvBtn.classList.toggle('hidden', !me.avatar_path);
+
+      avFileInp.addEventListener('change', async () => {
+        const file = avFileInp.files && avFileInp.files[0];
+        avFileInp.value = '';
+        if (!file) return;
+        uploadAvBtn.disabled = true;
+        try {
+          const fd = new FormData();
+          fd.append('avatar', file);
+          const res = await api('/users/me/avatar', { method: 'POST', body: fd });
+          me.avatar_path = res.avatar_path;
+          if (currentUser) {
+            setCurrentUser({ ...currentUser, avatar_path: res.avatar_path });
+          }
+          applyAvatarElement(avEl, res.avatar_path, me.display_name || me.username, me.id, fetchAvatarUrl);
+          delAvBtn.classList.remove('hidden');
+          showToast('Аватарка профиля обновлена');
+          if (typeof onProfileUpdated === 'function') onProfileUpdated();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось обновить аватарку');
+        } finally {
+          uploadAvBtn.disabled = false;
+        }
+      });
+
+      delAvBtn.addEventListener('click', async () => {
+        delAvBtn.disabled = true;
+        try {
+          await api('/users/me/avatar', { method: 'DELETE' });
+          me.avatar_path = null;
+          if (currentUser) {
+            setCurrentUser({ ...currentUser, avatar_path: null });
+          }
+          applyAvatarElement(avEl, null, me.display_name || me.username, me.id, fetchAvatarUrl);
+          delAvBtn.classList.add('hidden');
+          showToast('Аватарка профиля удалена');
+          if (typeof onProfileUpdated === 'function') onProfileUpdated();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось удалить аватарку');
+        } finally {
+          delAvBtn.disabled = false;
+        }
+      });
+
+      avBtns.append(uploadAvBtn, delAvBtn, avFileInp);
+      avRight.append(info, avBtns);
+      headerRow.append(avEl, avRight);
 
       const nameInp = document.createElement('input');
       nameInp.placeholder = 'Отображаемое имя';
@@ -660,6 +1263,20 @@ export async function openProfileModal({
       showEmailLbl.className = 'row';
       showEmailLbl.style.margin = '0.2rem 0';
       showEmailLbl.append(showEmailChk, document.createTextNode('Показывать Email другим участникам в профиле'));
+
+      const compactChk = document.createElement('input');
+      compactChk.type = 'checkbox';
+      compactChk.style.width = 'auto';
+      compactChk.checked = getCompactModePreference(localStorage);
+      compactChk.addEventListener('change', () => {
+        const active = setCompactModePreference(localStorage, compactChk.checked);
+        document.body.classList.toggle('compact-feed', active);
+        if (typeof onCompactChange === 'function') onCompactChange(active);
+      });
+      const compactLbl = document.createElement('label');
+      compactLbl.className = 'row';
+      compactLbl.style.margin = '0.2rem 0';
+      compactLbl.append(compactChk, document.createTextNode('Компактный режим ленты сообщений'));
 
       const saveBtn = document.createElement('button');
       saveBtn.type = 'button';
@@ -792,7 +1409,7 @@ export async function openProfileModal({
       });
       pushRow.append(pushEnBtn, pushTestBtn);
 
-      stack.append(headerRow, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, showEmailLbl, saveBtn, tfaBtn, pushRow);
+      stack.append(headerRow, nameInp, bioInp, emailInp, notifyLbl, onlineLbl, showEmailLbl, compactLbl, saveBtn, tfaBtn, pushRow);
 
       if (me.can_claim_admin && me.role !== 'admin') {
         const claimBtn = document.createElement('button');
@@ -1203,4 +1820,399 @@ export function openCreatePollModal({
     qInput.focus();
   });
 }
+
+export function openAttachmentCaptionModal({
+  file,
+  previewUrl,
+  initialCaption = '',
+  openModal,
+  closeModal,
+  onSubmit,
+}) {
+  if (!file) return;
+  const cleanup = () => {
+    if (previewUrl) {
+      try {
+        URL.revokeObjectURL(previewUrl);
+      } catch {}
+    }
+  };
+  let submitted = false;
+  openModal('Отправить вложение', (body) => {
+    const stack = document.createElement('div');
+    stack.className = 'stack';
+
+    if (previewUrl) {
+      const img = document.createElement('img');
+      img.className = 'caption-preview-img';
+      img.src = previewUrl;
+      img.alt = file.name || 'Предпросмотр';
+      stack.appendChild(img);
+    }
+
+    const fileCard = document.createElement('div');
+    fileCard.className = 'card-item tabular-nums';
+    fileCard.textContent = `${file.name} (${formatBytes(file.size)})`;
+    stack.appendChild(fileCard);
+
+    const capLbl = document.createElement('label');
+    capLbl.textContent = 'Подпись к файлу (необязательно)';
+    const capInp = document.createElement('textarea');
+    capInp.rows = 2;
+    capInp.maxLength = 2000;
+    capInp.placeholder = 'Добавьте комментарий или оставьте пустым…';
+    capInp.value = initialCaption;
+
+    const btns = document.createElement('div');
+    btns.className = 'row';
+    const sendBtn = document.createElement('button');
+    sendBtn.type = 'button';
+    sendBtn.style.flex = '1';
+    sendBtn.textContent = 'Отправить';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'secondary';
+    cancelBtn.textContent = 'Отмена';
+
+    const submit = () => {
+      if (submitted) return;
+      submitted = true;
+      const caption = capInp.value.trim();
+      closeModal();
+      cleanup();
+      onSubmit(caption);
+    };
+
+    sendBtn.addEventListener('click', submit);
+    cancelBtn.addEventListener('click', () => {
+      closeModal();
+      cleanup();
+    });
+    capInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submit();
+      }
+    });
+
+    btns.append(sendBtn, cancelBtn);
+    stack.append(capLbl, capInp, btns);
+    body.appendChild(stack);
+    capInp.focus();
+  });
+}
+
+export async function openSharedMediaModal({
+  chatId,
+  api,
+  fetchFileBlob,
+  thumbUrlCache,
+  formatTime,
+  openModal,
+  closeModal,
+  showToast,
+  onOpenLightbox,
+  onJumpToMessage,
+}) {
+  if (!chatId) return;
+  let activeTab = 'media';
+  try {
+    const initial = await api(`/chats/${chatId}/media?tab=all&limit=100`);
+    const counts = initial?.counts || { media: 0, files: 0, voice: 0, links: 0 };
+    const allItems = Array.isArray(initial?.items) ? initial.items : [];
+
+    openModal('Материалы чата', (body) => {
+      const stack = document.createElement('div');
+      stack.className = 'stack';
+
+      const tabsRow = document.createElement('div');
+      tabsRow.className = 'shared-media-tabs';
+      tabsRow.setAttribute('role', 'tablist');
+
+      const contentBox = document.createElement('div');
+      contentBox.className = 'stack';
+      contentBox.style.maxHeight = '54dvh';
+      contentBox.style.overflowY = 'auto';
+
+      const tabDefs = [
+        ['media', `Медиа (${counts.media || 0})`],
+        ['files', `Файлы (${counts.files || 0})`],
+        ['voice', `Голосовые (${counts.voice || 0})`],
+        ['links', `Ссылки (${counts.links || 0})`],
+      ];
+
+      const tabBtns = new Map();
+      const renderTab = () => {
+        for (const [key, b] of tabBtns.entries()) {
+          b.classList.toggle('secondary', key !== activeTab);
+        }
+        contentBox.innerHTML = '';
+        const list = allItems.filter((item) => item.kind === activeTab);
+        if (list.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'card-item muted-text';
+          empty.textContent = 'В этом разделе пока ничего нет';
+          contentBox.appendChild(empty);
+          return;
+        }
+
+        if (activeTab === 'media') {
+          const grid = document.createElement('div');
+          grid.className = 'shared-media-grid';
+          const slides = list
+            .filter((item) => item.file)
+            .map((item) => ({
+              file: item.file,
+              messageId: item.message_id,
+              caption: item.body || item.file.filename,
+            }));
+          list.forEach((item, idx) => {
+            if (!item.file) return;
+            const tile = document.createElement('button');
+            tile.type = 'button';
+            tile.className = 'shared-media-tile';
+            tile.setAttribute('aria-label', item.file.filename || 'Изображение');
+            const img = document.createElement('img');
+            img.alt = item.file.filename || '';
+            img.referrerPolicy = 'no-referrer';
+            const cached = thumbUrlCache.get(item.file.id);
+            if (cached) {
+              img.src = cached;
+            } else {
+              fetchFileBlob(item.file, true)
+                .then((blob) => {
+                  const url = URL.createObjectURL(blob);
+                  thumbUrlCache.set(item.file.id, url);
+                  img.src = url;
+                })
+                .catch(() => {});
+            }
+            tile.appendChild(img);
+            tile.addEventListener('click', () => {
+              closeModal();
+              if (typeof onOpenLightbox === 'function') {
+                onOpenLightbox(slides, idx);
+              }
+            });
+            grid.appendChild(tile);
+          });
+          contentBox.appendChild(grid);
+          return;
+        }
+
+        for (const item of list) {
+          const card = document.createElement('div');
+          card.className = 'card-item stack';
+
+          const top = document.createElement('div');
+          top.className = 'row tabular-nums';
+          top.style.justifyContent = 'space-between';
+          const meta = document.createElement('span');
+          meta.className = 'muted-text';
+          meta.textContent = `${item.sender_username || 'Участник'} · ${formatTime(item.created_at)}`;
+          const jumpBtn = document.createElement('button');
+          jumpBtn.type = 'button';
+          jumpBtn.className = 'secondary sm';
+          jumpBtn.textContent = 'Перейти';
+          jumpBtn.addEventListener('click', () => {
+            closeModal();
+            if (typeof onJumpToMessage === 'function') onJumpToMessage(item.message_id);
+          });
+          top.append(meta, jumpBtn);
+          card.appendChild(top);
+
+          if (item.kind === 'links' && item.url && isSafeHttpUrl(item.url)) {
+            const a = document.createElement('a');
+            a.className = 'md-link';
+            a.href = item.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.textContent = item.link_preview?.title ? `${item.link_preview.title} (${item.url})` : item.url;
+            card.appendChild(a);
+          } else if (item.kind === 'voice' && item.file) {
+            const info = document.createElement('div');
+            info.className = 'row';
+            info.style.justifyContent = 'space-between';
+            const lbl = document.createElement('span');
+            lbl.textContent = `Голосовое (${formatVoiceDuration(item.voice_duration_sec || 0)})`;
+            const dl = document.createElement('button');
+            dl.type = 'button';
+            dl.className = 'secondary sm';
+            dl.textContent = 'Слушать / Скачать';
+            dl.addEventListener('click', () => {
+              closeModal();
+              if (typeof onJumpToMessage === 'function') onJumpToMessage(item.message_id);
+            });
+            info.append(lbl, dl);
+            card.appendChild(info);
+          } else if (item.file) {
+            const info = document.createElement('div');
+            info.textContent = `${item.file.filename} (${formatBytes(item.file.size)})`;
+            card.appendChild(info);
+          }
+
+          contentBox.appendChild(card);
+        }
+      };
+
+      for (const [key, label] of tabDefs) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `sm${key !== activeTab ? ' secondary' : ''}`;
+        b.textContent = label;
+        b.addEventListener('click', () => {
+          activeTab = key;
+          renderTab();
+        });
+        tabBtns.set(key, b);
+        tabsRow.appendChild(b);
+      }
+
+      stack.append(tabsRow, contentBox);
+      body.appendChild(stack);
+      renderTab();
+    });
+  } catch (err) {
+    showToast(err?.message || 'Не удалось загрузить материалы чата');
+  }
+}
+
+export function openPinnedMessagesModal({
+  chatId,
+  pinnedMessages,
+  canUnpin,
+  api,
+  formatTime,
+  openModal,
+  closeModal,
+  showToast,
+  onJump,
+  onPinnedUpdated,
+}) {
+  const items = Array.isArray(pinnedMessages) ? [...pinnedMessages] : [];
+  openModal(`Закрепленные сообщения (${items.length})`, (body) => {
+    if (items.length === 0) {
+      body.textContent = 'Нет закрепленных сообщений';
+      return;
+    }
+    const stack = document.createElement('div');
+    stack.className = 'stack';
+    for (const p of items) {
+      const card = document.createElement('div');
+      card.className = 'card-item stack';
+
+      const head = document.createElement('div');
+      head.className = 'row tabular-nums';
+      head.style.justifyContent = 'space-between';
+      const who = document.createElement('span');
+      who.className = 'muted-text';
+      who.textContent = `${p.sender_username || 'Участник'} · ${formatTime(p.created_at)}`;
+      head.appendChild(who);
+
+      const txt = document.createElement('div');
+      txt.textContent = p.body;
+
+      const rowBtns = document.createElement('div');
+      rowBtns.className = 'row';
+      const jumpBtn = document.createElement('button');
+      jumpBtn.type = 'button';
+      jumpBtn.className = 'secondary sm';
+      jumpBtn.textContent = 'Перейти';
+      jumpBtn.addEventListener('click', () => {
+        closeModal();
+        onJump(p.id);
+      });
+      rowBtns.appendChild(jumpBtn);
+
+      if (canUnpin) {
+        const rmBtn = document.createElement('button');
+        rmBtn.type = 'button';
+        rmBtn.className = 'danger sm';
+        rmBtn.textContent = 'Открепить';
+        rmBtn.addEventListener('click', async () => {
+          rmBtn.disabled = true;
+          try {
+            const res = await api(`/chats/${chatId}/pin`, {
+              method: 'POST',
+              body: JSON.stringify({ message_id: p.id, action: 'unpin' }),
+            });
+            card.remove();
+            if (typeof onPinnedUpdated === 'function') onPinnedUpdated(res);
+            showToast('Сообщение откреплено');
+            if ((res.pinned_messages || []).length === 0) closeModal();
+          } catch (err) {
+            rmBtn.disabled = false;
+            showToast(err?.message || 'Не удалось открепить сообщение');
+          }
+        });
+        rowBtns.appendChild(rmBtn);
+      }
+
+      card.append(head, txt, rowBtns);
+      stack.appendChild(card);
+    }
+    body.appendChild(stack);
+  });
+}
+
+export async function openReadersModal({
+  chatId,
+  messageId,
+  api,
+  fetchAvatarUrl,
+  formatTime,
+  openModal,
+  closeModal,
+  showToast,
+  onOpenUserProfile,
+}) {
+  if (!chatId || !messageId) return;
+  try {
+    const res = await api(`/chats/${chatId}/messages/${messageId}/readers`);
+    const readers = Array.isArray(res?.readers) ? res.readers : [];
+    openModal(`Прочитали (${readers.length})`, (body) => {
+      if (readers.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'card-item muted-text';
+        empty.textContent = 'Пока никто из собеседников не отметил это сообщение прочитанным';
+        body.appendChild(empty);
+        return;
+      }
+      const stack = document.createElement('div');
+      stack.className = 'stack';
+      for (const r of readers) {
+        const card = document.createElement('div');
+        card.className = 'card-item row';
+        card.style.justifyContent = 'space-between';
+
+        const left = document.createElement('button');
+        left.type = 'button';
+        left.className = 'member-profile-trigger';
+        left.append(
+          createAvatarElement(r.display_name || r.username, r.user_id, true, r.avatar_path || null, fetchAvatarUrl)
+        );
+        const nameSpan = document.createElement('span');
+        nameSpan.textContent = r.display_name || r.username || `#${r.user_id}`;
+        left.appendChild(nameSpan);
+        if (typeof onOpenUserProfile === 'function') {
+          left.addEventListener('click', () => {
+            closeModal();
+            onOpenUserProfile(r.user_id);
+          });
+        }
+
+        const timeSpan = document.createElement('span');
+        timeSpan.className = 'muted-text tabular-nums';
+        timeSpan.textContent = formatTime(r.read_at);
+
+        card.append(left, timeSpan);
+        stack.appendChild(card);
+      }
+      body.appendChild(stack);
+    });
+  } catch (err) {
+    showToast(err?.message || 'Не удалось загрузить список прочтений');
+  }
+}
+
 

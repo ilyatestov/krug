@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { and, asc, desc, eq, gt, gte, ilike, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, lte, sql } from 'drizzle-orm';
 import { db as pgDb, isDatabaseConfigured } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import {
@@ -50,6 +50,22 @@ function parseLinkPreviewJson(raw: string | null | undefined): LinkPreviewRecord
   } catch {
     return null;
   }
+}
+
+function parsePinnedIdsJson(raw: string | null | undefined, fallbackId: number | null | undefined): number[] {
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return Array.from(
+          new Set(parsed.map(Number).filter((id) => Number.isInteger(id) && id > 0))
+        );
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return fallbackId && Number.isInteger(fallbackId) && fallbackId > 0 ? [fallbackId] : [];
 }
 
 let hydrated = false;
@@ -175,6 +191,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
 
       memDb.chats.clear();
       for (const c of chatRows) {
+        const pinnedIds = parsePinnedIdsJson(c.pinnedMessageIds, c.pinnedMessageId);
         memDb.chats.set(c.id, {
           id: c.id,
           kind: c.kind,
@@ -183,7 +200,10 @@ export async function ensureHydratedFromDb(): Promise<void> {
           topic: c.topic,
           is_private: c.isPrivate,
           is_archived: c.isArchived,
-          pinned_message_id: c.pinnedMessageId ?? null,
+          pinned_message_id: c.pinnedMessageId ?? (pinnedIds[0] ?? null),
+          pinned_message_ids: pinnedIds,
+          avatar_path: c.avatarPath ?? null,
+          invite_token: c.inviteToken ?? null,
           created_by: c.createdBy,
           created_at: toIso(c.createdAt),
           updated_at: toIsoOrNull(c.updatedAt),
@@ -624,6 +644,10 @@ export function deleteUserSessionsInDb(userId: number): void {
 }
 
 export function syncChat(chat: ChatRecord): void {
+  const pinnedIds = Array.isArray(chat.pinned_message_ids)
+    ? chat.pinned_message_ids
+    : (chat.pinned_message_id ? [chat.pinned_message_id] : []);
+  const pinnedJson = pinnedIds.length > 0 ? JSON.stringify(pinnedIds) : null;
   runWriteBehind('syncChat', async () => {
     await pgDb
       .insert(chats)
@@ -636,6 +660,9 @@ export function syncChat(chat: ChatRecord): void {
         isPrivate: chat.is_private,
         isArchived: chat.is_archived,
         pinnedMessageId: chat.pinned_message_id ?? null,
+        pinnedMessageIds: pinnedJson,
+        avatarPath: chat.avatar_path ?? null,
+        inviteToken: chat.invite_token ?? null,
         createdBy: chat.created_by,
         createdAt: new Date(chat.created_at),
         updatedAt: chat.updated_at ? new Date(chat.updated_at) : null,
@@ -649,6 +676,9 @@ export function syncChat(chat: ChatRecord): void {
           isPrivate: chat.is_private,
           isArchived: chat.is_archived,
           pinnedMessageId: chat.pinned_message_id ?? null,
+          pinnedMessageIds: pinnedJson,
+          avatarPath: chat.avatar_path ?? null,
+          inviteToken: chat.invite_token ?? null,
           updatedAt: chat.updated_at ? new Date(chat.updated_at) : new Date(),
         },
       });
@@ -1043,6 +1073,31 @@ export async function searchMessagesRussianFts(chatId: number, query: string): P
   } catch (error) {
     console.error('Full-text search failed:', error);
     throw new Error('Database query failed. Please try again later.', { cause: error });
+  }
+}
+
+export async function searchGlobalMessagesInDb(chatIds: number[], query: string, limit = 30): Promise<number[]> {
+  if (!isDbPersistenceActive() || chatIds.length === 0) return [];
+  try {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const safeLimit = Math.min(100, Math.max(1, limit));
+    const rows = await pgDb
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          inArray(messages.chatId, chatIds),
+          eq(messages.isDeleted, 0),
+          sql`(to_tsvector('russian', ${messages.body}) @@ plainto_tsquery('russian', ${trimmed}) OR ${ilike(messages.body, `%${trimmed}%`)})`
+        )
+      )
+      .orderBy(desc(messages.id))
+      .limit(safeLimit);
+    return rows.map((r) => r.id);
+  } catch (error) {
+    console.error('Global message search failed:', error);
+    return [];
   }
 }
 

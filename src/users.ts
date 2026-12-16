@@ -26,8 +26,17 @@ import {
   syncUserGroup,
 } from './db/repository.ts';
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
+import {
+  cleanupTempFile,
+  deleteFileRecordByAvatarPath,
+  FileQuotaError,
+  storeAvatarImageBuffer,
+  storeAvatarImageFile,
+  uploadAvatarMiddleware,
+} from './files.ts';
 import { getSmtpDeliveryHistory } from './mailer.ts';
-import { db, nowIso } from './store.ts';
+import { db, getUserChatIds, nowIso } from './store.ts';
+import { broadcastChat } from './ws.ts';
 
 export const usersRouter = Router();
 
@@ -43,6 +52,7 @@ usersRouter.get('/users', requireUser, (req: AuthenticatedRequest, res: Response
         id: u.id,
         username: u.username,
         display_name: u.display_name,
+        avatar_path: u.avatar_path || null,
         role: u.role,
         is_online: canSee ? Boolean(p?.is_online) : false,
         last_seen_at: canSee ? (p?.last_seen_at || u.last_login_at || null) : null,
@@ -85,6 +95,7 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
     res.json({
       message: 'Профиль обновлен',
       display_name: user.display_name,
+      avatar_path: user.avatar_path || null,
       bio: user.bio,
       email: user.email,
       phone: user.phone,
@@ -92,6 +103,88 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка обновления профиля' });
   }
+});
+
+usersRouter.post(
+  '/users/me/avatar',
+  requireUser,
+  uploadAvatarMiddleware,
+  async (req: AuthenticatedRequest, res: Response) => {
+    const user = db.users.get(req.userId!);
+    if (!user) {
+      cleanupTempFile(req.file?.path);
+      res.status(404).json({ detail: 'Пользователь не найден' });
+      return;
+    }
+
+    try {
+      let stored: { avatar_path: string; id: number } | null = null;
+      if (req.file) {
+        stored = await storeAvatarImageFile(
+          user.id,
+          req.file.originalname,
+          req.file.mimetype,
+          req.file.path,
+          req.file.size,
+          null
+        );
+      } else if (req.body?.filename && req.body?.content_base64) {
+        const buf = Buffer.from(String(req.body.content_base64), 'base64');
+        stored = await storeAvatarImageBuffer(
+          user.id,
+          String(req.body.filename),
+          String(req.body.mime_type || 'image/png'),
+          buf,
+          null
+        );
+      } else {
+        res.status(400).json({ detail: 'Файл изображения не передан' });
+        return;
+      }
+
+      const oldPath = user.avatar_path;
+      user.avatar_path = stored.avatar_path;
+      syncUser(user);
+      deleteFileRecordByAvatarPath(oldPath);
+      schedulePersistenceFlush(true);
+      logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, req.ip || '');
+      for (const cid of getUserChatIds(user.id)) {
+        broadcastChat(
+          cid,
+          { event: 'user_updated', user_id: user.id, avatar_path: user.avatar_path, display_name: user.display_name },
+          0
+        );
+      }
+      res.json({ message: 'Аватар обновлен', avatar_path: user.avatar_path });
+    } catch (err) {
+      const status = err instanceof FileQuotaError ? err.statusCode : 400;
+      res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки аватара' });
+    } finally {
+      cleanupTempFile(req.file?.path);
+    }
+  }
+);
+
+usersRouter.delete('/users/me/avatar', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const user = db.users.get(req.userId!);
+  if (!user) {
+    res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  const oldPath = user.avatar_path;
+  user.avatar_path = null;
+  syncUser(user);
+  deleteFileRecordByAvatarPath(oldPath);
+  schedulePersistenceFlush(true);
+  logAction(user.id, 'avatar_deleted', '', req.ip || '');
+  for (const cid of getUserChatIds(user.id)) {
+    broadcastChat(
+      cid,
+      { event: 'user_updated', user_id: user.id, avatar_path: null, display_name: user.display_name },
+      0
+    );
+  }
+  res.json({ message: 'Аватар удален', avatar_path: null });
 });
 
 usersRouter.put('/users/me/privacy', requireUser, (req: AuthenticatedRequest, res: Response) => {

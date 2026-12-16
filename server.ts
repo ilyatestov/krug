@@ -19,7 +19,7 @@ import {
   startAutomaticBackupScheduler,
 } from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
-import { chatRouter } from './src/chat.ts';
+import { chatRouter, inviteRouter, searchRouter } from './src/chat.ts';
 import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
 import {
   filesRouter,
@@ -140,7 +140,20 @@ export function createApp() {
 
   // Prevent CDN or shared proxy caching on private/dynamic API endpoints
   app.use(
-    ['/auth', '/chats', '/users', '/admin', '/webhooks', '/events', '/graphql', '/metrics', '/files', '/push'],
+    [
+      '/auth',
+      '/chats',
+      '/invites',
+      '/search',
+      '/users',
+      '/admin',
+      '/webhooks',
+      '/events',
+      '/graphql',
+      '/metrics',
+      '/files',
+      '/push',
+    ],
     (_req: Request, res: Response, next: NextFunction) => {
       if (!res.getHeader('Cache-Control')) {
         res.setHeader('Cache-Control', 'no-store');
@@ -154,6 +167,8 @@ export function createApp() {
   app.use('/auth', oauthRouter);
   app.use('/auth', authRouter);
   app.use('/chats', chatRouter);
+  app.use('/invites', inviteRouter);
+  app.use('/search', searchRouter);
   app.use('/files', filesRouter);
   app.use('/webhooks', webhooksRouter);
   app.use('/graphql', graphqlRouter);

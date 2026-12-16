@@ -45,6 +45,9 @@ export interface ChatRecord {
   created_at: string;
   updated_at: string | null;
   pinned_message_id?: number | null;
+  pinned_message_ids?: number[];
+  avatar_path?: string | null;
+  invite_token?: string | null;
 }
 
 export interface ChatMemberRecord {

@@ -34,6 +34,33 @@ export function extractFirstHttpUrl(text: string): string | null {
   }
 }
 
+export function extractAllHttpUrls(text: string): string[] {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const re = new RegExp(PREVIEW_URL_RE.source, 'gi');
+  const seen = new Set<string>();
+  const results: string[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(raw)) !== null) {
+    let candidate = match[0];
+    while (/[.,!?:;)\]]$/.test(candidate)) {
+      candidate = candidate.slice(0, -1);
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const normalized = parsed.toString();
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        results.push(normalized);
+      }
+    } catch {
+      // Skip invalid URL candidate
+    }
+  }
+  return results;
+}
+
 export function validatePublicPreviewUrl(rawUrl: string): URL {
   let parsed: URL;
   try {

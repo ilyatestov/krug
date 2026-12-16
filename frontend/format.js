@@ -522,3 +522,181 @@ export function extractFirstUrl(text) {
   }
   return isSafeHttpUrl(candidate) ? candidate : null;
 }
+
+export function isGroupedMessage(prevMsg, curMsg, windowMs = 180000) {
+  if (!prevMsg || !curMsg) return false;
+  if (prevMsg.is_deleted || curMsg.is_deleted) return false;
+  if (prevMsg.msg_type === 'system' || curMsg.msg_type === 'system') return false;
+  if (Number(prevMsg.sender_id) !== Number(curMsg.sender_id)) return false;
+  const prevKey = getMessageDateKey(prevMsg.created_at);
+  const curKey = getMessageDateKey(curMsg.created_at);
+  if (!prevKey || prevKey !== curKey) return false;
+  const t1 = Date.parse(prevMsg.created_at || '');
+  const t2 = Date.parse(curMsg.created_at || '');
+  if (!Number.isFinite(t1) || !Number.isFinite(t2)) return false;
+  const diff = t2 - t1;
+  return diff >= 0 && diff <= windowMs;
+}
+
+export function computeMessageGroupRoles(messages, firstUnreadMsgId = null, windowMs = 180000) {
+  const list = Array.isArray(messages) ? messages : [];
+  const n = list.length;
+  if (n === 0) return [];
+  const roles = new Array(n).fill('single');
+  for (let i = 0; i < n; i += 1) {
+    const prev = i > 0 ? list[i - 1] : null;
+    const cur = list[i];
+    const next = i + 1 < n ? list[i + 1] : null;
+    const curBreaksAbove = Boolean(firstUnreadMsgId && Number(cur?.id) === Number(firstUnreadMsgId));
+    const nextBreaksAbove = Boolean(firstUnreadMsgId && next && Number(next.id) === Number(firstUnreadMsgId));
+    const joinsPrev = !curBreaksAbove && isGroupedMessage(prev, cur, windowMs);
+    const joinsNext = !nextBreaksAbove && isGroupedMessage(cur, next, windowMs);
+    if (joinsPrev && joinsNext) roles[i] = 'mid';
+    else if (joinsPrev) roles[i] = 'end';
+    else if (joinsNext) roles[i] = 'start';
+    else roles[i] = 'single';
+  }
+  return roles;
+}
+
+export function extractInviteTokenFromSearch(searchStr) {
+  const raw = String(searchStr || '').trim();
+  if (!raw) return null;
+  try {
+    const query = raw.startsWith('?') ? raw.slice(1) : raw;
+    const params = new URLSearchParams(query);
+    const token = String(params.get('invite') || '').trim();
+    return /^[A-Za-z0-9_-]{12,64}$/.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildSearchSnippet(body, query, maxLen = 140) {
+  const text = String(body ?? '').replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  if (text.length <= maxLen) return text;
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return `${text.slice(0, maxLen - 1)}…`;
+  const idx = text.toLowerCase().indexOf(q);
+  if (idx < 0) return `${text.slice(0, maxLen - 1)}…`;
+  const half = Math.floor((maxLen - q.length) / 2);
+  const start = Math.max(0, idx - half);
+  const end = Math.min(text.length, start + maxLen);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < text.length ? '…' : '';
+  return `${prefix}${text.slice(start, end)}${suffix}`;
+}
+
+export function getCompactModePreference(storage) {
+  if (!storage) return false;
+  try {
+    return storage.getItem('krug_compact_feed') === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setCompactModePreference(storage, enabled) {
+  const active = Boolean(enabled);
+  if (storage) {
+    try {
+      storage.setItem('krug_compact_feed', active ? '1' : '0');
+    } catch {}
+  }
+  return active;
+}
+
+export const EMOJI_LIST = [
+  '😀', '😄', '😁', '😅', '😂', '🤣', '😊', '😍',
+  '🥰', '😘', '😎', '🤔', '🤨', '😮', '😢', '😭',
+  '😡', '🤯', '🥳', '🤗', '🤝', '👍', '👎', '👏',
+  '🙌', '🙏', '💪', '🔥', '✨', '🎉', '🚀', '💯',
+  '❤️', '🧡', '💛', '💚', '💙', '💜', '👀', '✅',
+  '❌', '⚠️', '📌', '📎', '📷', '🎤', '📊', '💡',
+];
+
+export function filterChatsByFolder(items, folder = 'all') {
+  const list = Array.isArray(items) ? items : [];
+  if (folder === 'archived') {
+    return list.filter((item) => {
+      const c = item?.chat || item;
+      return Boolean(c?.is_archived);
+    });
+  }
+  const active = list.filter((item) => {
+    const c = item?.chat || item;
+    return !c?.is_archived;
+  });
+  if (folder === 'all') return active;
+  if (folder === 'unread') {
+    return active.filter((item) => Number(item?.unread_count || 0) > 0);
+  }
+  if (folder === 'direct') {
+    return active.filter((item) => {
+      const c = item?.chat || item;
+      return c && c.kind === 'direct';
+    });
+  }
+  if (folder === 'group') {
+    return active.filter((item) => {
+      const c = item?.chat || item;
+      return c && (c.kind === 'group' || c.kind === 'topic');
+    });
+  }
+  if (folder === 'channel') {
+    return active.filter((item) => {
+      const c = item?.chat || item;
+      return c && c.kind === 'channel';
+    });
+  }
+  return active;
+}
+
+export function countFolderUnread(items) {
+  const list = Array.isArray(items) ? items : [];
+  const res = { all: 0, direct: 0, group: 0, channel: 0, unread: 0 };
+  for (const item of list) {
+    const c = item?.chat || item;
+    if (c?.is_archived) continue;
+    const unread = Math.max(0, Number(item?.unread_count || 0));
+    if (unread <= 0) continue;
+    res.all += 1;
+    res.unread += 1;
+    const kind = c?.kind;
+    if (kind === 'direct') res.direct += 1;
+    else if (kind === 'channel') res.channel += 1;
+    else res.group += 1;
+  }
+  return res;
+}
+
+export function normalizePinnedMessages(chatInfo) {
+  if (!chatInfo || typeof chatInfo !== 'object') return [];
+  if (Array.isArray(chatInfo.pinned_messages) && chatInfo.pinned_messages.length > 0) {
+    return chatInfo.pinned_messages.filter((p) => p && p.id);
+  }
+  if (chatInfo.pinned_message && chatInfo.pinned_message.id) {
+    return [chatInfo.pinned_message];
+  }
+  return [];
+}
+
+export function extractUrlsFromText(text) {
+  const raw = String(text || '');
+  const re = /\bhttps?:\/\/[^\s<>\]"']+/gi;
+  const seen = new Set();
+  const out = [];
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    let candidate = m[0];
+    while (/[.,!?:;)\]]$/.test(candidate)) {
+      candidate = candidate.slice(0, -1);
+    }
+    if (isSafeHttpUrl(candidate) && !seen.has(candidate)) {
+      seen.add(candidate);
+      out.push(candidate);
+    }
+  }
+  return out;
+}

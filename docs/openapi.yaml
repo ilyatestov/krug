@@ -441,6 +441,16 @@ paths:
       responses:
         "200":
           description: Чат создан
+  /chats/saved:
+    post:
+      tags: [Chats]
+      summary: Открытие или создание личного чата «Избранное» (Saved Messages)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Карточка чата «Избранное» с флагом is_saved=true
   /chats/direct:
     post:
       tags: [Chats]
@@ -539,7 +549,64 @@ paths:
   /chats/{chat_id}/pin:
     post:
       tags: [Chats]
-      summary: Закрепление или открепление сообщения в чате
+      summary: Мультизакрепление, переключение или открепление сообщений в чате (action=pin|unpin|replace)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message_id:
+                  type: [integer, "null"]
+                action:
+                  type: string
+                  enum: [pin, unpin, replace]
+      responses:
+        "200":
+          description: Актуальные pinned_message_id, pinned_message_ids и pinned_messages
+  /chats/{chat_id}/media:
+    get:
+      tags: [Chats]
+      summary: Раздел общих медиа, файлов, голосовых сообщений и ссылок чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: tab
+          in: query
+          schema:
+            type: string
+            enum: [all, media, files, voice, links]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: before_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Список элементов вкладки и счётчики (media, files, voice, links)
+  /chats/{chat_id}/avatar:
+    post:
+      tags: [Chats]
+      summary: Загрузка или обновление аватарки группового чата или канала (админ, до 5 МБ)
       security:
         - bearerAuth: []
         - cookieSession: []
@@ -551,7 +618,24 @@ paths:
             type: integer
       responses:
         "200":
-          description: Обновленное закрепленное сообщение
+          description: Ссылка avatar_path вида /files/{id}?preview=1
+        "403":
+          description: Требуются права администратора чата
+    delete:
+      tags: [Chats]
+      summary: Удаление аватарки группового чата или канала
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Аватар чата удален
   /chats/{chat_id}/pin-chat:
     post:
       tags: [Chats]
@@ -593,6 +677,102 @@ paths:
       responses:
         "200":
           description: Статус mute
+  /chats/{chat_id}/invite:
+    post:
+      tags: [Chats]
+      summary: Создание или перевыпуск (rotate=true) пригласительной ссылки для группового чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rotate:
+                  type: boolean
+      responses:
+        "200":
+          description: Пригласительный токен и путь /?invite=...
+    delete:
+      tags: [Chats]
+      summary: Отзыв активной пригласительной ссылки чата
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Ссылка отозвана
+  /invites/{token}:
+    get:
+      tags: [Chats]
+      summary: Предпросмотр группового чата по токену приглашения
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Сведения о чате (title, kind, member_count, already_member)
+        "404":
+          description: Ссылка недействительна или устарела
+  /invites/{token}/join:
+    post:
+      tags: [Chats]
+      summary: Вступление в групповой чат по пригласительной ссылке
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Участник добавлен или уже состоит в чате
+        "404":
+          description: Ссылка недействительна или устарела
+  /search:
+    get:
+      tags: [Chats]
+      summary: Глобальный поиск по доступным чатам, сообщениям и активным пользователям
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Найденные чаты, сообщения и пользователи
   /chats/{chat_id}/messages/{message_id}/forward:
     post:
       tags: [Chats]
@@ -614,6 +794,59 @@ paths:
       responses:
         "200":
           description: Созданное пересланное сообщение
+  /chats/{chat_id}/messages/bulk-forward:
+    post:
+      tags: [Chats]
+      summary: Массовая пересылка выбранных сообщений в другой чат (в хронологическом порядке)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_chat_id, message_ids]
+              properties:
+                target_chat_id:
+                  type: integer
+                message_ids:
+                  type: array
+                  items:
+                    type: integer
+      responses:
+        "200":
+          description: Пересланные сообщения и счётчик count
+        "403":
+          description: Нет доступа или в целевом канале могут публиковать только администраторы
+  /chats/{chat_id}/messages/{message_id}/readers:
+    get:
+      tags: [Chats]
+      summary: Подробный список участников чата, прочитавших сообщение, с отметкой времени
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      parameters:
+        - name: chat_id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: message_id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Массив readers с user_id, username, display_name, avatar_path, read_at и total_members
   /events:
     get:
       tags: [System]
@@ -627,7 +860,7 @@ paths:
   /chats/{chat_id}/typing:
     post:
       tags: [Chats]
-      summary: Отправка индикатора набора текста через HTTP при работе по SSE
+      summary: Отправка индикатора набора текста или записи голосового (activity=typing|recording_voice)
       security:
         - bearerAuth: []
         - cookieSession: []
@@ -637,6 +870,16 @@ paths:
           required: true
           schema:
             type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                activity:
+                  type: string
+                  enum: [typing, recording_voice]
       responses:
         "200":
           description: Индикатор разослан участникам чата
@@ -830,6 +1073,25 @@ paths:
       responses:
         "200":
           description: Обновлённый профиль
+  /users/me/avatar:
+    post:
+      tags: [Users]
+      summary: Загрузка или обновление личной аватарки (PNG/JPG/GIF/WebP, до 5 МБ)
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Ссылка avatar_path вида /files/{id}?preview=1
+    delete:
+      tags: [Users]
+      summary: Удаление личной аватарки пользователя
+      security:
+        - bearerAuth: []
+        - cookieSession: []
+      responses:
+        "200":
+          description: Аватар пользователя удален
   /users/{user_id}:
     get:
       tags: [Users]

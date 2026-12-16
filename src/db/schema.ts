@@ -63,12 +63,18 @@ export const chats = pgTable('chats', {
   isPrivate: integer('is_private').notNull().default(0),
   isArchived: integer('is_archived').notNull().default(0),
   pinnedMessageId: integer('pinned_message_id'),
+  pinnedMessageIds: text('pinned_message_ids'),
+  avatarPath: text('avatar_path'),
+  inviteToken: text('invite_token'),
   createdBy: integer('created_by')
     .notNull()
     .references(() => users.id),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }),
-}, (table) => [index('chats_title_idx').on(table.title)]);
+}, (table) => [
+  index('chats_title_idx').on(table.title),
+  index('chats_invite_token_idx').on(table.inviteToken),
+]);
 
 export const chatMembers = pgTable(
   'chat_members',

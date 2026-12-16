@@ -147,7 +147,7 @@ describe('Block 12: Repo Cleanup, APK Workflow Fix & Mini-Telegram Features', ()
     assert.match(gradle, /abortOnError\s+false/);
 
     const sw = fs.readFileSync(path.resolve('frontend/sw.js'), 'utf8');
-    assert.match(sw, /krug-shell-v8/);
+    assert.match(sw, /krug-shell-v\d+/);
     assert.match(sw, /\/voice\.js/);
 
     const openapi = fs.readFileSync(path.resolve('docs/openapi.yaml'), 'utf8');

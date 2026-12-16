@@ -732,6 +732,7 @@ function formatUserMePayload(user: UserRecord) {
     email: user.email,
     phone: user.phone,
     display_name: user.display_name,
+    avatar_path: user.avatar_path || null,
     bio: user.bio,
     theme: user.theme,
     privacy_show_email: user.privacy_show_email,

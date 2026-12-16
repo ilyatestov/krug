@@ -290,7 +290,7 @@ export function attachWebSocket(server: HttpServer): void {
     let initialized = false;
 
     const handleInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
-      let data: { event?: string; chat_id?: number; message_ids?: number[] };
+      let data: { event?: string; chat_id?: number; message_ids?: number[]; activity?: string };
       try {
         data = JSON.parse(raw.toString());
       } catch {
@@ -311,6 +311,7 @@ export function attachWebSocket(server: HttpServer): void {
           return;
         }
         const sender = db.users.get(userId);
+        const activity = data.activity === 'recording_voice' ? 'recording_voice' : 'typing';
         broadcastChat(
           chatId,
           {
@@ -318,6 +319,7 @@ export function attachWebSocket(server: HttpServer): void {
             chat_id: chatId,
             user_id: userId,
             username: sender ? sender.display_name || sender.username : '',
+            activity,
           },
           userId
         );
@@ -329,17 +331,24 @@ export function attachWebSocket(server: HttpServer): void {
         }
         const now = nowIso();
         let marked = 0;
+        let maxMsgCreatedAt = '';
         for (const mid of data.message_ids) {
           const msg = db.messages.get(Number(mid));
-          if (msg && msg.chat_id === chatId && !msg.read_at) {
-            msg.read_at = now;
-            syncMessage(msg);
-            marked += 1;
+          if (msg && msg.chat_id === chatId) {
+            if (msg.created_at > maxMsgCreatedAt) maxMsgCreatedAt = msg.created_at;
+            if (!msg.read_at) {
+              msg.read_at = now;
+              syncMessage(msg);
+              marked += 1;
+            }
           }
         }
         const member = getChatMember(chatId, userId);
+        const effectiveLastRead = maxMsgCreatedAt && maxMsgCreatedAt > now ? maxMsgCreatedAt : now;
         if (member) {
-          member.last_read_at = now;
+          if (!member.last_read_at || effectiveLastRead > member.last_read_at) {
+            member.last_read_at = effectiveLastRead;
+          }
           syncChatMember(member);
         }
         if (marked > 0 || member) {
@@ -348,7 +357,13 @@ export function attachWebSocket(server: HttpServer): void {
         ws.send(JSON.stringify({ event: 'read_ok', marked }));
         broadcastChat(
           chatId,
-          { event: 'messages_read', chat_id: chatId, reader_id: userId, message_ids: data.message_ids },
+          {
+            event: 'messages_read',
+            chat_id: chatId,
+            reader_id: userId,
+            message_ids: data.message_ids,
+            last_read_at: member?.last_read_at || effectiveLastRead,
+          },
           userId
         );
       } else {

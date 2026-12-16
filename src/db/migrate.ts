@@ -116,6 +116,28 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`ALTER TABLE public.messages ADD COLUMN IF NOT EXISTS voice_duration_sec integer`);
     },
   },
+  {
+    version: '0006_invite_links',
+    description: 'Add invite_token column to chats for shareable invite links',
+    checkExists: async () => columnExists('chats', 'invite_token'),
+    up: async () => {
+      await db.execute(sql`ALTER TABLE public.chats ADD COLUMN IF NOT EXISTS invite_token text`);
+      await db.execute(
+        sql`CREATE INDEX IF NOT EXISTS chats_invite_token_idx ON public.chats (invite_token)`
+      );
+    },
+  },
+  {
+    version: '0007_channels_multipin_avatars',
+    description: 'Add pinned_message_ids and avatar_path columns to chats',
+    checkExists: async () =>
+      (await columnExists('chats', 'pinned_message_ids')) &&
+      (await columnExists('chats', 'avatar_path')),
+    up: async () => {
+      await db.execute(sql`ALTER TABLE public.chats ADD COLUMN IF NOT EXISTS pinned_message_ids text`);
+      await db.execute(sql`ALTER TABLE public.chats ADD COLUMN IF NOT EXISTS avatar_path text`);
+    },
+  },
 ];
 
 let migrationsApplied = false;
