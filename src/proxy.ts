@@ -179,6 +179,8 @@ export function selectResponseCompression(
   return null;
 }
 
+export const MAX_COMPRESS_BUFFER_BYTES = 4 * 1024 * 1024;
+
 export function createCompressionMiddleware() {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (req.method === 'HEAD' || req.path === '/events' || req.path.startsWith('/files/')) {
@@ -195,6 +197,7 @@ export function createCompressionMiddleware() {
     const origWrite = res.write.bind(res);
     const origEnd = res.end.bind(res);
     const chunks: Buffer[] = [];
+    let bufferedBytes = 0;
     let streamingPassthrough = false;
 
     const flushRaw = () => {
@@ -203,6 +206,7 @@ export function createCompressionMiddleware() {
           origWrite(chunk);
         }
         chunks.length = 0;
+        bufferedBytes = 0;
       }
     };
 
@@ -224,7 +228,14 @@ export function createCompressionMiddleware() {
       }
       if (chunk !== undefined && chunk !== null) {
         const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : 'utf-8';
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc);
+        if (bufferedBytes + buf.length > MAX_COMPRESS_BUFFER_BYTES) {
+          streamingPassthrough = true;
+          flushRaw();
+          return origWrite(buf, cb as never);
+        }
+        chunks.push(buf);
+        bufferedBytes += buf.length;
       }
       if (typeof encodingOrCb === 'function') (encodingOrCb as () => void)();
       else if (typeof cb === 'function') (cb as () => void)();
@@ -238,7 +249,14 @@ export function createCompressionMiddleware() {
 
       if (chunk !== undefined && chunk !== null && typeof chunk !== 'function') {
         const enc = typeof encodingOrCb === 'string' ? (encodingOrCb as BufferEncoding) : 'utf-8';
-        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc));
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), enc);
+        if (bufferedBytes + buf.length > MAX_COMPRESS_BUFFER_BYTES) {
+          streamingPassthrough = true;
+          flushRaw();
+          return origEnd(buf as never, cb as never);
+        }
+        chunks.push(buf);
+        bufferedBytes += buf.length;
       }
 
       const rawBody = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);

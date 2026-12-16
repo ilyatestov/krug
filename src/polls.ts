@@ -1,5 +1,5 @@
 import { Router, type Response } from 'express';
-import { sanitizeText, type AuthenticatedRequest } from './auth.ts';
+import { getClientIp, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { syncPoll, syncPollVotes } from './db/repository.ts';
 import { logAction } from './logging.ts';
@@ -131,7 +131,7 @@ export function createPollRouter(deps: PollRouterDeps): Router {
         options: parsed.options,
         allowsMultiple: parsed.allowsMultiple,
       });
-      logAction(userId, 'poll_created', `chat_id=${chatId} poll_id=${payload.poll?.id ?? 0}`, req.ip || '');
+      logAction(userId, 'poll_created', `chat_id=${chatId} poll_id=${payload.poll?.id ?? 0}`, getClientIp(req));
       res.json(payload);
     } catch (err) {
       const actionStatus = deps.getActionErrorStatus(err);

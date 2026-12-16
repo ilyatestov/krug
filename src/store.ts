@@ -220,12 +220,15 @@ export const db = {
   chatsByUser: new Map<number, Set<number>>(),
   messages: new Map<number, MessageRecord>(),
   messagesByChat: new Map<number, MessageRecord[]>(),
+  messageChatIdsByFileId: new Map<number, Set<number>>(),
   messageEdits: [] as MessageEditRecord[],
   reactions: [] as ReactionRecord[],
   reactionsByMessage: new Map<number, ReactionRecord[]>(),
   files: new Map<number, FileRecord>(),
   filesByUser: new Map<number, Set<number>>(),
   filesByChat: new Map<number, Set<number>>(),
+  userAvatarOwnersByFileId: new Map<number, Set<number>>(),
+  chatAvatarOwnersByFileId: new Map<number, Set<number>>(),
   polls: new Map<number, PollRecord>(),
   pollsByMessage: new Map<number, PollRecord>(),
   pollVotes: [] as PollVoteRecord[],
@@ -317,10 +320,93 @@ export function addMessage(msg: MessageRecord): void {
     db.messagesByChat.set(msg.chat_id, list);
   }
   list.push(msg);
+  if (msg.file_id && !msg.is_deleted) {
+    let chatIds = db.messageChatIdsByFileId.get(msg.file_id);
+    if (!chatIds) {
+      chatIds = new Set<number>();
+      db.messageChatIdsByFileId.set(msg.file_id, chatIds);
+    }
+    chatIds.add(msg.chat_id);
+  }
 }
 
 export function getChatMessages(chatId: number): MessageRecord[] {
   return db.messagesByChat.get(chatId) || [];
+}
+
+export function getFileReferencingChatIds(fileId: number): Set<number> | undefined {
+  return db.messageChatIdsByFileId.get(fileId);
+}
+
+export function extractAvatarFileId(avatarPath: string | null | undefined): number | null {
+  if (!avatarPath) return null;
+  const match = /^\/files\/(\d+)(?:$|\?)/.exec(String(avatarPath));
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+function addAvatarOwnerIndex(map: Map<number, Set<number>>, fileId: number, ownerId: number): void {
+  let owners = map.get(fileId);
+  if (!owners) {
+    owners = new Set<number>();
+    map.set(fileId, owners);
+  }
+  owners.add(ownerId);
+}
+
+function removeAvatarOwnerIndex(map: Map<number, Set<number>>, fileId: number, ownerId: number): void {
+  const owners = map.get(fileId);
+  if (!owners) return;
+  owners.delete(ownerId);
+  if (owners.size === 0) {
+    map.delete(fileId);
+  }
+}
+
+export function setUserAvatarPath(user: UserRecord, nextPath: string | null): void {
+  const prevFileId = extractAvatarFileId(user.avatar_path);
+  if (prevFileId !== null) {
+    removeAvatarOwnerIndex(db.userAvatarOwnersByFileId, prevFileId, user.id);
+  }
+  user.avatar_path = nextPath;
+  const nextFileId = extractAvatarFileId(nextPath);
+  if (nextFileId !== null) {
+    addAvatarOwnerIndex(db.userAvatarOwnersByFileId, nextFileId, user.id);
+  }
+}
+
+export function setChatAvatarPath(chat: ChatRecord, nextPath: string | null): void {
+  const prevFileId = extractAvatarFileId(chat.avatar_path);
+  if (prevFileId !== null) {
+    removeAvatarOwnerIndex(db.chatAvatarOwnersByFileId, prevFileId, chat.id);
+  }
+  chat.avatar_path = nextPath;
+  const nextFileId = extractAvatarFileId(nextPath);
+  if (nextFileId !== null) {
+    addAvatarOwnerIndex(db.chatAvatarOwnersByFileId, nextFileId, chat.id);
+  }
+}
+
+export function hasActiveUserAvatarFile(fileId: number): boolean {
+  const owners = db.userAvatarOwnersByFileId.get(fileId);
+  if (!owners || owners.size === 0) return false;
+  for (const uid of owners) {
+    const u = db.users.get(uid);
+    if (u && u.is_active) return true;
+  }
+  return false;
+}
+
+export function isAvatarFileReferenced(fileId: number): boolean {
+  const uOwners = db.userAvatarOwnersByFileId.get(fileId);
+  if (uOwners && uOwners.size > 0) return true;
+  const cOwners = db.chatAvatarOwnersByFileId.get(fileId);
+  return Boolean(cOwners && cOwners.size > 0);
+}
+
+export function getChatAvatarOwnerIds(fileId: number): Set<number> | undefined {
+  return db.chatAvatarOwnersByFileId.get(fileId);
 }
 
 export function deleteChatMessages(chatId: number): void {
@@ -329,6 +415,15 @@ export function deleteChatMessages(chatId: number): void {
   for (const m of list) {
     db.messages.delete(m.id);
     db.reactionsByMessage.delete(m.id);
+    if (m.file_id) {
+      const chatIds = db.messageChatIdsByFileId.get(m.file_id);
+      if (chatIds) {
+        chatIds.delete(chatId);
+        if (chatIds.size === 0) {
+          db.messageChatIdsByFileId.delete(m.file_id);
+        }
+      }
+    }
     const poll = db.pollsByMessage.get(m.id);
     if (poll) {
       removedPollIds.add(poll.id);
@@ -455,6 +550,7 @@ export function rebuildIndexes(): void {
   }
 
   db.messagesByChat.clear();
+  db.messageChatIdsByFileId.clear();
   for (const msg of db.messages.values()) {
     let list = db.messagesByChat.get(msg.chat_id);
     if (!list) {
@@ -462,6 +558,14 @@ export function rebuildIndexes(): void {
       db.messagesByChat.set(msg.chat_id, list);
     }
     list.push(msg);
+    if (msg.file_id && !msg.is_deleted) {
+      let chatIds = db.messageChatIdsByFileId.get(msg.file_id);
+      if (!chatIds) {
+        chatIds = new Set<number>();
+        db.messageChatIdsByFileId.set(msg.file_id, chatIds);
+      }
+      chatIds.add(msg.chat_id);
+    }
   }
 
   db.reactionsByMessage.clear();
@@ -478,6 +582,22 @@ export function rebuildIndexes(): void {
   db.filesByChat.clear();
   for (const f of db.files.values()) {
     indexFileRecord(f);
+  }
+
+  db.userAvatarOwnersByFileId.clear();
+  for (const u of db.users.values()) {
+    const fileId = extractAvatarFileId(u.avatar_path);
+    if (fileId !== null) {
+      addAvatarOwnerIndex(db.userAvatarOwnersByFileId, fileId, u.id);
+    }
+  }
+
+  db.chatAvatarOwnersByFileId.clear();
+  for (const c of db.chats.values()) {
+    const fileId = extractAvatarFileId(c.avatar_path);
+    if (fileId !== null) {
+      addAvatarOwnerIndex(db.chatAvatarOwnersByFileId, fileId, c.id);
+    }
   }
 
   db.pollsByMessage.clear();
@@ -507,12 +627,15 @@ export function resetStore(): void {
   db.chatsByUser.clear();
   db.messages.clear();
   db.messagesByChat.clear();
+  db.messageChatIdsByFileId.clear();
   db.messageEdits.length = 0;
   db.reactions.length = 0;
   db.reactionsByMessage.clear();
   db.files.clear();
   db.filesByUser.clear();
   db.filesByChat.clear();
+  db.userAvatarOwnersByFileId.clear();
+  db.chatAvatarOwnersByFileId.clear();
   db.polls.clear();
   db.pollsByMessage.clear();
   db.pollVotes.length = 0;

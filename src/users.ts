@@ -1,6 +1,7 @@
 import { Router, type Response } from 'express';
 import {
   destroyUserSessions,
+  getClientIp,
   requireAdmin,
   requireUser,
   sanitizeText,
@@ -30,12 +31,11 @@ import {
   cleanupTempFile,
   deleteFileRecordByAvatarPath,
   FileQuotaError,
-  storeAvatarImageBuffer,
-  storeAvatarImageFile,
+  handleAvatarUploadFromRequest,
   uploadAvatarMiddleware,
 } from './files.ts';
 import { getSmtpDeliveryHistory } from './mailer.ts';
-import { db, getUserChatIds, nowIso } from './store.ts';
+import { db, getUserChatIds, nowIso, setUserAvatarPath } from './store.ts';
 import { broadcastChat } from './ws.ts';
 
 export const usersRouter = Router();
@@ -104,7 +104,7 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       }
     }
     schedulePersistenceFlush();
-    logAction(user.id, 'profile_updated', '', req.ip || '');
+    logAction(user.id, 'profile_updated', '', getClientIp(req));
     res.json({
       message: 'Профиль обновлен',
       display_name: user.display_name,
@@ -131,36 +131,18 @@ usersRouter.post(
     }
 
     try {
-      let stored: { avatar_path: string; id: number } | null = null;
-      if (req.file) {
-        stored = await storeAvatarImageFile(
-          user.id,
-          req.file.originalname,
-          req.file.mimetype,
-          req.file.path,
-          req.file.size,
-          null
-        );
-      } else if (req.body?.filename && req.body?.content_base64) {
-        const buf = Buffer.from(String(req.body.content_base64), 'base64');
-        stored = await storeAvatarImageBuffer(
-          user.id,
-          String(req.body.filename),
-          String(req.body.mime_type || 'image/png'),
-          buf,
-          null
-        );
-      } else {
+      const stored = await handleAvatarUploadFromRequest(req, user.id, null);
+      if (!stored) {
         res.status(400).json({ detail: 'Файл изображения не передан' });
         return;
       }
 
       const oldPath = user.avatar_path;
-      user.avatar_path = stored.avatar_path;
+      setUserAvatarPath(user, stored.avatar_path);
       syncUser(user);
       deleteFileRecordByAvatarPath(oldPath);
       schedulePersistenceFlush(true);
-      logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, req.ip || '');
+      logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, getClientIp(req));
       cacheDeleteByPrefix('chatslist:');
       for (const cid of getUserChatIds(user.id)) {
         cacheDeleteByPrefix(`chat:${cid}:`);
@@ -187,11 +169,11 @@ usersRouter.delete('/users/me/avatar', requireUser, (req: AuthenticatedRequest, 
     return;
   }
   const oldPath = user.avatar_path;
-  user.avatar_path = null;
+  setUserAvatarPath(user, null);
   syncUser(user);
   deleteFileRecordByAvatarPath(oldPath);
   schedulePersistenceFlush(true);
-  logAction(user.id, 'avatar_deleted', '', req.ip || '');
+  logAction(user.id, 'avatar_deleted', '', getClientIp(req));
   cacheDeleteByPrefix('chatslist:');
   for (const cid of getUserChatIds(user.id)) {
     cacheDeleteByPrefix(`chat:${cid}:`);
@@ -312,7 +294,7 @@ usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res:
     is_online: canSeePresence ? Boolean(presence?.is_online) : null,
     last_seen_at: canSeePresence ? (presence?.last_seen_at || user.last_login_at || null) : null,
     presence_hidden: !canSeePresence,
-    last_login_at: user.last_login_at,
+    last_login_at: canSeePresence ? user.last_login_at : null,
     created_at: user.created_at,
   };
   if (viewerId === targetId || user.privacy_show_email) {
@@ -367,7 +349,7 @@ usersRouter.post('/groups', requireAdmin, (req: AuthenticatedRequest, res: Respo
     db.userGroups.set(id, group);
     syncUserGroup(group);
     schedulePersistenceFlush();
-    logAction(req.userId!, 'group_created', `group=${name}`, req.ip || '');
+    logAction(req.userId!, 'group_created', `group=${name}`, getClientIp(req));
     res.json({ id, name });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания группы' });
@@ -469,7 +451,7 @@ usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedR
   user.role = role;
   syncUser(user);
   schedulePersistenceFlush(true);
-  logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, req.ip || '');
+  logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, getClientIp(req));
   res.json({ message: `Роль обновлена: ${role}` });
 });
 
@@ -491,7 +473,7 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: Authenticate
     destroyUserSessions(targetId);
   }
   schedulePersistenceFlush(true);
-  logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, req.ip || '');
+  logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, getClientIp(req));
   res.json({ message: block ? 'Пользователь заблокирован' : 'Пользователь разблокирован' });
 });
 
@@ -499,7 +481,7 @@ usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, (req: Authent
   const targetId = Number(req.params.user_id);
   const count = destroyUserSessions(targetId);
   schedulePersistenceFlush();
-  logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, req.ip || '');
+  logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, getClientIp(req));
   res.json({ revoked: count });
 });
 
@@ -531,13 +513,13 @@ usersRouter.get('/admin/stats', requireAdmin, (_req: AuthenticatedRequest, res: 
 
 usersRouter.post('/admin/cache/clear', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const cleared = cacheClear();
-  logAction(req.userId!, 'cache_cleared', `entries=${cleared}`, req.ip || '');
+  logAction(req.userId!, 'cache_cleared', `entries=${cleared}`, getClientIp(req));
   res.json({ cleared });
 });
 
 usersRouter.post('/admin/cache/flush', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const flushed = flushWriteBehind();
-  logAction(req.userId!, 'cache_flushed', `entries=${flushed}`, req.ip || '');
+  logAction(req.userId!, 'cache_flushed', `entries=${flushed}`, getClientIp(req));
   res.json({ flushed });
 });
 
@@ -555,7 +537,7 @@ usersRouter.get('/admin/audit/export', requireAdmin, (_req: AuthenticatedRequest
 
 usersRouter.get('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const snapshot = exportStoreSnapshot();
-  logAction(req.userId!, 'backup_exported', `users=${db.users.size} chats=${db.chats.size}`, req.ip || '');
+  logAction(req.userId!, 'backup_exported', `users=${db.users.size} chats=${db.chats.size}`, getClientIp(req));
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="krug_snapshot_backup.json"');
   res.send(JSON.stringify(snapshot, null, 2));
@@ -568,7 +550,7 @@ usersRouter.get('/admin/backups', requireAdmin, (_req: AuthenticatedRequest, res
 usersRouter.post('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   try {
     const info = saveBackupSnapshotToDisk();
-    logAction(req.userId!, 'backup_saved', `file=${info.filename} bytes=${info.bytes}`, req.ip || '');
+    logAction(req.userId!, 'backup_saved', `file=${info.filename} bytes=${info.bytes}`, getClientIp(req));
     res.json(info);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания резервной копии' });
@@ -582,7 +564,7 @@ usersRouter.post('/admin/backup/restore', requireAdmin, (req: AuthenticatedReque
       payload = loadBackupSnapshotFromDisk(String(req.body.filename));
     }
     const result = restoreStoreSnapshot(payload);
-    logAction(req.userId!, 'backup_restored', `users=${result.restored_users} chats=${result.restored_chats}`, req.ip || '');
+    logAction(req.userId!, 'backup_restored', `users=${result.restored_users} chats=${result.restored_chats}`, getClientIp(req));
     res.json({ message: 'Состояние восстановлено', ...result });
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка восстановления' });

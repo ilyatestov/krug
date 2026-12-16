@@ -700,3 +700,59 @@ export function extractUrlsFromText(text) {
   }
   return out;
 }
+
+export class BoundedBlobUrlCache extends Map {
+  constructor(maxEntries = 180, onRevoke = null) {
+    super();
+    this.maxEntries = Math.max(1, Number(maxEntries) || 180);
+    this.onRevoke = typeof onRevoke === 'function' ? onRevoke : null;
+  }
+
+  _revoke(url) {
+    if (!url) return;
+    if (this.onRevoke) {
+      try {
+        this.onRevoke(url);
+      } catch {}
+      return;
+    }
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {}
+    }
+  }
+
+  get(key) {
+    if (!super.has(key)) return undefined;
+    const val = super.get(key);
+    super.delete(key);
+    super.set(key, val);
+    return val;
+  }
+
+  set(key, value) {
+    if (super.has(key)) {
+      const prev = super.get(key);
+      if (prev && prev !== value) {
+        this._revoke(prev);
+      }
+      super.delete(key);
+    }
+    super.set(key, value);
+    while (this.size > this.maxEntries) {
+      const oldestKey = this.keys().next().value;
+      const oldestVal = super.get(oldestKey);
+      super.delete(oldestKey);
+      this._revoke(oldestVal);
+    }
+    return this;
+  }
+
+  clear() {
+    for (const url of super.values()) {
+      this._revoke(url);
+    }
+    super.clear();
+  }
+}

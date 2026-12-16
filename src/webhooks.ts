@@ -68,12 +68,41 @@ export function formatWebhookPayload(
   return { event, timestamp: ts, data: payload };
 }
 
+function ipv6MappedPairToIpv4(pair: string): string | null {
+  const dottedMatch = /^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(pair);
+  if (dottedMatch) return dottedMatch[1];
+  const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(pair);
+  if (!hexMatch) return null;
+  const hi = Number.parseInt(hexMatch[1], 16);
+  const lo = Number.parseInt(hexMatch[2], 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 export function isPrivateOrLoopbackIp(ip: string): boolean {
-  if (ip === '::1' || ip === '::') return true;
-  const lower = ip.toLowerCase();
-  if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) return true;
-  const v4 = lower.startsWith('::ffff:') ? lower.slice(7) : lower;
-  const parts = v4.split('.').map(Number);
+  const cleaned = String(ip || '').trim().replace(/^\[|\]$/g, '').split('%')[0].toLowerCase();
+  if (!cleaned) return false;
+  if (
+    cleaned === '::1' ||
+    cleaned === '::' ||
+    cleaned === '0:0:0:0:0:0:0:0' ||
+    cleaned === '0:0:0:0:0:0:0:1'
+  ) {
+    return true;
+  }
+  if (/^fc[0-9a-f]{2}:|^fd[0-9a-f]{2}:|^fe[89ab][0-9a-f]:|^ff[0-9a-f]{2}:/.test(cleaned)) {
+    return true;
+  }
+  if (cleaned.startsWith('::ffff:')) {
+    const mappedV4 = ipv6MappedPairToIpv4(cleaned.slice(7));
+    if (mappedV4) return isPrivateOrLoopbackIp(mappedV4);
+    return true;
+  }
+  if (/^0:0:0:0:0:ffff:/.test(cleaned)) {
+    const mappedV4 = ipv6MappedPairToIpv4(cleaned.slice('0:0:0:0:0:ffff:'.length));
+    if (mappedV4) return isPrivateOrLoopbackIp(mappedV4);
+    return true;
+  }
+  const parts = cleaned.split('.').map(Number);
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
     return false;
   }
@@ -87,11 +116,12 @@ export function isPrivateOrLoopbackIp(ip: string): boolean {
 }
 
 export async function resolvesToPrivateIp(hostname: string): Promise<boolean> {
-  if (net.isIP(hostname) !== 0) {
-    return isPrivateOrLoopbackIp(hostname);
+  const host = String(hostname || '').trim().replace(/^\[|\]$/g, '');
+  if (net.isIP(host) !== 0) {
+    return isPrivateOrLoopbackIp(host);
   }
   try {
-    const records = await dns.lookup(hostname, { all: true });
+    const records = await dns.lookup(host, { all: true });
     return records.some((r) => isPrivateOrLoopbackIp(r.address));
   } catch {
     return false;
@@ -108,11 +138,19 @@ export function validateWebhookUrl(rawUrl: string): URL {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Разрешены только схемы http и https');
   }
-  const host = parsed.hostname.toLowerCase();
+  if (parsed.username || parsed.password) {
+    throw new Error('URL с учетными данными не допускаются');
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
+    !host ||
     host === 'localhost' ||
+    host === 'metadata' ||
+    host === 'metadata.google.internal' ||
+    host === '169.254.169.254' ||
     host.endsWith('.local') ||
     host.endsWith('.internal') ||
+    host.endsWith('.localhost') ||
     (net.isIP(host) !== 0 && isPrivateOrLoopbackIp(host))
   ) {
     throw new Error('Локальные и приватные адреса запрещены для вебхуков');

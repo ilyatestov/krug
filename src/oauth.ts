@@ -3,6 +3,7 @@ import { Router, type Request, type Response } from 'express';
 import {
   createSession,
   ensureWelcomeChatForUser,
+  getClientIp,
   requireUser,
   setSessionCookie,
   type AuthenticatedRequest,
@@ -29,6 +30,17 @@ function isConfiguredCredential(raw: string | undefined, minLength = 6): boolean
 
 function isHttpUrl(raw: string | undefined): boolean {
   return /^https?:\/\/[^/\s]+/i.test(String(raw || '').trim());
+}
+
+export function resolveOAuthBaseOrigin(req: Request): string {
+  const appUrlRaw = String(process.env['APP_URL'] || '').trim();
+  if (/^https?:\/\/[^/\s]+/i.test(appUrlRaw)) {
+    return appUrlRaw.replace(/\/+$/, '');
+  }
+  const proto = req.protocol === 'https' ? 'https' : 'http';
+  const rawHost = String(req.get('host') || '').trim();
+  const safeHost = /^[A-Za-z0-9.-]+(?::\d{1,5})?$/.test(rawHost) ? rawHost : 'localhost:3000';
+  return `${proto}://${safeHost}`;
 }
 
 function getOAuthProvidersConfig() {
@@ -127,7 +139,7 @@ oauthRouter.post('/firebase', async (req: Request, res: Response) => {
     }
 
     ensureWelcomeChatForUser(user.id);
-    const ip = req.ip || '';
+    const ip = getClientIp(req);
     const ua = String(req.headers['user-agent'] || '');
     const sessionToken = createSession(user.id, ip, ua);
     setSessionCookie(req, res, sessionToken);
@@ -146,7 +158,7 @@ oauthRouter.post('/firebase', async (req: Request, res: Response) => {
       },
     });
   } catch (err) {
-    logSecurityEvent('failed_firebase_oauth', err instanceof Error ? err.message : 'invalid_token', null, req.ip || '');
+    logSecurityEvent('failed_firebase_oauth', err instanceof Error ? err.message : 'invalid_token', null, getClientIp(req));
     res.status(401).json({ detail: 'Недействительный Firebase ID token' });
   }
 });
@@ -171,8 +183,7 @@ oauthRouter.get('/oauth/:provider/start', (req: Request, res: Response) => {
   }
   const p = cfg[provider];
   const state = issueOAuthState(provider, null);
-  const appUrlRaw = String(process.env['APP_URL'] || '').trim();
-  const baseOrigin = /^https?:\/\//i.test(appUrlRaw) ? appUrlRaw.replace(/\/+$/, '') : `${req.protocol}://${req.get('host')}`;
+  const baseOrigin = resolveOAuthBaseOrigin(req);
   const redirectUri = `${baseOrigin}/auth/oauth/${provider}/callback`;
 
   if (!p.enabled) {
@@ -213,7 +224,7 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
 
   const stateData = consumeOAuthState(provider, state);
   if (!stateData) {
-    logSecurityEvent('oauth_csrf_state_invalid', `provider=${provider}`, null, req.ip || '');
+    logSecurityEvent('oauth_csrf_state_invalid', `provider=${provider}`, null, getClientIp(req));
     res.status(400).json({ detail: 'CSRF проверка OAuth state не пройдена или токен уже использован' });
     return;
   }
@@ -239,8 +250,7 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
       ? process.env['KRUG_GITHUB_CLIENT_SECRET'] || ''
       : process.env['KRUG_OIDC_CLIENT_SECRET'] || '';
 
-  const appUrlRaw = String(process.env['APP_URL'] || '').trim();
-  const baseOrigin = /^https?:\/\//i.test(appUrlRaw) ? appUrlRaw.replace(/\/+$/, '') : `${req.protocol}://${req.get('host')}`;
+  const baseOrigin = resolveOAuthBaseOrigin(req);
   const redirectUri = `${baseOrigin}/auth/oauth/${provider}/callback`;
 
   try {
@@ -305,7 +315,7 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
         existing.display_name = profile.name || profile.login || null;
       }
       syncUser(existing, { oauthProvider: provider, oauthSubject: subject });
-      logAction(existing.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, req.ip || '');
+      logAction(existing.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, getClientIp(req));
       res.json({ message: 'Внешний аккаунт привязан', provider, subject });
       return;
     }
@@ -313,9 +323,10 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
     const email = profile.email || `${provider}_${subject}@oauth.local`;
     const user = await upsertFirebaseUser(`${provider}:${subject}`, email, profile.name || profile.login || null, provider);
     ensureWelcomeChatForUser(user.id);
-    const token = createSession(user.id, req.ip || '', String(req.headers['user-agent'] || ''));
+    const clientIp = getClientIp(req);
+    const token = createSession(user.id, clientIp, String(req.headers['user-agent'] || ''));
     setSessionCookie(req, res, token);
-    logAction(user.id, 'oauth_login', `provider=${provider}`, req.ip || '');
+    logAction(user.id, 'oauth_login', `provider=${provider}`, clientIp);
     const acceptsHtml =
       req.method === 'GET' &&
       req.query.format !== 'json' &&
@@ -343,7 +354,7 @@ oauthRouter.post('/oauth/link', requireUser, (req: AuthenticatedRequest, res: Re
   }
   const stateData = consumeOAuthState(provider, state);
   if (!stateData || (stateData.linkUserId !== null && stateData.linkUserId !== req.userId)) {
-    logSecurityEvent('oauth_link_csrf_invalid', `provider=${provider}`, req.userId!, req.ip || '');
+    logSecurityEvent('oauth_link_csrf_invalid', `provider=${provider}`, req.userId!, getClientIp(req));
     res.status(400).json({ detail: 'Недействительный или просроченный CSRF state' });
     return;
   }
@@ -354,6 +365,6 @@ oauthRouter.post('/oauth/link', requireUser, (req: AuthenticatedRequest, res: Re
     return;
   }
   syncUser(user, { oauthProvider: provider, oauthSubject: subject });
-  logAction(user.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, req.ip || '');
+  logAction(user.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, getClientIp(req));
   res.json({ message: 'Аккаунт успешно привязан', provider, subject });
 });

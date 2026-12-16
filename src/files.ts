@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { Router, type Response } from 'express';
 import multer from 'multer';
-import { requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
+import { getClientIp, requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
 import { getDataDir, schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
 import { deleteFileInDb, syncFile } from './db/repository.ts';
@@ -23,11 +23,14 @@ import {
 } from './storage.ts';
 import {
   db,
+  getChatAvatarOwnerIds,
   getChatFileIds,
   getChatMessages,
-  getUserChatIds,
+  getFileReferencingChatIds,
   getUserFileIds,
+  hasActiveUserAvatarFile,
   indexFileRecord,
+  isAvatarFileReferenced,
   isChatMember,
   nowIso,
   unindexFileRecord,
@@ -230,6 +233,46 @@ const INLINE_PREVIEW_SAFE = new Set([
   '.mp3', '.wav', '.ogg', '.m4a', '.mp4', '.webm', '.pdf', '.txt',
 ]);
 
+const SAFE_MIME_BY_EXTENSION = new Map<string, string>([
+  ['.txt', 'text/plain; charset=utf-8'],
+  ['.md', 'text/markdown; charset=utf-8'],
+  ['.csv', 'text/csv; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.pdf', 'application/pdf'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.bmp', 'image/bmp'],
+  ['.mp3', 'audio/mpeg'],
+  ['.wav', 'audio/wav'],
+  ['.ogg', 'audio/ogg'],
+  ['.m4a', 'audio/mp4'],
+  ['.mp4', 'video/mp4'],
+  ['.webm', 'video/webm'],
+]);
+
+const DANGEROUS_ACTIVE_MIME_RE =
+  /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:javascript|ecmascript|x-javascript))/i;
+
+export function resolveSafeMimeType(ext: string, rawMime: string | undefined): string {
+  const normalizedExt = (ext || '').toLowerCase();
+  const mapped = SAFE_MIME_BY_EXTENSION.get(normalizedExt);
+  if (mapped) return mapped;
+  const cleaned = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!cleaned || DANGEROUS_ACTIVE_MIME_RE.test(cleaned)) {
+    return 'application/octet-stream';
+  }
+  return cleaned;
+}
+
+export function buildSafeContentDisposition(disposition: 'inline' | 'attachment', filename: string): string {
+  const safeAscii = (filename || 'file').replace(/["\r\n\\;]/g, '_');
+  const encoded = encodeURIComponent(filename || 'file');
+  return `${disposition}; filename="${safeAscii}"; filename*=UTF-8''${encoded}`;
+}
+
 const TEMP_UPLOAD_DIR = path.join(os.tmpdir(), 'krug-uploads');
 
 const uploadDiskStorage = multer.diskStorage({
@@ -409,8 +452,8 @@ function decryptBuffer(encrypted: Buffer, iv: Buffer, authTag: Buffer, keyId?: s
 function precheckUploadConstraints(userId: number, originalName: string, size: number, chatId: number | null) {
   const safeName = safeFilename(originalName);
   const ext = path.extname(safeName).toLowerCase();
-  if (ext && !ALLOWED_EXTENSIONS.has(ext)) {
-    throw new Error(`Тип файла ${ext} не разрешен`);
+  if (!ext || !ALLOWED_EXTENSIONS.has(ext)) {
+    throw new Error(`Тип файла ${ext || '(без расширения)'} не разрешен`);
   }
   if (size <= 0) {
     throw new Error('Пустой файл не допускается');
@@ -452,12 +495,14 @@ function finalizeFileRecord(
   ttlSeconds: number | null
 ) {
   const driver = getStorageDriver();
+  const ext = path.extname(safeName).toLowerCase();
+  const safeMime = resolveSafeMimeType(ext, mimeType);
   const record: FileRecord = {
     id,
     uploader_id: userId,
     chat_id: chatId,
     filename: safeName,
-    mime_type: mimeType || 'application/octet-stream',
+    mime_type: safeMime,
     size,
     stored_size: storedSize,
     compressed,
@@ -702,6 +747,42 @@ export async function storeAvatarImageFile(
   return { ...info, avatar_path: `/files/${info.id}?preview=1` };
 }
 
+export async function handleAvatarUploadFromRequest(
+  req: AuthenticatedRequest,
+  userId: number,
+  chatId: number | null = null
+): Promise<{ avatar_path: string; id: number } | null> {
+  if (req.file) {
+    return storeAvatarImageFile(
+      userId,
+      req.file.originalname,
+      req.file.mimetype,
+      req.file.path,
+      req.file.size,
+      chatId
+    );
+  }
+  if (req.body?.filename && req.body?.content_base64) {
+    const buf = Buffer.from(String(req.body.content_base64), 'base64');
+    return storeAvatarImageBuffer(
+      userId,
+      String(req.body.filename),
+      String(req.body.mime_type || 'image/png'),
+      buf,
+      chatId
+    );
+  }
+  return null;
+}
+
+function removeFileRecord(oldId: number, oldFile: FileRecord): void {
+  db.files.delete(oldId);
+  unindexFileRecord(oldFile);
+  deleteFileInDb(oldId);
+  void deleteEncryptedObject(`file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`).catch(() => {});
+  cacheDelete(`filedata:${oldId}`);
+}
+
 export function deleteFileRecordByAvatarPath(avatarPath: string | null | undefined): void {
   if (!avatarPath) return;
   const match = /^\/files\/(\d+)/.exec(String(avatarPath));
@@ -709,22 +790,11 @@ export function deleteFileRecordByAvatarPath(avatarPath: string | null | undefin
   const oldId = Number(match[1]);
   if (!Number.isInteger(oldId) || oldId <= 0) return;
 
-  const prefix = `/files/${oldId}`;
-  const isReferencedByUser = Array.from(db.users.values()).some(
-    (u) => u.avatar_path && (u.avatar_path === prefix || u.avatar_path.startsWith(`${prefix}?`))
-  );
-  const isReferencedByChat = Array.from(db.chats.values()).some(
-    (c) => c.avatar_path && (c.avatar_path === prefix || c.avatar_path.startsWith(`${prefix}?`))
-  );
-  if (isReferencedByUser || isReferencedByChat) return;
+  if (isAvatarFileReferenced(oldId)) return;
 
   const oldFile = db.files.get(oldId);
   if (!oldFile) return;
-  db.files.delete(oldId);
-  unindexFileRecord(oldFile);
-  deleteFileInDb(oldId);
-  void deleteEncryptedObject(`file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`).catch(() => {});
-  cacheDelete(`filedata:${oldId}`);
+  removeFileRecord(oldId, oldFile);
 }
 
 export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryptionKeyId()): Promise<{
@@ -777,16 +847,15 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
   return { rotated, skipped, target_key_id: nextKeyId };
 }
 
+let lastRetentionSweepAt = 0;
+
 export function pruneExpiredFiles(): number {
   const now = Date.now();
+  lastRetentionSweepAt = now;
   let removed = 0;
   for (const [id, file] of db.files.entries()) {
     if (file.expires_at !== null && file.expires_at <= now) {
-      db.files.delete(id);
-      unindexFileRecord(file);
-      deleteFileInDb(id);
-      void deleteEncryptedObject(`file_${id}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
-      cacheDelete(`filedata:${id}`);
+      removeFileRecord(id, file);
       removed += 1;
     }
   }
@@ -794,6 +863,13 @@ export function pruneExpiredFiles(): number {
     schedulePersistenceFlush();
   }
   return removed;
+}
+
+export function pruneExpiredFilesIfDue(cooldownMs = 15_000): number {
+  if (Date.now() - lastRetentionSweepAt < cooldownMs) {
+    return 0;
+  }
+  return pruneExpiredFiles();
 }
 
 export function startFileRetentionScheduler(intervalMs?: number): NodeJS.Timeout {
@@ -863,14 +939,14 @@ filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upl
         chatId,
         ttl
       );
-      logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
+      logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, getClientIp(req));
       res.json(info);
       return;
     }
     if (req.body?.filename && req.body?.content_base64) {
       const buf = Buffer.from(String(req.body.content_base64), 'base64');
       const info = await storeUploadedBuffer(userId, String(req.body.filename), String(req.body.mime_type || 'application/octet-stream'), buf, chatId, ttl);
-      logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, req.ip || '');
+      logAction(userId, 'file_uploaded', `file_id=${info.id} name=${info.filename}`, getClientIp(req));
       res.json(info);
       return;
     }
@@ -906,7 +982,7 @@ filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.ar
     for (const f of uploaded) {
       results.push(await storeUploadedFilePath(userId, f.originalname, f.mimetype, f.path, f.size, chatId, ttl));
     }
-    logAction(userId, 'files_uploaded_multiple', `count=${results.length}`, req.ip || '');
+    logAction(userId, 'files_uploaded_multiple', `count=${results.length}`, getClientIp(req));
     res.json({ files: results });
   } catch (err) {
     const status = err instanceof FileQuotaError ? err.statusCode : 400;
@@ -918,7 +994,7 @@ filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.ar
 
 filesRouter.post('/cleanup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const removed = pruneExpiredFiles();
-  logAction(req.userId!, 'files_cleanup', `removed=${removed}`, req.ip || '');
+  logAction(req.userId!, 'files_cleanup', `removed=${removed}`, getClientIp(req));
   res.json({ removed });
 });
 
@@ -926,7 +1002,7 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
   try {
     const targetKeyId = req.body?.target_key_id ? String(req.body.target_key_id) : getActiveEncryptionKeyId();
     const result = await rotateFileEncryptionKeys(targetKeyId);
-    logAction(req.userId!, 'files_keys_rotated', `key_id=${result.target_key_id} rotated=${result.rotated}`, req.ip || '');
+    logAction(req.userId!, 'files_keys_rotated', `key_id=${result.target_key_id} rotated=${result.rotated}`, getClientIp(req));
     res.json(result);
   } catch (err) {
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка ротации ключей' });
@@ -934,7 +1010,7 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
 });
 
 filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFiles();
+  pruneExpiredFilesIfDue();
   const userId = req.userId!;
   let chatId: number | null = null;
   try {
@@ -957,7 +1033,8 @@ filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response
 });
 
 filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFiles();
+  pruneExpiredFilesIfDue();
+  const now = Date.now();
   const userId = req.userId!;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
   let chatId: number | null = null;
@@ -977,7 +1054,9 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
   const matchedFiles: FileRecord[] = [];
   for (const fid of candidateIds) {
     const f = db.files.get(fid);
-    if (f) matchedFiles.push(f);
+    if (f && (f.expires_at === null || f.expires_at > now)) {
+      matchedFiles.push(f);
+    }
   }
   const items = matchedFiles
     .sort((a, b) => b.id - a.id)
@@ -997,11 +1076,17 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
 });
 
 filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFiles();
+  pruneExpiredFilesIfDue();
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
   const file = db.files.get(fileId);
   if (!file) {
+    res.status(404).json({ detail: 'Файл не найден' });
+    return;
+  }
+  if (file.expires_at !== null && file.expires_at <= Date.now()) {
+    removeFileRecord(fileId, file);
+    schedulePersistenceFlush();
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
@@ -1013,38 +1098,29 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     (file.chat_id !== null && isChatMemberOrAdmin(file.chat_id, userId));
 
   if (!allowed) {
-    for (const cid of getUserChatIds(userId)) {
-      if (getChatMessages(cid).some((m) => !m.is_deleted && m.file_id === fileId)) {
-        allowed = true;
-        break;
+    const referencingChatIds = getFileReferencingChatIds(fileId);
+    if (referencingChatIds && referencingChatIds.size > 0) {
+      for (const cid of referencingChatIds) {
+        if (isChatMember(cid, userId) && getChatMessages(cid).some((m) => !m.is_deleted && m.file_id === fileId)) {
+          allowed = true;
+          break;
+        }
       }
     }
   }
 
-  if (!allowed) {
-    const expectedAvatarPrefix = `/files/${fileId}`;
-    for (const u of db.users.values()) {
-      if (
-        u.is_active &&
-        u.avatar_path &&
-        (u.avatar_path === expectedAvatarPrefix || u.avatar_path.startsWith(`${expectedAvatarPrefix}?`))
-      ) {
-        allowed = true;
-        break;
-      }
-    }
+  if (!allowed && hasActiveUserAvatarFile(fileId)) {
+    allowed = true;
   }
 
   if (!allowed) {
-    const expectedAvatarPrefix = `/files/${fileId}`;
-    for (const c of db.chats.values()) {
-      if (
-        c.avatar_path &&
-        (c.avatar_path === expectedAvatarPrefix || c.avatar_path.startsWith(`${expectedAvatarPrefix}?`)) &&
-        isChatMemberOrAdmin(c.id, userId)
-      ) {
-        allowed = true;
-        break;
+    const chatAvatarOwners = getChatAvatarOwnerIds(fileId);
+    if (chatAvatarOwners && chatAvatarOwners.size > 0) {
+      for (const cid of chatAvatarOwners) {
+        if (isChatMemberOrAdmin(cid, userId)) {
+          allowed = true;
+          break;
+        }
       }
     }
   }
@@ -1066,6 +1142,8 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   const preview = Number(req.query.preview || 0) === 1;
   const ext = path.extname(file.filename).toLowerCase();
   const disposition = preview && INLINE_PREVIEW_SAFE.has(ext) ? 'inline' : 'attachment';
+  const safeContentType = resolveSafeMimeType(ext, file.mime_type);
+  const safeDispositionHeader = buildSafeContentDisposition(disposition, file.filename);
   const storageKey = `file_${fileId}_${file.checksum.slice(0, 12)}.enc`;
 
   const cacheKey = `filedata:${fileId}`;
@@ -1080,8 +1158,8 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
       const decipher = crypto.createDecipheriv('aes-256-gcm', getFileEncryptionKeyById(file.key_id || 'v1'), file.iv);
       decipher.setAuthTag(file.auth_tag);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Type', file.mime_type || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `${disposition}; filename="${file.filename}"`);
+      res.setHeader('Content-Type', safeContentType);
+      res.setHeader('Content-Disposition', safeDispositionHeader);
       try {
         if (file.compressed) {
           await pipeline(readStream, decipher, zlib.createGunzip(), res);
@@ -1115,8 +1193,8 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   }
 
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Type', file.mime_type || 'application/octet-stream');
-  res.setHeader('Content-Disposition', `${disposition}; filename="${file.filename}"`);
+  res.setHeader('Content-Type', safeContentType);
+  res.setHeader('Content-Disposition', safeDispositionHeader);
   res.send(plain);
 });
 
@@ -1133,13 +1211,9 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
   }
-  db.files.delete(fileId);
-  unindexFileRecord(file);
-  deleteFileInDb(fileId);
-  void deleteEncryptedObject(`file_${fileId}_${file.checksum.slice(0, 12)}.enc`).catch(() => {});
-  cacheDelete(`filedata:${fileId}`);
+  removeFileRecord(fileId, file);
   schedulePersistenceFlush(true);
   dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
-  logAction(userId, 'file_deleted', `file_id=${fileId}`, req.ip || '');
+  logAction(userId, 'file_deleted', `file_id=${fileId}`, getClientIp(req));
   res.json({ message: 'Файл удален' });
 });

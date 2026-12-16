@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Express, Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { validateSession, validateSessionAsync } from './auth.ts';
+import { isSafeSessionToken, parseCookies, validateSession, validateSessionAsync } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
@@ -20,14 +20,8 @@ const PRESENCE_TTL_SECONDS = 90;
 let pubsubSubscribed = false;
 
 function parseCookieToken(cookieHeader: string | undefined): string {
-  if (!cookieHeader) return '';
-  for (const part of cookieHeader.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx > 0 && part.slice(0, idx).trim() === 'krug_session') {
-      return decodeURIComponent(part.slice(idx + 1).trim());
-    }
-  }
-  return '';
+  const token = parseCookies(cookieHeader)['krug_session'] || '';
+  return isSafeSessionToken(token) ? token : '';
 }
 
 export function isWsOriginAllowed(origin: string | undefined, req: IncomingMessage): boolean {
@@ -149,7 +143,7 @@ export function attachSseRoutes(app: Express): void {
       token = parseCookieToken(req.headers.cookie);
     }
 
-    if (!token) {
+    if (!isSafeSessionToken(token)) {
       res.status(401).json({ detail: 'Требуется авторизация' });
       return;
     }

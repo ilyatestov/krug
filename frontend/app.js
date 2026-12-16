@@ -6,6 +6,7 @@ import {
   setToken,
 } from '/api.js';
 import {
+  BoundedBlobUrlCache,
   DEFAULT_MESSAGE_WINDOW,
   EMOJI_LIST,
   QUICK_REACTIONS,
@@ -107,8 +108,8 @@ let lightboxSlides = [];
 let lightboxIndex = 0;
 let pendingInviteToken = extractInviteTokenFromSearch(window.location.search);
 const renderMetrics = { chatsMs: 0, messagesMs: 0 };
-const thumbUrlCache = new Map();
-const avatarBlobCache = new Map();
+const thumbUrlCache = new BoundedBlobUrlCache(180);
+const avatarBlobCache = new BoundedBlobUrlCache(100);
 const avatarPending = new Map();
 
 const $ = (id) => document.getElementById(id);
@@ -321,17 +322,7 @@ modalBackdrop.addEventListener('click', (e) => {
 });
 
 function clearThumbCache() {
-  for (const url of thumbUrlCache.values()) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {}
-  }
   thumbUrlCache.clear();
-  for (const url of avatarBlobCache.values()) {
-    try {
-      URL.revokeObjectURL(url);
-    } catch {}
-  }
   avatarBlobCache.clear();
   avatarPending.clear();
 }
@@ -1151,6 +1142,7 @@ function renderChatList() {
     chatlistEl.appendChild(empty);
     return;
   }
+  const listFrag = document.createDocumentFragment();
   for (const item of visibleChats) {
     const c = item.chat;
     const unreadCount = Math.max(0, Number(item.unread_count || 0));
@@ -1232,8 +1224,9 @@ function renderChatList() {
     });
 
     row.append(mainBtn, pinBtn);
-    chatlistEl.appendChild(row);
+    listFrag.appendChild(row);
   }
+  chatlistEl.appendChild(listFrag);
   if (typeof performance !== 'undefined' && performance.mark && performance.measure) {
     performance.mark('krug:renderChats:end');
     try {

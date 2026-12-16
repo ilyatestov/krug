@@ -121,10 +121,14 @@ graphqlRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Resp
       if (db.users.get(userId)?.role !== 'admin') {
         throw new Error('Требуются права администратора');
       }
+      let activeMessages = 0;
+      for (const m of db.messages.values()) {
+        if (!m.is_deleted) activeMessages += 1;
+      }
       return {
         users_total: db.users.size,
         chats_total: db.chats.size,
-        messages_total: Array.from(db.messages.values()).filter((m) => !m.is_deleted).length,
+        messages_total: activeMessages,
         files_total: db.files.size,
       };
     },
@@ -144,6 +148,9 @@ graphqlRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Resp
         topic,
         is_private: 0,
         is_archived: 0,
+        pinned_message_id: null,
+        pinned_message_ids: [],
+        avatar_path: null,
         created_by: userId,
         created_at: now,
         updated_at: now,

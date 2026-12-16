@@ -214,7 +214,7 @@ function rateLimitReset(identifier: string): void {
   }
 }
 
-function getClientIp(req: Request): string {
+export function getClientIp(req: Request): string {
   const trustProxy = req.app?.get ? (req.app.get('trust proxy') as boolean | number | string) : false;
   return resolveClientIp(req, trustProxy);
 }
@@ -232,7 +232,11 @@ export async function globalRateLimiter(req: Request, res: Response, next: NextF
 
 // ---------------- Sessions & Cookies ----------------
 
-function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+export function isSafeSessionToken(token: string): boolean {
+  return token.length > 0 && token.length <= 4096 && !/[\r\n\0]/.test(token);
+}
+
+export function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   if (!cookieHeader) return out;
   for (const part of cookieHeader.split(';')) {
@@ -240,7 +244,12 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (idx > 0) {
       const k = part.slice(0, idx).trim();
       const v = part.slice(idx + 1).trim();
-      out[k] = decodeURIComponent(v);
+      if (!k || v.length > 4096) continue;
+      try {
+        out[k] = decodeURIComponent(v);
+      } catch {
+        out[k] = v;
+      }
     }
   }
   return out;
@@ -463,7 +472,7 @@ export async function requireUser(req: AuthenticatedRequest, res: Response, next
     }
   }
 
-  if (!token) {
+  if (!isSafeSessionToken(token)) {
     res.status(401).json({ detail: 'Требуется авторизация' });
     return;
   }
@@ -764,7 +773,7 @@ authRouter.get('/session', async (req: Request, res: Response) => {
     }
   }
 
-  if (!token) {
+  if (!isSafeSessionToken(token)) {
     res.json({ authenticated: false, user: null });
     return;
   }

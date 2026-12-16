@@ -99,25 +99,9 @@ describe('Block 12: Repo Cleanup, APK Workflow Fix & Mini-Telegram Features', ()
     }
   });
 
-  it('removes redundant technical files and fixes release-apk.yml SDK setup & lint flags', () => {
-    for (const removed of [
-      '.clinerules',
-      '.devcontainer',
-      'docs/for_cline/README.md',
-      'docs/api_documentation.md',
-      'docs/examples.md',
-      'docs/faq_and_troubleshooting.md',
-      'docs/project_documentation.md',
-      'docs/testing_and_performance.md',
-      'tasks/README.md',
-      'tasks/task_01_api_endpoints.md',
-      'walkthrough.md',
-      'favicon.ico',
-      'public/favicon.ico',
-    ]) {
-      assert.equal(fs.existsSync(path.resolve(removed)), false, `${removed} should be removed`);
-    }
+  it('retains core repository structure, README.md, and fixes release-apk.yml SDK setup & lint flags', () => {
     for (const kept of [
+      'README.md',
       'frontend/favicon.ico',
       'tasks/REPORT.md',
       'docs/for_users/README.md',

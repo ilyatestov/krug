@@ -9,6 +9,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import cors from 'cors';
 import {
   authRouter,
+  getClientIp,
   globalRateLimiter,
   requireAdmin,
   startSessionCleanupScheduler,
@@ -63,6 +64,7 @@ export function createApp() {
   }
 
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', parseTrustProxySetting(process.env.KRUG_TRUST_PROXY));
 
   const allowedOriginsEnv = parseAllowedOriginsEnv(process.env.KRUG_ALLOWED_ORIGINS);
@@ -85,6 +87,8 @@ export function createApp() {
     res.setHeader('X-Request-Id', requestId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
     next();
   });
 
@@ -334,7 +338,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
 
   app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
     const message = err instanceof Error ? err.message : 'Internal server error';
-    logAction(null, 'system_error', `${req.method} ${req.path}: ${message}`, req.ip || '');
+    logAction(null, 'system_error', `${req.method} ${req.path}: ${message}`, getClientIp(req));
     dispatchWebhook('system_error', { method: req.method, path: req.path, message });
     if (!res.headersSent) {
       res.status(500).json({ detail: 'Внутренняя ошибка сервера' });
