@@ -191,9 +191,11 @@ jobs:
         run: |
           LOG_FILE="${RUNNER_TEMP}/gradle-build.log"
           if [ -f "${LOG_FILE}" ]; then
-            ERR_LINE="$(grep -m1 -E '^(FAILURE:|> |Execution failed for task)' "${LOG_FILE}" || true)"
-            if [ -n "${ERR_LINE}" ]; then
-              echo "::error::Gradle APK build failed: ${ERR_LINE}"
+            ERR_SUMMARY="$(python3 -c 'import re,sys; t=open(sys.argv[1],encoding="utf-8",errors="replace").read(); m=re.search(r"\* What went wrong:\s*(.*?)(?:\n\* Try:|\n\* Exception is:|\Z)",t,re.S); p=[re.sub(r"\s+"," ",m.group(1)).strip()] if m else []; c=re.findall(r"^Caused by:\s*(.+)$",t,re.M); p+=([" | ".join(c[:3])] if c else []); p=p if p else [" | ".join([l.strip() for l in t.splitlines() if l.strip()][-8:])]; print(" — ".join(p)[:800])' "${LOG_FILE}" || true)"
+            if [ -n "${ERR_SUMMARY}" ]; then
+              echo "::error::Gradle APK build failed: ${ERR_SUMMARY}"
+            else
+              echo "::error::Gradle APK build failed (empty error summary)"
             fi
             {
               echo "### Android APK Build Failure"
