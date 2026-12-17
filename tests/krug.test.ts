@@ -456,7 +456,9 @@ describe('Krug Full API & Security Suite', () => {
   });
 
   it('delivers real-time WebSocket ping/pong, new_message broadcasts, and enforces chat membership', async () => {
-    const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(bobToken)}`);
+    const ws = new WebSocket(`${wsBaseUrl}/ws`, {
+      headers: { Authorization: `Bearer ${bobToken}` },
+    });
     const received: Array<{ event?: string; detail?: string }> = [];
 
     await new Promise<void>((resolve, reject) => {

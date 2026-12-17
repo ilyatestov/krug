@@ -51,6 +51,7 @@ const RATE_LIMIT_IP_MAX_ATTEMPTS = 25;
 const GLOBAL_RATE_LIMIT_MAX = 300;
 const TOTP_PERIOD = 30;
 const TOTP_DIGITS = 6;
+const REALTIME_TICKET_TTL_SECONDS = 30;
 const COOKIE_NAME = 'krug_session';
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -299,6 +300,125 @@ interface CachedSessionPayload {
   user_id: number;
   expires_at: number;
   created_at?: number;
+}
+
+interface RealtimeTicketPayload {
+  user_id: number;
+  session_token_hash: string;
+  require_active_session: boolean;
+  expires_at: number;
+  created_at: number;
+}
+
+function getRealtimeTicketCacheKey(ticketHash: string): string {
+  return makeKey('rt_ticket', ticketHash);
+}
+
+export async function createRealtimeTicketAsync(
+  userId: number,
+  sessionTokenHash: string,
+  requireActiveSession = true
+): Promise<{ ticket: string; expires_in: number }> {
+  const ticket = generateToken();
+  const key = getRealtimeTicketCacheKey(tokenHash(ticket));
+  const now = Date.now();
+  const payload: RealtimeTicketPayload = {
+    user_id: userId,
+    session_token_hash: sessionTokenHash,
+    require_active_session: requireActiveSession,
+    expires_at: now + REALTIME_TICKET_TTL_SECONDS * 1000,
+    created_at: now,
+  };
+  await redis.set(key, payload, REALTIME_TICKET_TTL_SECONDS);
+  return { ticket, expires_in: REALTIME_TICKET_TTL_SECONDS };
+}
+
+export async function consumeRealtimeTicketAsync(
+  ticket: string
+): Promise<{ userId: number; tokenHash: string } | null> {
+  if (!isSafeSessionToken(ticket)) return null;
+  const key = getRealtimeTicketCacheKey(tokenHash(ticket));
+  const client = getRedisClient();
+  let payload: RealtimeTicketPayload | null = null;
+
+  if (client) {
+    try {
+      const raw = await client.get(key);
+      if (raw !== null) {
+        const deletedCount = await client.del(key);
+        cacheDelete(key);
+        if (deletedCount >= 1) {
+          payload = JSON.parse(raw) as RealtimeTicketPayload;
+        }
+      }
+    } catch {
+      payload = null;
+    }
+  } else {
+    const localPayload = cacheGet<RealtimeTicketPayload>(key);
+    if (localPayload) {
+      cacheDelete(key);
+      payload = localPayload;
+    }
+  }
+
+  if (
+    !payload ||
+    typeof payload.user_id !== 'number' ||
+    typeof payload.session_token_hash !== 'string' ||
+    typeof payload.expires_at !== 'number' ||
+    payload.expires_at <= Date.now()
+  ) {
+    return null;
+  }
+
+  const localRevokedAfter = cacheGet<number>(getUserRevokedAfterCacheKey(payload.user_id));
+  if (typeof localRevokedAfter === 'number' && (payload.created_at ?? 0) <= localRevokedAfter) {
+    return null;
+  }
+
+  if (client) {
+    try {
+      const revokedRaw = await client.get(getUserRevokedAfterCacheKey(payload.user_id));
+      if (revokedRaw !== null) {
+        const revokedAfter = Number(revokedRaw);
+        if (Number.isFinite(revokedAfter) && (payload.created_at ?? 0) <= revokedAfter) {
+          return null;
+        }
+      }
+    } catch {
+      // Fail-closed user/session checks still apply below
+    }
+  }
+
+  if (payload.require_active_session) {
+    const sessionKey = getSessionCacheKey(payload.session_token_hash);
+    let sessionAlive = db.sessionsByTokenHash.has(payload.session_token_hash);
+    if (!sessionAlive && client) {
+      try {
+        const sessionRaw = await client.get(sessionKey);
+        if (sessionRaw) {
+          const sess = JSON.parse(sessionRaw) as CachedSessionPayload;
+          sessionAlive = Boolean(sess && typeof sess.expires_at === 'number' && sess.expires_at > Date.now());
+        }
+      } catch {
+        sessionAlive = false;
+      }
+    }
+    if (!sessionAlive) {
+      return null;
+    }
+  }
+
+  let user = db.users.get(payload.user_id);
+  if (!user) {
+    user = (await fetchUserByIdFromDb(payload.user_id)) ?? undefined;
+  }
+  if (!user || !user.is_active) {
+    return null;
+  }
+
+  return { userId: payload.user_id, tokenHash: payload.session_token_hash };
 }
 
 export function createSession(userId: number, ipAddress = '', userAgent = ''): string {
@@ -1184,4 +1304,13 @@ authRouter.get('/csrf-token', requireUser, async (req: AuthenticatedRequest, res
   const token = crypto.randomBytes(24).toString('base64url');
   await redis.set(makeKey('csrf', String(req.userId)), token, SESSION_TTL_MINUTES * 60);
   res.json({ csrf_token: token });
+});
+
+authRouter.post('/realtime-ticket', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const token = req.bearerToken || '';
+  const th = token ? tokenHash(token) : '';
+  const isSession = Boolean(token && (await validateSessionAsync(token)) !== null);
+  const ticketPayload = await createRealtimeTicketAsync(req.userId!, th, isSession);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(ticketPayload);
 });

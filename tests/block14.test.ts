@@ -52,7 +52,9 @@ async function api(
 function connectWs(wsUrl: string, token: string): Promise<{ ws: WebSocket; events: any[] }> {
   return new Promise((resolve, reject) => {
     const events: any[] = [];
-    const ws = new WebSocket(`${wsUrl}/ws?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`${wsUrl}/ws`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const timer = setTimeout(() => reject(new Error('WS connect timeout')), 4000);
     ws.on('message', (raw) => {
       try {

@@ -170,7 +170,9 @@ describe('Audit Regression Fixes', () => {
     const msg1Id = Number(msg1.data.id);
     const msg2Id = Number(msg2.data.id);
 
-    const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(token)}`);
+    const ws = new WebSocket(`${wsBaseUrl}/ws`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
     const wsEvents: Array<Record<string, unknown>> = [];
     await new Promise<void>((resolve, reject) => {
       ws.once('open', () => resolve());

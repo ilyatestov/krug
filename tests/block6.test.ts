@@ -301,7 +301,9 @@ describe('Block 6: Redis Auto-Reconnect, Distributed Presence, RFC 8291 Web Push
     initRedisClient(mockRedis.url);
     try {
       await new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(token)}`);
+        const ws = new WebSocket(`${wsBaseUrl}/ws`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         ws.on('message', async (raw) => {
           const evt = JSON.parse(raw.toString()) as { event: string };
           if (evt.event === 'connected') {

@@ -9,9 +9,11 @@ export function createRealtimeClient({
   let wsReconnectTimer = null;
   let wsReconnectAttempt = 0;
   let wsHandshakeFailedCount = 0;
+  let wsConnectSeq = 0;
   let eventSource = null;
   let sseReconnectTimer = null;
   let sseWsProbeTimer = null;
+  let sseConnectSeq = 0;
   let mode = 'off';
 
   function setMode(nextMode) {
@@ -21,7 +23,30 @@ export function createRealtimeClient({
     }
   }
 
+  async function acquireRealtimeTicket(token) {
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    const res = await fetch('/auth/realtime-ticket', {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+    });
+    if (!res.ok) {
+      const err = new Error(`Realtime ticket failed: ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    const data = await res.json();
+    if (!data || !data.ticket) {
+      throw new Error('Missing realtime ticket');
+    }
+    return String(data.ticket);
+  }
+
   function closeSse() {
+    sseConnectSeq += 1;
     if (sseReconnectTimer) {
       clearTimeout(sseReconnectTimer);
       sseReconnectTimer = null;
@@ -39,6 +64,7 @@ export function createRealtimeClient({
   }
 
   function closeWs() {
+    wsConnectSeq += 1;
     if (wsReconnectTimer) {
       clearTimeout(wsReconnectTimer);
       wsReconnectTimer = null;
@@ -52,11 +78,54 @@ export function createRealtimeClient({
     }
   }
 
-  function connectSse() {
+  function scheduleSseReconnect() {
+    if (hasActiveSession() && !sseReconnectTimer) {
+      sseReconnectTimer = setTimeout(() => {
+        sseReconnectTimer = null;
+        if (hasActiveSession() && (!ws || ws.readyState !== WebSocket.OPEN)) {
+          void connectSse();
+        }
+      }, 4000);
+    }
+  }
+
+  function scheduleWsReconnect() {
+    if (!hasActiveSession()) return;
+    const delayMs = Math.min(30000, 500 * Math.pow(2, wsReconnectAttempt));
+    wsReconnectAttempt += 1;
+    wsReconnectTimer = setTimeout(() => {
+      wsReconnectTimer = null;
+      if (hasActiveSession()) void connectWs();
+    }, delayMs);
+  }
+
+  async function connectSse() {
     if (!hasActiveSession() || typeof EventSource === 'undefined') return;
     closeSse();
+    const seq = sseConnectSeq;
     const token = getToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    let qs = '';
+    if (token) {
+      try {
+        const ticket = await acquireRealtimeTicket(token);
+        if (seq !== sseConnectSeq || !hasActiveSession()) return;
+        qs = `?ticket=${encodeURIComponent(ticket)}`;
+      } catch (err) {
+        if (seq !== sseConnectSeq || !hasActiveSession()) return;
+        if (err && err.status === 401) {
+          disconnect();
+          if (typeof onEvent === 'function') {
+            onEvent({ event: 'session_revoked', reason: 'session_revoked' });
+          }
+          return;
+        }
+        setMode('off');
+        scheduleSseReconnect();
+        return;
+      }
+    }
+
+    if (seq !== sseConnectSeq || !hasActiveSession()) return;
     const es = new EventSource(`/events${qs}`, { withCredentials: true });
     eventSource = es;
     es.onopen = () => {
@@ -81,33 +150,53 @@ export function createRealtimeClient({
       if (es.readyState === EventSource.CLOSED) {
         eventSource = null;
         setMode('off');
-        if (hasActiveSession() && !sseReconnectTimer) {
-          sseReconnectTimer = setTimeout(() => {
-            sseReconnectTimer = null;
-            if (hasActiveSession() && (!ws || ws.readyState !== WebSocket.OPEN)) {
-              connectSse();
-            }
-          }, 4000);
-        }
+        scheduleSseReconnect();
       }
     };
     if (hasActiveSession() && !sseWsProbeTimer) {
       sseWsProbeTimer = setTimeout(() => {
         sseWsProbeTimer = null;
         if (hasActiveSession() && (!ws || ws.readyState !== WebSocket.OPEN)) {
-          connectWs();
+          void connectWs();
         }
       }, 60000);
     }
   }
 
-  function connectWs() {
+  async function connectWs() {
     closeWs();
     if (!hasActiveSession()) return;
-    let openedThisAttempt = false;
+    const seq = wsConnectSeq;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const token = getToken();
-    const qs = token ? `?token=${encodeURIComponent(token)}` : '';
+    let qs = '';
+    if (token) {
+      try {
+        const ticket = await acquireRealtimeTicket(token);
+        if (seq !== wsConnectSeq || !hasActiveSession()) return;
+        qs = `?ticket=${encodeURIComponent(ticket)}`;
+      } catch (err) {
+        if (seq !== wsConnectSeq || !hasActiveSession()) return;
+        if (err && err.status === 401) {
+          disconnect();
+          if (typeof onEvent === 'function') {
+            onEvent({ event: 'session_revoked', reason: 'session_revoked' });
+          }
+          return;
+        }
+        wsHandshakeFailedCount += 1;
+        if (wsHandshakeFailedCount >= 1 && typeof EventSource !== 'undefined') {
+          void connectSse();
+          return;
+        }
+        setMode(eventSource ? 'sse' : 'off');
+        scheduleWsReconnect();
+        return;
+      }
+    }
+
+    if (seq !== wsConnectSeq || !hasActiveSession()) return;
+    let openedThisAttempt = false;
     const socket = new WebSocket(`${proto}//${location.host}/ws${qs}`);
     ws = socket;
     socket.onopen = () => {
@@ -136,19 +225,12 @@ export function createRealtimeClient({
       if (!openedThisAttempt && hasActiveSession()) {
         wsHandshakeFailedCount += 1;
         if (wsHandshakeFailedCount >= 1 && typeof EventSource !== 'undefined') {
-          connectSse();
+          void connectSse();
           return;
         }
       }
       setMode(eventSource ? 'sse' : 'off');
-      if (hasActiveSession()) {
-        const delayMs = Math.min(30000, 500 * Math.pow(2, wsReconnectAttempt));
-        wsReconnectAttempt += 1;
-        wsReconnectTimer = setTimeout(() => {
-          wsReconnectTimer = null;
-          if (hasActiveSession()) connectWs();
-        }, delayMs);
-      }
+      scheduleWsReconnect();
     };
   }
 
@@ -165,7 +247,7 @@ export function createRealtimeClient({
     wsReconnectAttempt = 0;
     wsHandshakeFailedCount = 0;
     closeSse();
-    connectWs();
+    void connectWs();
   }
 
   function isWsOpen() {
@@ -187,8 +269,12 @@ export function createRealtimeClient({
   }
 
   return {
-    connect: connectWs,
-    connectSse,
+    connect: () => {
+      void connectWs();
+    },
+    connectSse: () => {
+      void connectSse();
+    },
     reconnectNow,
     disconnect,
     isWsOpen,

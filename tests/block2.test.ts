@@ -240,8 +240,9 @@ describe('Block 2: Free Deploy Persistence, Security, WS & GraphQL Parity', () =
     await assert.rejects(
       () =>
         new Promise<void>((resolve, reject) => {
-          const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(aliceToken)}`, {
+          const ws = new WebSocket(`${wsBaseUrl}/ws`, {
             origin: 'https://evil.example',
+            headers: { Authorization: `Bearer ${aliceToken}` },
           });
           ws.on('open', () => {
             ws.close();
@@ -253,8 +254,9 @@ describe('Block 2: Free Deploy Persistence, Security, WS & GraphQL Parity', () =
 
     // Same-origin connects, then > 64 KB payload triggers maxPayload close
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(aliceToken)}`, {
+      const ws = new WebSocket(`${wsBaseUrl}/ws`, {
         origin: baseUrl,
+        headers: { Authorization: `Bearer ${aliceToken}` },
       });
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString()) as { event?: string };

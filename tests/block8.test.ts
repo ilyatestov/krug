@@ -286,7 +286,9 @@ describe('Block 8: Shared Redis Sessions, SMTP Retries, File Quotas/Retention, O
       cacheClear();
 
       await new Promise<void>((resolve, reject) => {
-        const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(token)}`);
+        const ws = new WebSocket(`${wsBaseUrl}/ws`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         ws.on('message', (raw) => {
           const msg = JSON.parse(raw.toString()) as { event: string; user_id?: number };
           if (msg.event === 'connected') {

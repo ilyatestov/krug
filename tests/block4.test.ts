@@ -27,6 +27,7 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
       'app/build.gradle',
       'app/proguard-rules.pro',
       'app/src/main/AndroidManifest.xml',
+      'app/src/main/res/xml/network_security_config.xml',
       'app/src/main/res/values/colors.xml',
       'app/src/main/res/values/strings.xml',
       'app/src/main/res/values/styles.xml',
@@ -74,8 +75,13 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(manifest.includes('android.permission.INTERNET'));
     assert.ok(manifest.includes('android.permission.RECORD_AUDIO'));
     assert.ok(manifest.includes('android.hardware.microphone'));
-    assert.ok(manifest.includes('android:usesCleartextTraffic="true"'));
+    assert.ok(manifest.includes('android:usesCleartextTraffic="false"'));
+    assert.ok(manifest.includes('android:networkSecurityConfig="@xml/network_security_config"'));
     assert.ok(manifest.includes('android.intent.action.MAIN'));
+
+    const netSecXml = fs.readFileSync(path.join(resDir, 'xml/network_security_config.xml'), 'utf-8');
+    assert.ok(netSecXml.includes('cleartextTrafficPermitted="false"'));
+    assert.ok(netSecXml.includes('<domain includeSubdomains="false">localhost</domain>'));
 
     const javaSrc = fs.readFileSync(
       path.join(androidDir, 'app/src/main/java/com/krug/chat/MainActivity.java'),
@@ -83,11 +89,18 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     );
     assert.ok(javaSrc.includes('setJavaScriptEnabled(true)'));
     assert.ok(javaSrc.includes('setDomStorageEnabled(true)'));
+    assert.ok(javaSrc.includes('MIXED_CONTENT_NEVER_ALLOW'));
     assert.ok(javaSrc.includes('CookieManager.getInstance()'));
     assert.ok(javaSrc.includes('onShowFileChooser'));
     assert.ok(javaSrc.includes('onPermissionRequest'));
     assert.ok(javaSrc.includes('isTrustedServerOrigin'));
+    assert.ok(javaSrc.includes('isBridgeOriginTrusted'));
+    assert.ok(javaSrc.includes('openExternalUri'));
     assert.ok(javaSrc.includes('Manifest.permission.RECORD_AUDIO'));
+    assert.ok(javaSrc.includes('Manifest.permission.WRITE_EXTERNAL_STORAGE'));
+    assert.ok(javaSrc.includes('Base64InputStream'));
+    assert.ok(!javaSrc.includes('handler.proceed()'), 'SSL error handler must never bypass certificate checks');
+    assert.ok(javaSrc.includes('handler.cancel()'));
     assert.ok(javaSrc.includes('addJavascriptInterface(new KrugAndroidBridge(), "KrugAndroid")'));
     assert.ok(javaSrc.includes('saveBase64File'));
     assert.ok(javaSrc.includes('openServerSettings'));

@@ -531,7 +531,9 @@ describe('Tasks 21–24: Persistence, Distributed Redis, OAuth/Push/Alerts, DevO
 
     // WebSocket ping sanity check
     await new Promise<void>((resolve, reject) => {
-      const ws = new WebSocket(`${wsBaseUrl}/ws?token=${encodeURIComponent(token)}`);
+      const ws = new WebSocket(`${wsBaseUrl}/ws`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       ws.on('message', (raw) => {
         const msg = JSON.parse(raw.toString()) as { event: string };
         if (msg.event === 'connected') ws.send(JSON.stringify({ event: 'ping' }));

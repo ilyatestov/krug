@@ -199,12 +199,14 @@ function insertTestUser(id: number, username: string, role = 'member', isActive 
   return u;
 }
 
-function openWsClient(wsUrl: string): Promise<{
+function openWsClient(wsUrl: string, token?: string): Promise<{
   ws: WebSocket;
   waitClose: Promise<{ code: number; reason: string }>;
 }> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl);
+    const ws = token
+      ? new WebSocket(wsUrl, { headers: { Authorization: `Bearer ${token}` } })
+      : new WebSocket(wsUrl);
     let settled = false;
     const waitClose = new Promise<{ code: number; reason: string }>((resClose) => {
       ws.on('close', (code, reasonBuf) => {
@@ -237,14 +239,16 @@ function openWsClient(wsUrl: string): Promise<{
   });
 }
 
-function openSseClient(url: string): Promise<{
+function openSseClient(url: string, token?: string): Promise<{
   chunks: string[];
   waitEnd: Promise<void>;
   abort: () => void;
 }> {
   const ac = new AbortController();
   const chunks: string[] = [];
-  return fetch(url, { signal: ac.signal }).then((res) => {
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return fetch(url, { signal: ac.signal, headers }).then((res) => {
     assert.equal(res.status, 200);
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
@@ -463,9 +467,9 @@ describe('P0-1: Session Fail-Closed Validation, Distributed Redis CSRF, and Forc
       });
       await new Promise((r) => setTimeout(r, 30));
 
-      const wsA = await openWsClient(`${wsBaseUrl}/ws?token=${encodeURIComponent(bobTokenA)}`);
-      const wsB = await openWsClient(`${wsBaseUrl}/ws?token=${encodeURIComponent(bobTokenB)}`);
-      const sseA = await openSseClient(`${baseUrl}/events?token=${encodeURIComponent(bobTokenA)}`);
+      const wsA = await openWsClient(`${wsBaseUrl}/ws`, bobTokenA);
+      const wsB = await openWsClient(`${wsBaseUrl}/ws`, bobTokenB);
+      const sseA = await openSseClient(`${baseUrl}/events`, bobTokenA);
 
       assert.equal(getWsConnectionCount(), 2);
       assert.equal(getSseConnectionCount(), 1);
@@ -503,7 +507,7 @@ describe('P0-1: Session Fail-Closed Validation, Distributed Redis CSRF, and Forc
       // 2) Delete a specific session via DELETE /auth/sessions/:id
       const bobTokenC = createSession(bob.id);
       const sessionCId = db.sessionsByTokenHash.get(tokenHash(bobTokenC))!;
-      const wsC = await openWsClient(`${wsBaseUrl}/ws?token=${encodeURIComponent(bobTokenC)}`);
+      const wsC = await openWsClient(`${wsBaseUrl}/ws`, bobTokenC);
       const delSessRes = await fetch(`${baseUrl}/auth/sessions/${sessionCId}`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${bobTokenB}` },
@@ -514,7 +518,7 @@ describe('P0-1: Session Fail-Closed Validation, Distributed Redis CSRF, and Forc
       assert.equal(wsB.ws.readyState, WebSocket.OPEN);
 
       // 3) Admin blocks user -> closes ALL remaining WS & SSE for that user + broadcasts Pub/Sub
-      const sseB = await openSseClient(`${baseUrl}/events?token=${encodeURIComponent(bobTokenB)}`);
+      const sseB = await openSseClient(`${baseUrl}/events`, bobTokenB);
       const blockRes = await fetch(`${baseUrl}/admin/users/${bob.id}/block?block=1`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
@@ -540,13 +544,15 @@ describe('P0-1: Session Fail-Closed Validation, Distributed Redis CSRF, and Forc
       });
       assert.equal(meRes.status, 401);
 
-      const sseBlockedRes = await fetch(`${baseUrl}/events?token=${encodeURIComponent(bobTokenB)}`);
+      const sseBlockedRes = await fetch(`${baseUrl}/events`, {
+        headers: { Authorization: `Bearer ${bobTokenB}` },
+      });
       assert.equal(sseBlockedRes.status, 401);
 
       // 4) Admin DELETE /admin/users/:id/sessions also closes active WS & SSE
       const carol = insertTestUser(3, 'carol_rt', 'member', 1);
       const carolToken = createSession(carol.id);
-      const wsCarol = await openWsClient(`${wsBaseUrl}/ws?token=${encodeURIComponent(carolToken)}`);
+      const wsCarol = await openWsClient(`${wsBaseUrl}/ws`, carolToken);
       const revokeAllRes = await fetch(`${baseUrl}/admin/users/${carol.id}/sessions`, {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${adminToken}` },
@@ -558,7 +564,7 @@ describe('P0-1: Session Fail-Closed Validation, Distributed Redis CSRF, and Forc
       // 5) Remote Pub/Sub revoke_realtime message from another instance closes local WS
       const dave = insertTestUser(4, 'dave_rt', 'member', 1);
       const daveToken = createSession(dave.id);
-      const wsDave = await openWsClient(`${wsBaseUrl}/ws?token=${encodeURIComponent(daveToken)}`);
+      const wsDave = await openWsClient(`${wsBaseUrl}/ws`, daveToken);
       const publisher = new RedisRespClient(mockRedis.url);
       await publisher.publish(
         'krug:ws:broadcast',

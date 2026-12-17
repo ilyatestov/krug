@@ -214,7 +214,8 @@ describe('Block 10: CDN/Proxy Resilience, SSE Fallback, Perf Indexes, Polls, Men
 
     // Open SSE /events stream as Bob
     const sseAbort = new AbortController();
-    const sseRes = await fetch(`${baseUrl}/events?token=${encodeURIComponent(tokenB)}`, {
+    const sseRes = await fetch(`${baseUrl}/events`, {
+      headers: { Authorization: `Bearer ${tokenB}` },
       signal: sseAbort.signal,
     });
     assert.equal(sseRes.status, 200);

@@ -3,6 +3,7 @@ import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Express, Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  consumeRealtimeTicketAsync,
   invalidateLocalSessionByHash,
   invalidateLocalUserSessions,
   isSafeSessionToken,
@@ -283,25 +284,43 @@ export function getSseConnectionCount(): number {
 
 export function attachSseRoutes(app: Express): void {
   app.get('/events', async (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization || '';
-    let token = '';
-    if (authHeader.startsWith('Bearer ')) {
-      token = authHeader.slice(7).trim();
-    } else if (typeof req.query.token === 'string' && req.query.token.trim()) {
-      token = req.query.token.trim();
+    if (req.query.token !== undefined) {
+      res.status(401).json({ detail: 'Передача токена в URL запрещена' });
+      return;
+    }
+
+    let userId: number | null = null;
+    let th = '';
+
+    if (req.query.ticket !== undefined) {
+      const ticket = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+      const consumed = await consumeRealtimeTicketAsync(ticket);
+      if (!consumed) {
+        res.status(401).json({ detail: 'Недействительный или истекший realtime-тикет' });
+        return;
+      }
+      userId = consumed.userId;
+      th = consumed.tokenHash;
     } else {
-      token = parseCookieToken(req.headers.cookie);
-    }
+      const authHeader = req.headers.authorization || '';
+      let token = '';
+      if (authHeader.startsWith('Bearer ')) {
+        token = authHeader.slice(7).trim();
+      } else {
+        token = parseCookieToken(req.headers.cookie);
+      }
 
-    if (!isSafeSessionToken(token)) {
-      res.status(401).json({ detail: 'Требуется авторизация' });
-      return;
-    }
+      if (!isSafeSessionToken(token)) {
+        res.status(401).json({ detail: 'Требуется авторизация' });
+        return;
+      }
 
-    const userId = await validateSessionAsync(token);
-    if (userId === null) {
-      res.status(401).json({ detail: 'Недействительный токен' });
-      return;
+      userId = await validateSessionAsync(token);
+      if (userId === null) {
+        res.status(401).json({ detail: 'Недействительный токен' });
+        return;
+      }
+      th = tokenHash(token);
     }
 
     res.status(200);
@@ -311,7 +330,6 @@ export function attachSseRoutes(app: Express): void {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
-    const th = tokenHash(token);
     const wasOnline = hasAnyUserRealtimeConnection(userId);
     let streams = sseConnections.get(userId);
     if (!streams) {
@@ -429,11 +447,21 @@ export function attachWebSocket(server: HttpServer): void {
     });
 
     const url = new URL(req.url || '/ws', 'http://localhost');
-    const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
-    const th = token ? tokenHash(token) : '';
+    if (url.searchParams.has('token')) {
+      ws.close(4401, 'Передача токена в URL запрещена');
+      return;
+    }
+
+    const hasTicket = url.searchParams.has('ticket');
+    const rawTicket = hasTicket ? (url.searchParams.get('ticket') || '').trim() : '';
+    const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const cookieToken = parseCookieToken(req.headers.cookie);
+    const token = hasTicket ? '' : bearerToken || cookieToken;
 
     const earlyMessages: Array<Buffer | ArrayBuffer | Buffer[]> = [];
-    let resolvedUserId: number | null = validateSession(token);
+    let resolvedUserId: number | null = !hasTicket && isSafeSessionToken(token) ? validateSession(token) : null;
+    let resolvedTokenHash = !hasTicket && token ? tokenHash(token) : '';
     let initialized = false;
 
     const handleInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
@@ -518,12 +546,13 @@ export function attachWebSocket(server: HttpServer): void {
       }
     };
 
-    const activateConnection = (userId: number) => {
+    const activateConnection = (userId: number, sessionTokenHash: string) => {
       if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) return;
       initialized = true;
       resolvedUserId = userId;
+      resolvedTokenHash = sessionTokenHash;
       socketUserIds.set(ws, userId);
-      socketMeta.set(ws, { userId, tokenHash: th });
+      socketMeta.set(ws, { userId, tokenHash: sessionTokenHash });
       const wasOnline = hasAnyUserRealtimeConnection(userId);
       let sockets = activeConnections.get(userId);
       if (!sockets) {
@@ -572,12 +601,28 @@ export function attachWebSocket(server: HttpServer): void {
       }
     });
 
-    if (resolvedUserId !== null) {
-      activateConnection(resolvedUserId);
+    if (hasTicket) {
+      if (!isSafeSessionToken(rawTicket)) {
+        ws.close(4401, 'Требуется валидный тикет');
+        return;
+      }
+      void consumeRealtimeTicketAsync(rawTicket).then((consumed) => {
+        if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) return;
+        if (!consumed) {
+          ws.close(4401, 'Недействительный или истекший realtime-тикет');
+          return;
+        }
+        activateConnection(consumed.userId, consumed.tokenHash);
+      });
       return;
     }
 
-    if (!token) {
+    if (resolvedUserId !== null) {
+      activateConnection(resolvedUserId, resolvedTokenHash);
+      return;
+    }
+
+    if (!isSafeSessionToken(token)) {
       ws.close(4401, 'Требуется валидный токен');
       return;
     }
@@ -588,7 +633,7 @@ export function attachWebSocket(server: HttpServer): void {
         ws.close(4401, 'Требуется валидный токен');
         return;
       }
-      activateConnection(uid);
+      activateConnection(uid, resolvedTokenHash);
     });
   });
 }
