@@ -70,6 +70,9 @@ export function createRealtimeClient({
           setMode('sse');
           return;
         }
+        if (data.event === 'session_revoked') {
+          disconnect();
+        }
         if (typeof onEvent === 'function') onEvent(data);
       } catch {}
     };
@@ -123,7 +126,14 @@ export function createRealtimeClient({
     };
     socket.onclose = (evt) => {
       if (ws === socket) ws = null;
-      if (!openedThisAttempt && hasActiveSession() && (!evt || evt.code !== 4401)) {
+      if (evt && evt.code === 4401) {
+        disconnect();
+        if (hasActiveSession() && typeof onEvent === 'function') {
+          onEvent({ event: 'session_revoked', reason: 'session_revoked' });
+        }
+        return;
+      }
+      if (!openedThisAttempt && hasActiveSession()) {
         wsHandshakeFailedCount += 1;
         if (wsHandshakeFailedCount >= 1 && typeof EventSource !== 'undefined') {
           connectSse();
@@ -131,7 +141,7 @@ export function createRealtimeClient({
         }
       }
       setMode(eventSource ? 'sse' : 'off');
-      if (hasActiveSession() && (!evt || evt.code !== 4401)) {
+      if (hasActiveSession()) {
         const delayMs = Math.min(30000, 500 * Math.pow(2, wsReconnectAttempt));
         wsReconnectAttempt += 1;
         wsReconnectTimer = setTimeout(() => {

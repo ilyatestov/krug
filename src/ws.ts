@@ -2,7 +2,15 @@ import crypto from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer } from 'node:http';
 import type { Express, Request, Response } from 'express';
 import { WebSocketServer, WebSocket } from 'ws';
-import { isSafeSessionToken, parseCookies, validateSession, validateSessionAsync } from './auth.ts';
+import {
+  invalidateLocalSessionByHash,
+  invalidateLocalUserSessions,
+  isSafeSessionToken,
+  parseCookies,
+  tokenHash,
+  validateSession,
+  validateSessionAsync,
+} from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
@@ -11,13 +19,15 @@ import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store
 
 const activeConnections = new Map<number, Set<WebSocket>>();
 const sseConnections = new Map<number, Set<Response>>();
+const socketMeta = new WeakMap<WebSocket, { userId: number; tokenHash: string }>();
+const sseMeta = new WeakMap<Response, { userId: number; tokenHash: string; cleanup: () => void }>();
 const INSTANCE_ID = crypto.randomUUID();
 const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const SSE_HEARTBEAT_INTERVAL_MS = 20_000;
 const PRESENCE_TTL_SECONDS = 90;
-let pubsubSubscribed = false;
+let subscribedClient: ReturnType<typeof getRedisClient> = null;
 
 function parseCookieToken(cookieHeader: string | undefined): string {
   const token = parseCookies(cookieHeader)['krug_session'] || '';
@@ -90,28 +100,168 @@ function deliverChatLocal(chatId: number, payload: unknown, excludeUserId = 0): 
   }
 }
 
+export interface DisconnectRealtimeOptions {
+  userId?: number;
+  tokenHash?: string;
+  reason?: 'logout' | 'session_revoked' | 'user_blocked' | 'sessions_revoked';
+  broadcast?: boolean;
+}
+
+function closeLocalRealtimeConnections(opts: {
+  userId?: number;
+  tokenHash?: string;
+  reason?: string;
+}): { closedWs: number; closedSse: number } {
+  let closedWs = 0;
+  let closedSse = 0;
+  const affectedUserIds = new Set<number>();
+
+  const targetUserIds =
+    opts.userId !== undefined
+      ? [opts.userId]
+      : Array.from(new Set([...activeConnections.keys(), ...sseConnections.keys()]));
+
+  for (const uid of targetUserIds) {
+    const wsSet = activeConnections.get(uid);
+    if (wsSet) {
+      for (const ws of Array.from(wsSet)) {
+        const meta = socketMeta.get(ws);
+        if (opts.tokenHash && meta?.tokenHash !== opts.tokenHash) {
+          continue;
+        }
+        wsSet.delete(ws);
+        affectedUserIds.add(uid);
+        closedWs += 1;
+        try {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close(4401, 'Сессия завершена');
+          } else {
+            ws.terminate();
+          }
+        } catch {
+          // Ignore close errors on half-open sockets
+        }
+      }
+      if (wsSet.size === 0) {
+        activeConnections.delete(uid);
+      }
+    }
+
+    const sseSet = sseConnections.get(uid);
+    if (sseSet) {
+      for (const res of Array.from(sseSet)) {
+        const meta = sseMeta.get(res);
+        if (opts.tokenHash && meta?.tokenHash !== opts.tokenHash) {
+          continue;
+        }
+        affectedUserIds.add(uid);
+        closedSse += 1;
+        try {
+          if (!res.writableEnded && !res.destroyed) {
+            res.write(
+              `data: ${JSON.stringify({
+                event: 'session_revoked',
+                reason: opts.reason || 'session_revoked',
+              })}\n\n`
+            );
+            res.end();
+          }
+        } catch {
+          // Ignore stream errors on already closed responses
+        }
+        if (meta?.cleanup) {
+          meta.cleanup();
+        } else {
+          sseSet.delete(res);
+        }
+      }
+      if (sseSet.size === 0) {
+        sseConnections.delete(uid);
+      }
+    }
+  }
+
+  for (const uid of affectedUserIds) {
+    if (!hasAnyUserRealtimeConnection(uid)) {
+      setPresence(uid, false);
+    }
+  }
+
+  return { closedWs, closedSse };
+}
+
+export function disconnectRealtimeSessions(opts: DisconnectRealtimeOptions): {
+  closedWs: number;
+  closedSse: number;
+} {
+  const result = closeLocalRealtimeConnections({
+    userId: opts.userId,
+    tokenHash: opts.tokenHash,
+    reason: opts.reason,
+  });
+
+  if (opts.broadcast !== false) {
+    const client = getRedisClient();
+    if (client) {
+      void client
+        .publish(
+          WS_PUBSUB_CHANNEL,
+          JSON.stringify({
+            origin: INSTANCE_ID,
+            type: 'revoke_realtime',
+            userId: opts.userId,
+            tokenHash: opts.tokenHash,
+            reason: opts.reason || 'session_revoked',
+          })
+        )
+        .catch(() => {});
+    }
+  }
+
+  return result;
+}
+
 export function ensureWsPubSubSubscription(): void {
   const client = getRedisClient();
-  if (!client || pubsubSubscribed) return;
-  pubsubSubscribed = true;
+  if (!client || subscribedClient === client) return;
+  subscribedClient = client;
   void client
     .subscribe(WS_PUBSUB_CHANNEL, (raw) => {
       try {
         const msg = JSON.parse(raw) as {
           origin?: string;
-          chatId: number;
-          payload: unknown;
+          type?: string;
+          userId?: number;
+          tokenHash?: string;
+          reason?: string;
+          chatId?: number;
+          payload?: unknown;
           excludeUserId?: number;
         };
-        if (msg.origin && msg.origin !== INSTANCE_ID && msg.chatId) {
-          deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
+        if (msg.origin && msg.origin !== INSTANCE_ID) {
+          if (msg.type === 'revoke_realtime') {
+            if (msg.tokenHash) {
+              invalidateLocalSessionByHash(msg.tokenHash);
+            } else if (typeof msg.userId === 'number') {
+              invalidateLocalUserSessions(msg.userId, msg.reason === 'user_blocked');
+            }
+            closeLocalRealtimeConnections({
+              userId: msg.userId,
+              tokenHash: msg.tokenHash,
+              reason: msg.reason,
+            });
+          } else if (msg.chatId) {
+            deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
+          }
         }
       } catch {
         // Ignore malformed Pub/Sub message
       }
     })
     .catch(() => {
-      pubsubSubscribed = false;
+      if (subscribedClient === client) {
+        subscribedClient = null;
+      }
     });
 }
 
@@ -161,6 +311,7 @@ export function attachSseRoutes(app: Express): void {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    const th = tokenHash(token);
     const wasOnline = hasAnyUserRealtimeConnection(userId);
     let streams = sseConnections.get(userId);
     if (!streams) {
@@ -205,6 +356,7 @@ export function attachSseRoutes(app: Express): void {
       }
     };
 
+    sseMeta.set(res, { userId, tokenHash: th, cleanup });
     req.on('close', cleanup);
     res.on('close', cleanup);
   });
@@ -278,6 +430,7 @@ export function attachWebSocket(server: HttpServer): void {
 
     const url = new URL(req.url || '/ws', 'http://localhost');
     const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
+    const th = token ? tokenHash(token) : '';
 
     const earlyMessages: Array<Buffer | ArrayBuffer | Buffer[]> = [];
     let resolvedUserId: number | null = validateSession(token);
@@ -370,6 +523,7 @@ export function attachWebSocket(server: HttpServer): void {
       initialized = true;
       resolvedUserId = userId;
       socketUserIds.set(ws, userId);
+      socketMeta.set(ws, { userId, tokenHash: th });
       const wasOnline = hasAnyUserRealtimeConnection(userId);
       let sockets = activeConnections.get(userId);
       if (!sockets) {
@@ -423,12 +577,13 @@ export function attachWebSocket(server: HttpServer): void {
       return;
     }
 
-    if (!getRedisClient() || !token) {
+    if (!token) {
       ws.close(4401, 'Требуется валидный токен');
       return;
     }
 
     void validateSessionAsync(token).then((uid) => {
+      if (ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) return;
       if (uid === null) {
         ws.close(4401, 'Требуется валидный токен');
         return;

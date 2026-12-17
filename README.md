@@ -164,6 +164,7 @@ docker compose up --build
 
 ## Дополнительная документация
 
+- [Дорожная карта развития и технический аудит (P0–P3)](KRUG_ROADMAP.md)
 - [Руководство пользователя](docs/for_users/README.md)
 - [Руководство администратора](docs/for_admins/README.md)
 - [Установка, Docker, Cloud Run, Android APK и зеркала](docs/INSTALL.md)

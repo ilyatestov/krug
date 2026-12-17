@@ -643,6 +643,69 @@ export function deleteUserSessionsInDb(userId: number): void {
   });
 }
 
+type UserByIdLookupFn = (userId: number) => Promise<UserRecord | null>;
+let customUserLookupForTests: UserByIdLookupFn | null = null;
+
+export function setUserLookupForTests(fn: UserByIdLookupFn | null): void {
+  customUserLookupForTests = fn;
+}
+
+export async function fetchUserByIdFromDb(userId: number): Promise<UserRecord | null> {
+  if (!Number.isInteger(userId) || userId <= 0) return null;
+
+  if (customUserLookupForTests) {
+    try {
+      const rec = await customUserLookupForTests(userId);
+      if (rec) {
+        memDb.users.set(rec.id, rec);
+        memDb.usersByUsername.set(rec.username, rec.id);
+        if (rec.id > memDb.seq.user) memDb.seq.user = rec.id;
+      }
+      return rec;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!isDbPersistenceActive()) return null;
+  try {
+    const rows = await pgDb.select().from(users).where(eq(users.id, userId)).limit(1);
+    const u = rows[0];
+    if (!u) return null;
+    const rec: UserRecord = {
+      id: u.id,
+      username: u.username,
+      password_hash: u.passwordHash,
+      salt: u.salt,
+      role: u.role,
+      display_name: u.displayName,
+      avatar_path: u.avatarPath,
+      bio: u.bio,
+      email: u.email,
+      phone: u.phone,
+      privacy_show_email: u.privacyShowEmail,
+      privacy_show_phone: u.privacyShowPhone,
+      privacy_online_visible: u.privacyOnlineVisible,
+      theme: u.theme,
+      notify_enabled: u.notifyEnabled,
+      notify_push: u.notifyPush,
+      notify_email: u.notifyEmail,
+      two_factor_secret: u.twoFactorSecret,
+      two_factor_enabled: u.twoFactorEnabled,
+      created_at: toIso(u.createdAt),
+      last_login_at: toIsoOrNull(u.lastLoginAt),
+      is_active: u.isActive,
+    };
+    memDb.users.set(rec.id, rec);
+    memDb.usersByUsername.set(rec.username, rec.id);
+    if (rec.id > memDb.seq.user) memDb.seq.user = rec.id;
+    return rec;
+  } catch (error) {
+    console.error('Database user lookup failed:', error);
+    return null;
+  }
+}
+
 export function syncChat(chat: ChatRecord): void {
   const pinnedIds = Array.isArray(chat.pinned_message_ids)
     ? chat.pinned_message_ids

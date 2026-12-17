@@ -792,6 +792,11 @@ function handleRealtimeEvent(msg) {
     msg.chat_id === currentChatId
   ) {
     loadMessages(currentChatId);
+  } else if (msg.event === 'session_revoked') {
+    if (currentUser) {
+      clearSession();
+      showToast(msg.reason === 'user_blocked' ? 'Учетная запись заблокирована' : 'Сессия завершена');
+    }
   } else if (msg.event === 'typing' && msg.chat_id === currentChatId) {
     if (!currentUser || Number(msg.user_id) !== Number(currentUser.id)) {
       const who = msg.username || 'Собеседник';
@@ -2386,6 +2391,7 @@ pInput.addEventListener('keydown', (e) => {
 });
 
 logoutBtn.addEventListener('click', async () => {
+  realtime.disconnect();
   try {
     await api('/auth/logout', { method: 'POST' });
   } catch {}

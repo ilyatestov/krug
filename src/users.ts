@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
 import {
-  destroyUserSessions,
+  destroyUserSessionsAsync,
   getClientIp,
   requireAdmin,
   requireUser,
@@ -36,7 +36,7 @@ import {
 } from './files.ts';
 import { getSmtpDeliveryHistory } from './mailer.ts';
 import { db, getUserChatIds, nowIso, setUserAvatarPath } from './store.ts';
-import { broadcastChat } from './ws.ts';
+import { broadcastChat, disconnectRealtimeSessions } from './ws.ts';
 
 export const usersRouter = Router();
 
@@ -455,7 +455,7 @@ usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedR
   res.json({ message: `Роль обновлена: ${role}` });
 });
 
-usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.post('/admin/users/:user_id/block', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const block = Number(req.query.block ?? req.body?.block ?? 1) ? 1 : 0;
   if (targetId === req.userId) {
@@ -470,16 +470,18 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, (req: Authenticate
   user.is_active = 1 - block;
   syncUser(user);
   if (block) {
-    destroyUserSessions(targetId);
+    await destroyUserSessionsAsync(targetId);
+    disconnectRealtimeSessions({ userId: targetId, reason: 'user_blocked', broadcast: true });
   }
   schedulePersistenceFlush(true);
   logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, getClientIp(req));
   res.json({ message: block ? 'Пользователь заблокирован' : 'Пользователь разблокирован' });
 });
 
-usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
-  const count = destroyUserSessions(targetId);
+  const count = await destroyUserSessionsAsync(targetId);
+  disconnectRealtimeSessions({ userId: targetId, reason: 'sessions_revoked', broadcast: true });
   schedulePersistenceFlush();
   logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, getClientIp(req));
   res.json({ revoked: count });
