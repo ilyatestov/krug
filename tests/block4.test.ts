@@ -68,6 +68,7 @@ describe('Block 4: Android APK Project, Adaptive Icons, Bridge & GitHub Releases
     assert.ok(appGradle.includes('compileSdk 35'));
     assert.ok(appGradle.includes('buildToolsVersion "35.0.0"'));
     assert.ok(appGradle.includes('applicationId "com.krug.chat"'));
+    assert.ok(appGradle.includes('org.jetbrains.kotlin:kotlin-bom:1.8.22'));
 
     const manifest = fs.readFileSync(path.join(androidDir, 'app/src/main/AndroidManifest.xml'), 'utf-8');
     assert.ok(manifest.includes('android.permission.INTERNET'));
