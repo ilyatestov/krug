@@ -1,52 +1,70 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { db, nowIso, rebuildIndexes, resetStore, type FileRecord, type SessionRecord } from './store.ts';
+import {
+  decryptAesGcmPayload,
+  encryptAesGcmPayload,
+  getBackupDir,
+  getDataDir,
+  getSqlitePath,
+  isAutoPersistenceEnabled,
+  isAutoRestoreEnabled,
+  resolveConfiguredPath,
+  type EncryptedPayloadEnvelope,
+} from './cryptoKeys.ts';
+import { markPushSubscriptionsRestored, persistPushSubscriptions } from './push.ts';
+import {
+  db,
+  nowIso,
+  rebuildIndexes,
+  resetStore,
+  type FileRecord,
+  type PushSubscriptionRecord,
+  type SessionRecord,
+  type UserRecord,
+  type WebhookRecord,
+} from './store.ts';
+
+export { getDataDir, getBackupDir, getSqlitePath, isAutoPersistenceEnabled, isAutoRestoreEnabled };
 
 const require = createRequire(import.meta.url);
 const MAX_SNAPSHOTS = 10;
 const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
-
-function resolveConfiguredPath(envVal: string | undefined, fallback: string): string {
-  const raw = String(envVal || '').trim();
-  if (raw && (path.isAbsolute(raw) || raw.includes('/') || raw.includes('\\'))) {
-    return path.resolve(raw);
-  }
-  return path.resolve(fallback);
-}
-
-export function getDataDir(): string {
-  return resolveConfiguredPath(process.env['KRUG_DATA_DIR'], path.join(process.cwd(), 'data'));
-}
-
-export function getBackupDir(): string {
-  return resolveConfiguredPath(process.env['KRUG_BACKUP_DIR'], path.join(getDataDir(), 'backups'));
-}
-
-export function getSqlitePath(): string {
-  return resolveConfiguredPath(process.env['KRUG_SQLITE_PATH'], path.join(getDataDir(), 'krug.sqlite'));
-}
-
-function isRunningUnderTestRunner(): boolean {
-  return process.argv.some((arg) => arg.includes('.test.'));
-}
-
-export function isAutoPersistenceEnabled(): boolean {
-  if (process.env['KRUG_AUTO_PERSIST'] === '0') return false;
-  if (process.env['KRUG_AUTO_PERSIST'] === '1') return true;
-  return !isRunningUnderTestRunner();
-}
-
-export function isAutoRestoreEnabled(): boolean {
-  if (process.env['KRUG_AUTO_RESTORE'] === '0') return false;
-  if (process.env['KRUG_AUTO_RESTORE'] === '1') return true;
-  return !isRunningUnderTestRunner();
-}
+const BACKUP_ENVELOPE_FORMAT = 'krug-encrypted-backup-v1';
+const BACKUP_ENVELOPE_PURPOSE = 'backup-envelope-v1';
+const BACKUP_SECRETS_PURPOSE = 'backup-secrets-v1';
+export const REDACTED_SECRET = '[REDACTED]';
 
 export interface SerializedFileRecord extends Omit<FileRecord, 'iv' | 'auth_tag' | 'data'> {
   iv_b64: string;
   auth_tag_b64: string;
   data_b64: string;
+  external_storage?: boolean;
+}
+
+export interface SealedBackupSecrets {
+  user_secrets: Array<{
+    user_id: number;
+    password_hash: string;
+    salt: string;
+    two_factor_secret: string | null;
+  }>;
+  sessions: Array<[number, SessionRecord]>;
+  webhook_secrets: Array<{
+    webhook_id: number;
+    secret: string | null;
+  }>;
+  push_subscriptions: PushSubscriptionRecord[];
+}
+
+export interface EncryptedBackupEnvelope extends EncryptedPayloadEnvelope {
+  format: typeof BACKUP_ENVELOPE_FORMAT;
+  version: 2;
+  created_at: string;
+}
+
+export interface ExportSnapshotOptions {
+  includeExternalFileData?: boolean;
 }
 
 export interface StoreSnapshot {
@@ -66,8 +84,14 @@ export interface StoreSnapshot {
   userGroups: Array<[number, ReturnType<typeof db.userGroups.get>]>;
   groupMembers: typeof db.groupMembers;
   webhooks: Array<[number, ReturnType<typeof db.webhooks.get>]>;
+  pushSubscriptions?: PushSubscriptionRecord[];
+  sealed_secrets?: EncryptedPayloadEnvelope;
   auditLog: typeof db.auditLog;
   seq: typeof db.seq;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function safeBackupPath(filename: string): string | null {
@@ -79,43 +103,112 @@ function safeBackupPath(filename: string): string | null {
   return target;
 }
 
-export function exportStoreSnapshot(): StoreSnapshot {
-  const files: Array<[number, SerializedFileRecord]> = [];
-  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
-  for (const [id, f] of db.files.entries()) {
-    const { iv, auth_tag, data, ...rest } = f;
-    let exportData = data;
-    if ((!exportData || exportData.length === 0) && f.checksum) {
-      const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
-      if (fs.existsSync(objPath)) {
-        try {
-          exportData = fs.readFileSync(objPath);
-        } catch {
-          // Keep empty fallback
-        }
-      }
+export function isEncryptedBackupEnvelope(raw: unknown): raw is EncryptedBackupEnvelope {
+  return Boolean(
+    raw &&
+      typeof raw === 'object' &&
+      (raw as { format?: unknown }).format === BACKUP_ENVELOPE_FORMAT &&
+      (raw as { alg?: unknown }).alg === 'aes-256-gcm'
+  );
+}
+
+export function encryptBackupEnvelope(snapshot: StoreSnapshot): EncryptedBackupEnvelope {
+  const envelope = encryptAesGcmPayload(JSON.stringify(snapshot), BACKUP_ENVELOPE_PURPOSE);
+  return {
+    format: BACKUP_ENVELOPE_FORMAT,
+    version: 2,
+    created_at: snapshot.created_at,
+    ...envelope,
+  };
+}
+
+export function decryptBackupEnvelope(envelope: EncryptedBackupEnvelope): StoreSnapshot {
+  const decrypted = decryptAesGcmPayload(envelope, BACKUP_ENVELOPE_PURPOSE).toString('utf-8');
+  return JSON.parse(decrypted) as StoreSnapshot;
+}
+
+function unwrapBackupPayload(raw: unknown): unknown {
+  if (isEncryptedBackupEnvelope(raw)) {
+    return decryptBackupEnvelope(raw);
+  }
+  return raw;
+}
+
+function sealSnapshotComponents(files: Array<[number, SerializedFileRecord]>): StoreSnapshot {
+  const now = Date.now();
+  const activeSessions: Array<[number, SessionRecord]> = [];
+  for (const [sid, s] of db.sessions.entries()) {
+    if (s && s.expires_at > now) {
+      activeSessions.push([sid, { ...s }]);
     }
-    files.push([
+  }
+
+  const userSecrets: SealedBackupSecrets['user_secrets'] = [];
+  const redactedUsers: Array<[number, UserRecord | undefined]> = [];
+  for (const [id, u] of db.users.entries()) {
+    if (!u) continue;
+    userSecrets.push({
+      user_id: id,
+      password_hash: u.password_hash,
+      salt: u.salt,
+      two_factor_secret: u.two_factor_secret,
+    });
+    redactedUsers.push([
       id,
       {
-        ...rest,
-        iv_b64: iv.toString('base64'),
-        auth_tag_b64: auth_tag.toString('base64'),
-        data_b64: exportData.toString('base64'),
+        ...u,
+        password_hash: REDACTED_SECRET,
+        salt: REDACTED_SECRET,
+        two_factor_secret: u.two_factor_secret ? REDACTED_SECRET : null,
       },
     ]);
   }
 
-  const now = Date.now();
-  const activeSessions = Array.from(db.sessions.entries()).filter(
-    ([, s]) => s && s.expires_at > now
+  const webhookSecrets: SealedBackupSecrets['webhook_secrets'] = [];
+  const redactedWebhooks: Array<[number, WebhookRecord | undefined]> = [];
+  for (const [id, w] of db.webhooks.entries()) {
+    if (!w) continue;
+    webhookSecrets.push({
+      webhook_id: id,
+      secret: w.secret,
+    });
+    redactedWebhooks.push([
+      id,
+      {
+        ...w,
+        secret: w.secret ? REDACTED_SECRET : null,
+      },
+    ]);
+  }
+
+  const pushSecrets: PushSubscriptionRecord[] = [];
+  const redactedPush: PushSubscriptionRecord[] = [];
+  for (const sub of db.pushSubscriptions.values()) {
+    if (!sub || !sub.endpoint) continue;
+    pushSecrets.push({ ...sub });
+    redactedPush.push({
+      ...sub,
+      p256dh: REDACTED_SECRET,
+      auth: REDACTED_SECRET,
+    });
+  }
+
+  const sealedSecretsPayload: SealedBackupSecrets = {
+    user_secrets: userSecrets,
+    sessions: activeSessions,
+    webhook_secrets: webhookSecrets,
+    push_subscriptions: pushSecrets,
+  };
+  const sealedEnvelope = encryptAesGcmPayload(
+    JSON.stringify(sealedSecretsPayload),
+    BACKUP_SECRETS_PURPOSE
   );
 
   return {
-    version: 1,
+    version: 2,
     created_at: nowIso(),
-    users: Array.from(db.users.entries()),
-    sessions: activeSessions,
+    users: redactedUsers,
+    sessions: [],
     chats: Array.from(db.chats.entries()),
     chatMembers: [...db.chatMembers],
     messages: Array.from(db.messages.entries()),
@@ -127,19 +220,140 @@ export function exportStoreSnapshot(): StoreSnapshot {
     notifications: [...db.notifications],
     userGroups: Array.from(db.userGroups.entries()),
     groupMembers: [...db.groupMembers],
-    webhooks: Array.from(db.webhooks.entries()),
+    webhooks: redactedWebhooks,
+    pushSubscriptions: redactedPush,
+    sealed_secrets: sealedEnvelope,
     auditLog: [...db.auditLog],
     seq: { ...db.seq },
   };
 }
 
-export function restoreStoreSnapshot(raw: unknown): { restored_users: number; restored_chats: number; restored_messages: number } {
-  if (!raw || typeof raw !== 'object') {
+export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
+  const includeExternalFileData = options?.includeExternalFileData !== false;
+  const files: Array<[number, SerializedFileRecord]> = [];
+  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
+
+  for (const [id, f] of db.files.entries()) {
+    const { iv, auth_tag, data, ...rest } = f;
+    let exportData = data;
+    let externalStorage = false;
+    if (!exportData || exportData.length === 0) {
+      if (includeExternalFileData && f.checksum) {
+        const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
+        if (fs.existsSync(objPath)) {
+          try {
+            exportData = fs.readFileSync(objPath);
+          } catch {
+            // Keep empty fallback
+          }
+        }
+      } else {
+        externalStorage = true;
+      }
+    }
+    files.push([
+      id,
+      {
+        ...rest,
+        iv_b64: iv.toString('base64'),
+        auth_tag_b64: auth_tag.toString('base64'),
+        data_b64: exportData.toString('base64'),
+        ...(externalStorage ? { external_storage: true } : {}),
+      },
+    ]);
+  }
+
+  return sealSnapshotComponents(files);
+}
+
+export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
+  const includeExternalFileData = options?.includeExternalFileData !== false;
+  const files: Array<[number, SerializedFileRecord]> = [];
+  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
+
+  let processed = 0;
+  for (const [id, f] of db.files.entries()) {
+    const { iv, auth_tag, data, ...rest } = f;
+    let exportData = data;
+    let externalStorage = false;
+    if (!exportData || exportData.length === 0) {
+      if (includeExternalFileData && f.checksum) {
+        const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
+        try {
+          exportData = await fs.promises.readFile(objPath);
+        } catch {
+          // Keep empty fallback if object is not stored locally
+        }
+      } else {
+        externalStorage = true;
+      }
+    }
+    files.push([
+      id,
+      {
+        ...rest,
+        iv_b64: iv.toString('base64'),
+        auth_tag_b64: auth_tag.toString('base64'),
+        data_b64: exportData.toString('base64'),
+        ...(externalStorage ? { external_storage: true } : {}),
+      },
+    ]);
+    processed += 1;
+    if (processed % 25 === 0) {
+      await yieldToEventLoop();
+    }
+  }
+
+  return sealSnapshotComponents(files);
+}
+
+export function restoreStoreSnapshot(raw: unknown): {
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+} {
+  const unwrapped = unwrapBackupPayload(raw);
+  if (!unwrapped || typeof unwrapped !== 'object') {
     throw new Error('Некорректный формат резервной копии');
   }
-  const snap = raw as Partial<StoreSnapshot>;
+  const snap = unwrapped as Partial<StoreSnapshot>;
   if (!Array.isArray(snap.users) || !Array.isArray(snap.chats) || !Array.isArray(snap.messages) || !snap.seq) {
     throw new Error('Отсутствуют обязательные разделы резервной копии');
+  }
+
+  // Decrypt sealed secrets BEFORE clearing live state so invalid/tampered snapshots fail closed
+  let unsealedSecrets: SealedBackupSecrets | null = null;
+  if (snap.sealed_secrets) {
+    const plain = decryptAesGcmPayload(snap.sealed_secrets, BACKUP_SECRETS_PURPOSE).toString('utf-8');
+    unsealedSecrets = JSON.parse(plain) as SealedBackupSecrets;
+  } else {
+    const hasRedactedUsers = snap.users.some(
+      ([, u]) => u && (u.password_hash === REDACTED_SECRET || u.salt === REDACTED_SECRET)
+    );
+    if (hasRedactedUsers) {
+      throw new Error('Отсутствует или повреждена защищённая секция секретов резервной копии');
+    }
+  }
+
+  const userSecretMap = new Map<
+    number,
+    { password_hash: string; salt: string; two_factor_secret: string | null }
+  >();
+  if (unsealedSecrets && Array.isArray(unsealedSecrets.user_secrets)) {
+    for (const entry of unsealedSecrets.user_secrets) {
+      userSecretMap.set(entry.user_id, {
+        password_hash: entry.password_hash,
+        salt: entry.salt,
+        two_factor_secret: entry.two_factor_secret,
+      });
+    }
+  }
+
+  const webhookSecretMap = new Map<number, string | null>();
+  if (unsealedSecrets && Array.isArray(unsealedSecrets.webhook_secrets)) {
+    for (const entry of unsealedSecrets.webhook_secrets) {
+      webhookSecretMap.set(entry.webhook_id, entry.secret);
+    }
   }
 
   const previousSessions = Array.from(db.sessions.entries());
@@ -147,19 +361,31 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
 
   for (const [id, u] of snap.users) {
     if (u) {
-      db.users.set(id, { ...u });
-      db.usersByUsername.set(u.username, id);
+      const secret = userSecretMap.get(id);
+      const restoredUser: UserRecord = {
+        ...u,
+        password_hash: secret ? secret.password_hash : u.password_hash,
+        salt: secret ? secret.salt : u.salt,
+        two_factor_secret: secret ? secret.two_factor_secret : u.two_factor_secret,
+      };
+      db.users.set(id, restoredUser);
+      db.usersByUsername.set(restoredUser.username, id);
     }
   }
+
   const now = Date.now();
   let maxSessionId = Number(snap.seq.session || 0);
-  if (Array.isArray(snap.sessions)) {
-    for (const [sid, s] of snap.sessions) {
-      if (s && s.expires_at > now && db.users.has(s.user_id)) {
-        db.sessions.set(sid, { ...s });
-        db.sessionsByTokenHash.set(s.token_hash, sid);
-        if (sid > maxSessionId) maxSessionId = sid;
-      }
+  const sessionsToRestore = unsealedSecrets
+    ? unsealedSecrets.sessions || []
+    : Array.isArray(snap.sessions)
+      ? snap.sessions
+      : [];
+
+  for (const [sid, s] of sessionsToRestore) {
+    if (s && s.expires_at > now && db.users.has(s.user_id)) {
+      db.sessions.set(sid, { ...s });
+      db.sessionsByTokenHash.set(s.token_hash, sid);
+      if (sid > maxSessionId) maxSessionId = sid;
     }
   }
   for (const [sid, s] of previousSessions) {
@@ -169,6 +395,7 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
       if (sid > maxSessionId) maxSessionId = sid;
     }
   }
+
   for (const [id, c] of snap.chats) {
     if (c) db.chats.set(id, { ...c });
   }
@@ -187,7 +414,7 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
   if (Array.isArray(snap.files)) {
     for (const [id, f] of snap.files) {
       if (f) {
-        const { iv_b64, auth_tag_b64, data_b64, ...rest } = f;
+        const { iv_b64, auth_tag_b64, data_b64, external_storage: _ext, ...rest } = f;
         db.files.set(id, {
           ...rest,
           iv: Buffer.from(iv_b64 || '', 'base64'),
@@ -218,9 +445,32 @@ export function restoreStoreSnapshot(raw: unknown): { restored_users: number; re
   }
   if (Array.isArray(snap.webhooks)) {
     for (const [id, w] of snap.webhooks) {
-      if (w) db.webhooks.set(id, { ...w });
+      if (w) {
+        db.webhooks.set(id, {
+          ...w,
+          secret: webhookSecretMap.has(id) ? (webhookSecretMap.get(id) ?? null) : w.secret,
+        });
+      }
     }
   }
+
+  const pushToRestore = unsealedSecrets
+    ? unsealedSecrets.push_subscriptions || []
+    : Array.isArray(snap.pushSubscriptions)
+      ? snap.pushSubscriptions.filter(
+          (sub) => sub && sub.p256dh !== REDACTED_SECRET && sub.auth !== REDACTED_SECRET
+        )
+      : [];
+  for (const sub of pushToRestore) {
+    if (sub && sub.endpoint && db.users.has(sub.user_id)) {
+      db.pushSubscriptions.set(sub.endpoint, { ...sub });
+    }
+  }
+  markPushSubscriptionsRestored();
+  if (pushToRestore.length > 0) {
+    persistPushSubscriptions();
+  }
+
   if (Array.isArray(snap.auditLog)) {
     db.auditLog.push(...snap.auditLog);
   }
@@ -251,10 +501,27 @@ function writeSnapshotAtomically(target: string, payload: string): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const tmpPath = `${target}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+  try {
+    fs.chmodSync(tmpPath, 0o600);
+  } catch {
+    // Windows fallback no-op
+  }
   fs.renameSync(tmpPath, target);
 }
 
-function saveSnapshotToSqlite(snapshot: StoreSnapshot, payload: string): boolean {
+async function writeSnapshotAtomicallyAsync(target: string, payload: string): Promise<void> {
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  const tmpPath = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+  await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+  try {
+    await fs.promises.chmod(tmpPath, 0o600);
+  } catch {
+    // Windows fallback no-op
+  }
+  await fs.promises.rename(tmpPath, target);
+}
+
+function saveSnapshotToSqlite(createdAt: string, payload: string): boolean {
   if (process.env['KRUG_SQLITE_ENABLED'] === '0') return false;
   try {
     const sqlite = require('node:sqlite') as typeof import('node:sqlite');
@@ -275,7 +542,7 @@ function saveSnapshotToSqlite(snapshot: StoreSnapshot, payload: string): boolean
         .prepare(
           'INSERT INTO krug_state (id, updated_at, payload) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at, payload = excluded.payload'
         )
-        .run(snapshot.created_at, payload);
+        .run(createdAt, payload);
     } finally {
       conn.close();
     }
@@ -299,7 +566,8 @@ function loadLatestSnapshotFromSqlite(): StoreSnapshot | null {
       if (!table?.name) return null;
       const row = conn.prepare('SELECT payload FROM krug_state WHERE id = 1').get() as { payload?: string } | undefined;
       if (!row?.payload) return null;
-      return JSON.parse(row.payload) as StoreSnapshot;
+      const parsed = JSON.parse(row.payload) as unknown;
+      return unwrapBackupPayload(parsed) as StoreSnapshot;
     } finally {
       conn.close();
     }
@@ -308,20 +576,7 @@ function loadLatestSnapshotFromSqlite(): StoreSnapshot | null {
   }
 }
 
-export function saveBackupSnapshotToDisk(customName?: string): { filename: string; bytes: number; created_at: string } {
-  const backupDir = getBackupDir();
-  fs.mkdirSync(backupDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const candidate = customName || `krug-backup-${stamp}.json`;
-  const target = safeBackupPath(candidate);
-  if (!target) {
-    throw new Error('Недопустимое имя файла резервной копии');
-  }
-  const snapshot = exportStoreSnapshot();
-  const payload = JSON.stringify(snapshot);
-  writeSnapshotAtomically(target, payload);
-
-  // Prune old timestamped snapshots beyond MAX_SNAPSHOTS
+function pruneOldSnapshotsSync(backupDir: string): void {
   const files = fs
     .readdirSync(backupDir)
     .filter((f) => f.endsWith('.json') && f !== AUTO_BACKUP_FILENAME)
@@ -333,10 +588,68 @@ export function saveBackupSnapshotToDisk(customName?: string): { filename: strin
       if (p && fs.existsSync(p)) fs.unlinkSync(p);
     }
   }
+}
+
+async function pruneOldSnapshotsAsync(backupDir: string): Promise<void> {
+  const entries = await fs.promises.readdir(backupDir);
+  const files = entries.filter((f) => f.endsWith('.json') && f !== AUTO_BACKUP_FILENAME).sort();
+  while (files.length > MAX_SNAPSHOTS) {
+    const oldest = files.shift();
+    if (oldest) {
+      const p = safeBackupPath(oldest);
+      if (p) {
+        await fs.promises.unlink(p).catch(() => {});
+      }
+    }
+  }
+}
+
+export function saveBackupSnapshotToDisk(customName?: string): {
+  filename: string;
+  bytes: number;
+  created_at: string;
+} {
+  const backupDir = getBackupDir();
+  fs.mkdirSync(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const candidate = customName || `krug-backup-${stamp}.json`;
+  const target = safeBackupPath(candidate);
+  if (!target) {
+    throw new Error('Недопустимое имя файла резервной копии');
+  }
+  const snapshot = exportStoreSnapshot({ includeExternalFileData: true });
+  const encryptedPayload = JSON.stringify(encryptBackupEnvelope(snapshot));
+  writeSnapshotAtomically(target, encryptedPayload);
+  pruneOldSnapshotsSync(backupDir);
 
   return {
     filename: path.basename(target),
-    bytes: Buffer.byteLength(payload, 'utf-8'),
+    bytes: Buffer.byteLength(encryptedPayload, 'utf-8'),
+    created_at: snapshot.created_at,
+  };
+}
+
+export async function saveBackupSnapshotToDiskAsync(customName?: string): Promise<{
+  filename: string;
+  bytes: number;
+  created_at: string;
+}> {
+  const backupDir = getBackupDir();
+  await fs.promises.mkdir(backupDir, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const candidate = customName || `krug-backup-${stamp}.json`;
+  const target = safeBackupPath(candidate);
+  if (!target) {
+    throw new Error('Недопустимое имя файла резервной копии');
+  }
+  const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: true });
+  const encryptedPayload = JSON.stringify(encryptBackupEnvelope(snapshot));
+  await writeSnapshotAtomicallyAsync(target, encryptedPayload);
+  await pruneOldSnapshotsAsync(backupDir);
+
+  return {
+    filename: path.basename(target),
+    bytes: Buffer.byteLength(encryptedPayload, 'utf-8'),
     created_at: snapshot.created_at,
   };
 }
@@ -365,10 +678,13 @@ export function loadBackupSnapshotFromDisk(filename: string): StoreSnapshot {
   if (!target || !fs.existsSync(target)) {
     throw new Error('Файл резервной копии не найден');
   }
-  return JSON.parse(fs.readFileSync(target, 'utf-8')) as StoreSnapshot;
+  const parsed = JSON.parse(fs.readFileSync(target, 'utf-8')) as unknown;
+  return unwrapBackupPayload(parsed) as StoreSnapshot;
 }
 
 let flushTimer: NodeJS.Timeout | null = null;
+let flushInFlight: Promise<void> | null = null;
+let flushPendingAgain = false;
 
 export function flushPersistenceSync(): void {
   if (flushTimer) {
@@ -379,28 +695,67 @@ export function flushPersistenceSync(): void {
     return;
   }
   try {
-    const snapshot = exportStoreSnapshot();
-    const payload = JSON.stringify(snapshot);
-    saveSnapshotToSqlite(snapshot, payload);
+    const snapshot = exportStoreSnapshot({ includeExternalFileData: false });
+    const encryptedPayload = JSON.stringify(encryptBackupEnvelope(snapshot));
+    saveSnapshotToSqlite(snapshot.created_at, encryptedPayload);
     const autoTarget = safeBackupPath(AUTO_BACKUP_FILENAME);
     if (autoTarget) {
-      writeSnapshotAtomically(autoTarget, payload);
+      writeSnapshotAtomically(autoTarget, encryptedPayload);
     }
   } catch {
     // Non-fatal persistence error
   }
 }
 
+export async function flushPersistenceAsync(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (flushInFlight) {
+    flushPendingAgain = true;
+    return flushInFlight;
+  }
+
+  flushInFlight = (async () => {
+    do {
+      flushPendingAgain = false;
+      if (db.users.size === 0 && db.chats.size === 0 && db.messages.size === 0) {
+        continue;
+      }
+      try {
+        const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
+        const encryptedPayload = JSON.stringify(encryptBackupEnvelope(snapshot));
+        saveSnapshotToSqlite(snapshot.created_at, encryptedPayload);
+        const autoTarget = safeBackupPath(AUTO_BACKUP_FILENAME);
+        if (autoTarget) {
+          await writeSnapshotAtomicallyAsync(autoTarget, encryptedPayload);
+        }
+      } catch {
+        // Non-fatal persistence error
+      }
+    } while (flushPendingAgain);
+  })().finally(() => {
+    flushInFlight = null;
+  });
+
+  return flushInFlight;
+}
+
 export function schedulePersistenceFlush(immediate = false): void {
   if (!isAutoPersistenceEnabled()) return;
   if (immediate) {
-    flushPersistenceSync();
+    if (flushTimer) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    void flushPersistenceAsync();
     return;
   }
   if (flushTimer) return;
   flushTimer = setTimeout(() => {
     flushTimer = null;
-    flushPersistenceSync();
+    void flushPersistenceAsync();
   }, 150);
   flushTimer.unref();
 }
@@ -464,12 +819,11 @@ export function startAutomaticBackupScheduler(intervalMs = 5 * 60 * 1000): void 
   if (schedulerTimer) return;
   schedulerTimer = setInterval(() => {
     if (db.users.size > 0 || db.chats.size > 0) {
-      try {
-        saveBackupSnapshotToDisk();
-        flushPersistenceSync();
-      } catch {
-        // Non-fatal background backup failure
-      }
+      void saveBackupSnapshotToDiskAsync()
+        .then(() => flushPersistenceAsync())
+        .catch(() => {
+          // Non-fatal background backup failure
+        });
     }
   }, intervalMs);
   schedulerTimer.unref();

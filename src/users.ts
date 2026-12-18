@@ -9,11 +9,12 @@ import {
   type AuthenticatedRequest,
 } from './auth.ts';
 import {
-  exportStoreSnapshot,
+  encryptBackupEnvelope,
+  exportStoreSnapshotAsync,
   listBackupSnapshots,
   loadBackupSnapshotFromDisk,
   restoreStoreSnapshot,
-  saveBackupSnapshotToDisk,
+  saveBackupSnapshotToDiskAsync,
   schedulePersistenceFlush,
 } from './backup.ts';
 import { cacheClear, cacheDeleteByPrefix, flushWriteBehind } from './cache.ts';
@@ -537,21 +538,23 @@ usersRouter.get('/admin/audit/export', requireAdmin, (_req: AuthenticatedRequest
   res.send(JSON.stringify({ exported_at: nowIso(), count: entries.length, entries }, null, 2));
 });
 
-usersRouter.get('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-  const snapshot = exportStoreSnapshot();
+usersRouter.get('/admin/backup', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: true });
+  const envelope = encryptBackupEnvelope(snapshot);
   logAction(req.userId!, 'backup_exported', `users=${db.users.size} chats=${db.chats.size}`, getClientIp(req));
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Content-Disposition', 'attachment; filename="krug_snapshot_backup.json"');
-  res.send(JSON.stringify(snapshot, null, 2));
+  res.send(JSON.stringify(envelope, null, 2));
 });
 
 usersRouter.get('/admin/backups', requireAdmin, (_req: AuthenticatedRequest, res: Response) => {
   res.json({ backups: listBackupSnapshots() });
 });
 
-usersRouter.post('/admin/backup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.post('/admin/backup', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
-    const info = saveBackupSnapshotToDisk();
+    const info = await saveBackupSnapshotToDiskAsync();
     logAction(req.userId!, 'backup_saved', `file=${info.filename} bytes=${info.bytes}`, getClientIp(req));
     res.json(info);
   } catch (err) {

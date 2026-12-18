@@ -8,8 +8,16 @@ import zlib from 'node:zlib';
 import { Router, type Response } from 'express';
 import multer from 'multer';
 import { getClientIp, requireAdmin, requireUser, type AuthenticatedRequest } from './auth.ts';
-import { getDataDir, schedulePersistenceFlush } from './backup.ts';
+import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete, cacheGet, cacheSet } from './cache.ts';
+import {
+  getActiveEncryptionKeyId,
+  getDataDir,
+  getEncryptionKeyPath,
+  getFileEncryptionKey,
+  getFileEncryptionKeyById,
+  validateProductionEncryptionConfig,
+} from './cryptoKeys.ts';
 import { deleteFileInDb, syncFile } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
@@ -100,121 +108,15 @@ export function getChatStorageUsageBytes(chatId: number): number {
 }
 
 const MAX_FILE_SIZE = resolveMaxFileSize();
-const keyCacheByPath = new Map<string, Buffer>();
 let retentionTimer: NodeJS.Timeout | null = null;
 
-let warnedMissingProdKey = false;
-
-export function validateProductionEncryptionConfig(): void {
-  if (process.env['KRUG_FILE_ENCRYPTION_KEY']) {
-    return;
-  }
-  if (process.env['KRUG_REQUIRE_ENCRYPTION_KEY'] === '1') {
-    throw new Error('KRUG_FILE_ENCRYPTION_KEY обязателен при KRUG_REQUIRE_ENCRYPTION_KEY=1');
-  }
-  if (process.env['NODE_ENV'] === 'production' && !warnedMissingProdKey) {
-    warnedMissingProdKey = true;
-    console.warn(
-      '[krug][security] KRUG_FILE_ENCRYPTION_KEY не задан при NODE_ENV=production; используется локальный ключ data/encryption.key'
-    );
-  }
-}
-
-export function getEncryptionKeyPath(): string {
-  return path.join(getDataDir(), 'encryption.key');
-}
-
-export function getActiveEncryptionKeyId(): string {
-  const raw = String(process.env['KRUG_FILE_ENCRYPTION_KEY_ID'] || '').trim();
-  return raw || 'v1';
-}
-
-function parseConfiguredKeyRing(): Map<string, string> {
-  const map = new Map<string, string>();
-  const raw = String(process.env['KRUG_FILE_ENCRYPTION_KEYS'] || '').trim();
-  if (!raw) return map;
-  if (raw.startsWith('{')) {
-    try {
-      const parsed = JSON.parse(raw) as Record<string, unknown>;
-      for (const [k, v] of Object.entries(parsed)) {
-        if (k.trim() && typeof v === 'string' && v) {
-          map.set(k.trim(), v);
-        }
-      }
-      return map;
-    } catch {
-      return map;
-    }
-  }
-  for (const part of raw.split(',')) {
-    const idx = part.indexOf(':');
-    if (idx > 0) {
-      const k = part.slice(0, idx).trim();
-      const v = part.slice(idx + 1).trim();
-      if (k && v) map.set(k, v);
-    }
-  }
-  return map;
-}
-
-export function getFileEncryptionKeyById(keyId?: string): Buffer {
-  const targetId = (keyId || getActiveEncryptionKeyId()).trim() || 'v1';
-  const keyring = parseConfiguredKeyRing();
-  const ringSecret = keyring.get(targetId);
-  if (ringSecret) {
-    return crypto.createHash('sha256').update(ringSecret).digest();
-  }
-
-  const raw = process.env['KRUG_FILE_ENCRYPTION_KEY'];
-  if (raw && (targetId === getActiveEncryptionKeyId() || targetId === 'v1')) {
-    return crypto.createHash('sha256').update(raw).digest();
-  }
-  if (keyring.size > 0 && targetId !== 'v1') {
-    throw new Error(`Ключ шифрования "${targetId}" не найден в KRUG_FILE_ENCRYPTION_KEYS`);
-  }
-  validateProductionEncryptionConfig();
-
-  const keyPath = getEncryptionKeyPath();
-  const cached = keyCacheByPath.get(keyPath);
-  if (cached) return cached;
-
-  try {
-    if (fs.existsSync(keyPath)) {
-      const content = fs.readFileSync(keyPath, 'utf-8').trim();
-      if (/^[0-9a-fA-F]{64}$/.test(content)) {
-        const buf = Buffer.from(content, 'hex');
-        keyCacheByPath.set(keyPath, buf);
-        return buf;
-      }
-      const rawBuf = fs.readFileSync(keyPath);
-      if (rawBuf.length === 32) {
-        keyCacheByPath.set(keyPath, rawBuf);
-        return rawBuf;
-      }
-    }
-  } catch {
-    // Fallback to generating a fresh key below
-  }
-
-  const generated = crypto.randomBytes(32);
-  try {
-    fs.mkdirSync(path.dirname(keyPath), { recursive: true });
-    fs.writeFileSync(keyPath, generated.toString('hex'), { encoding: 'utf-8', mode: 0o600 });
-    try {
-      fs.chmodSync(keyPath, 0o600);
-    } catch {
-      // Windows fallback no-op
-    }
-  } catch {
-    // Non-fatal fallback on read-only filesystem
-  }
-  keyCacheByPath.set(keyPath, generated);
-  return generated;
-}
-
-export function getFileEncryptionKey(): Buffer {
-  return getFileEncryptionKeyById(getActiveEncryptionKeyId());
-}
+export {
+  validateProductionEncryptionConfig,
+  getEncryptionKeyPath,
+  getActiveEncryptionKeyId,
+  getFileEncryptionKeyById,
+  getFileEncryptionKey,
+};
 
 const ALLOWED_EXTENSIONS = new Set([
   '.txt', '.md', '.csv', '.json', '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',

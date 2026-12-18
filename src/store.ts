@@ -140,6 +140,15 @@ export interface PresenceRecord {
   last_seen_at: string;
 }
 
+export interface PushSubscriptionRecord {
+  user_id: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string;
+  created_at: string;
+}
+
 export interface AuditLogRecord {
   id: number;
   user_id: number | null;
@@ -235,6 +244,7 @@ export const db = {
   pollVotesByPoll: new Map<number, PollVoteRecord[]>(),
   notifications: [] as NotificationRecord[],
   presence: new Map<number, PresenceRecord>(),
+  pushSubscriptions: new Map<string, PushSubscriptionRecord>(),
   auditLog: [] as AuditLogRecord[],
   userGroups: new Map<number, UserGroupRecord>(),
   groupMembers: [] as GroupMemberRecord[],
@@ -642,6 +652,7 @@ export function resetStore(): void {
   db.pollVotesByPoll.clear();
   db.notifications.length = 0;
   db.presence.clear();
+  db.pushSubscriptions.clear();
   db.auditLog.length = 0;
   db.userGroups.clear();
   db.groupMembers.length = 0;

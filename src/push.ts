@@ -3,7 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
-import { getDataDir, isAutoPersistenceEnabled } from './backup.ts';
+import { schedulePersistenceFlush } from './backup.ts';
+import {
+  decryptAesGcmPayload,
+  encryptAesGcmPayload,
+  getDataDir,
+  isAutoPersistenceEnabled,
+  type EncryptedPayloadEnvelope,
+} from './cryptoKeys.ts';
 import {
   deletePushSubscriptionInDb,
   isDbPersistenceActive,
@@ -11,25 +18,21 @@ import {
   savePushSubscriptionInDb,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
-import { db, nowIso } from './store.ts';
+import { db, nowIso, type PushSubscriptionRecord } from './store.ts';
 
 export const pushRouter = Router();
 
-export interface PushSubscriptionEntry {
-  user_id: number;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-  user_agent: string;
-  created_at: string;
-}
+export type PushSubscriptionEntry = PushSubscriptionRecord;
 
 interface VapidKeyPair {
   publicKey: string;
   privateKeyPem: string;
 }
 
-const subscriptions = new Map<string, PushSubscriptionEntry>();
+interface EncryptedPushSubscriptionsFile extends EncryptedPayloadEnvelope {
+  format: 'krug-encrypted-push-v1';
+}
+
 const vapidCacheByPath = new Map<string, VapidKeyPair>();
 let subsLoadedFromDisk = false;
 let subsLoadedFromDb = false;
@@ -42,16 +45,34 @@ function getPushSubscriptionsPath(): string {
   return path.join(getDataDir(), 'push-subscriptions.json');
 }
 
+function isEncryptedPushFile(val: unknown): val is EncryptedPushSubscriptionsFile {
+  return Boolean(
+    val &&
+      typeof val === 'object' &&
+      (val as { format?: unknown }).format === 'krug-encrypted-push-v1'
+  );
+}
+
 function ensureSubscriptionsLoaded(): void {
   if (subsLoadedFromDisk || !isAutoPersistenceEnabled()) return;
   subsLoadedFromDisk = true;
   const subPath = getPushSubscriptionsPath();
   try {
     if (fs.existsSync(subPath)) {
-      const rows = JSON.parse(fs.readFileSync(subPath, 'utf-8')) as PushSubscriptionEntry[];
-      if (Array.isArray(rows)) {
-        for (const r of rows) {
-          if (r && r.endpoint) subscriptions.set(r.endpoint, r);
+      const parsed = JSON.parse(fs.readFileSync(subPath, 'utf-8')) as unknown;
+      let rows: PushSubscriptionEntry[] = [];
+      if (isEncryptedPushFile(parsed)) {
+        const plain = decryptAesGcmPayload(parsed, 'push-subscriptions-v1').toString('utf-8');
+        const decoded = JSON.parse(plain) as unknown;
+        if (Array.isArray(decoded)) {
+          rows = decoded as PushSubscriptionEntry[];
+        }
+      } else if (Array.isArray(parsed)) {
+        rows = parsed as PushSubscriptionEntry[];
+      }
+      for (const r of rows) {
+        if (r && r.endpoint && !db.pushSubscriptions.has(r.endpoint)) {
+          db.pushSubscriptions.set(r.endpoint, r);
         }
       }
     }
@@ -66,18 +87,28 @@ async function ensureSubscriptionsLoadedAsync(): Promise<void> {
   subsLoadedFromDb = true;
   const dbRows = await loadPushSubscriptionsFromDb();
   for (const r of dbRows) {
-    if (r.endpoint && !subscriptions.has(r.endpoint)) {
-      subscriptions.set(r.endpoint, r);
+    if (r.endpoint && !db.pushSubscriptions.has(r.endpoint)) {
+      db.pushSubscriptions.set(r.endpoint, r);
     }
   }
 }
 
-function persistPushSubscriptions(): void {
+export function persistPushSubscriptions(): void {
   if (!isAutoPersistenceEnabled()) return;
   const subPath = getPushSubscriptionsPath();
   try {
     fs.mkdirSync(path.dirname(subPath), { recursive: true });
-    fs.writeFileSync(subPath, JSON.stringify(Array.from(subscriptions.values())), { encoding: 'utf-8', mode: 0o600 });
+    const rows = Array.from(db.pushSubscriptions.values());
+    const encrypted: EncryptedPushSubscriptionsFile = {
+      format: 'krug-encrypted-push-v1',
+      ...encryptAesGcmPayload(JSON.stringify(rows), 'push-subscriptions-v1'),
+    };
+    fs.writeFileSync(subPath, JSON.stringify(encrypted), { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(subPath, 0o600);
+    } catch {
+      // Windows fallback no-op
+    }
   } catch {
     // Non-fatal
   }
@@ -203,11 +234,16 @@ export function encryptWebPushPayload(plaintext: Buffer, p256dhB64Url: string, a
 
 export function getUserPushSubscriptions(userId: number): PushSubscriptionEntry[] {
   ensureSubscriptionsLoaded();
-  return Array.from(subscriptions.values()).filter((s) => s.user_id === userId);
+  return Array.from(db.pushSubscriptions.values()).filter((s) => s.user_id === userId);
 }
 
 export function clearPushSubscriptions(): void {
-  subscriptions.clear();
+  db.pushSubscriptions.clear();
+  subsLoadedFromDisk = true;
+  subsLoadedFromDb = true;
+}
+
+export function markPushSubscriptionsRestored(): void {
   subsLoadedFromDisk = true;
   subsLoadedFromDb = true;
 }
@@ -266,8 +302,9 @@ export async function dispatchWebPushToUser(
       if (res.ok || res.status === 201) {
         sent += 1;
       } else if (res.status === 404 || res.status === 410) {
-        subscriptions.delete(sub.endpoint);
+        db.pushSubscriptions.delete(sub.endpoint);
         persistPushSubscriptions();
+        schedulePersistenceFlush();
         await deletePushSubscriptionInDb(userId, sub.endpoint);
       }
     } catch {
@@ -309,8 +346,9 @@ pushRouter.post('/users/me/push-subscribe', requireUser, async (req: Authenticat
     user_agent: ua,
     created_at: nowIso(),
   };
-  subscriptions.set(endpoint, entry);
+  db.pushSubscriptions.set(endpoint, entry);
   persistPushSubscriptions();
+  schedulePersistenceFlush();
   await savePushSubscriptionInDb(req.userId!, endpoint, p256dh, auth, ua).catch(() => {});
   logAction(req.userId!, 'push_subscribed', `endpoint=${endpoint.slice(0, 80)}`, req.ip || '');
   res.json({ message: 'Подписка Web Push сохранена', total_subscriptions: getUserPushSubscriptions(req.userId!).length });
@@ -320,13 +358,14 @@ pushRouter.delete('/users/me/push-subscribe', requireUser, async (req: Authentic
   await ensureSubscriptionsLoadedAsync();
   const endpoint = String(req.body?.endpoint || req.query.endpoint || '').trim();
   if (endpoint) {
-    subscriptions.delete(endpoint);
+    db.pushSubscriptions.delete(endpoint);
   } else {
-    for (const [k, s] of subscriptions.entries()) {
-      if (s.user_id === req.userId!) subscriptions.delete(k);
+    for (const [k, s] of db.pushSubscriptions.entries()) {
+      if (s.user_id === req.userId!) db.pushSubscriptions.delete(k);
     }
   }
   persistPushSubscriptions();
+  schedulePersistenceFlush();
   await deletePushSubscriptionInDb(req.userId!, endpoint || undefined);
   res.json({ message: 'Подписка Web Push отключена' });
 });
