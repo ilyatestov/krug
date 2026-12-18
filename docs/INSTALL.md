@@ -81,8 +81,8 @@ docker compose up -d --build
    Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.1.apk`, `krug-v1.0.1-debug.apk` и `SHA256SUMS.txt` и прикрепит их к GitHub Release.
 2. **Ручной запуск (`workflow_dispatch`)**:
    - Откройте **Actions → Build & Release Android APK → Run workflow**.
-   - Укажите `server_url` (по умолчанию `https://krug-studio.ai.studio`) и при необходимости `fallback_urls` (через запятую) и `release_tag` (если пусто — используется `v1.0.<run_number>`).
-   - Готовые файлы доступны как артефакт запуска **krug-android-apk** и как релиз в разделе **Releases**.
+   - Доступные входные параметры: `server_url` (по умолчанию `https://krug-studio.ai.studio`), `fallback_urls` (резервные адреса через запятую), `publish_release` (публиковать ли GitHub Release при ручном запуске) и `clean_gradle_cache` (собирать без восстановленного Gradle-кэша). Параметра `release_tag` в workflow нет: при ручном запуске версия и тег формируются автоматически как `1.0.<run_number>` и `v1.0.<run_number>`.
+   - APK и `SHA256SUMS.txt` загружаются в артефакт **krug-android-apk**. При ручном запуске GitHub Release создаётся только если включён `publish_release`; при запуске по тегу `v*` релиз публикуется автоматически.
 3. **Настройка Android SDK, лицензий и диагностика сбоев в CI**:
    - Workflow проверяет права на запись в `ANDROID_HOME` (и при необходимости разворачивает свежий SDK в `${RUNNER_TEMP}/android-sdk`), принудительно принимает лицензии через `sdkmanager --licenses`, ставит `platforms;android-35` и `build-tools;35.0.0`, а также записывает `sdk.dir` в `android/local.properties`.
    - В `android/app/build.gradle` зафиксированы `compileSdk 35`, `buildToolsVersion "35.0.0"` и отключена блокировка release-сборки линт-проверками; пароли хранилища ключей передаются через маскированные переменные окружения, а не в аргументах CLI.
