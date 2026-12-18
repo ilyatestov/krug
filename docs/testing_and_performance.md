@@ -9,7 +9,7 @@ npm test
 npm run test:coverage
 ```
 
-`build` и текущий `lint` выполняют TypeScript-проверку через `tsc --noEmit`. Команда `lint` пока не запускает ESLint и не анализирует JavaScript в `frontend/`; это известное ограничение.
+`build` выполняет TypeScript-проверку через `tsc --noEmit`. Команда `lint` дополнительно проверяет синтаксис всех JavaScript-файлов в `frontend/` через `node --check`. ESLint пока не подключён, поэтому правила стиля и потенциальные логические ошибки JavaScript этой проверкой не выявляются.
 
 ## Состав тестов
 
