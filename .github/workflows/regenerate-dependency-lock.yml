@@ -1,4 +1,4 @@
-name: Regenerate dependency lockfile (npm-generated lockfile)
+name: Regenerate dependency lockfile (Node 22 compatible pin)
 
 on:
   push:
