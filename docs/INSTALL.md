@@ -34,7 +34,8 @@ curl http://localhost:3000/health
 |---|---|---|
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | Порт и интерфейс прослушивания |
 | `KRUG_ADMIN_PASSWORD` | пусто | Пароль для назначения администратора через `/auth/claim-admin` |
-| `KRUG_FILE_ENCRYPTION_KEY` | `data/encryption.key` | Ключ `AES-256-GCM` для файлов; при `KRUG_REQUIRE_ENCRYPTION_KEY=1` должен быть задан явно |
+| `KRUG_FILE_ENCRYPTION_KEY` | не задана (локальный ключ в `data/encryption.key`) | Секрет `AES-256-GCM` для файлов и резервных копий |
+| `KRUG_REQUIRE_ENCRYPTION_KEY` | `0` | При `1` запуск завершается ошибкой, если `KRUG_FILE_ENCRYPTION_KEY` не задан |
 | `KRUG_DATA_DIR` / `KRUG_BACKUP_DIR` | `./data` / `./data/backups` | Каталоги локального хранилища и снимков |
 | `KRUG_AUTO_RESTORE` | `1` | Автовосстановление последнего снимка при запуске (`0` отключает) |
 | `KRUG_ALLOWED_ORIGINS` | пусто | Разрешенные CORS/WebSocket `Origin` (поддерживаются маски `https://*.example.com`) |
