@@ -431,7 +431,7 @@ describe('Block 6: Redis Auto-Reconnect, Distributed Presence, RFC 8291 Web Push
       method: 'POST',
       headers,
       body: JSON.stringify({
-        url: 'https://hooks.slack.com/services/T6/B6/RETRY',
+        url: 'https://192.0.2.10/services/T6/B6/RETRY',
         event: 'new_message',
         channel: 'slack',
         secret: 'block6-secret',
@@ -443,7 +443,7 @@ describe('Block 6: Redis Auto-Reconnect, Distributed Presence, RFC 8291 Web Push
     let attempts = 0;
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input) === 'https://hooks.slack.com/services/T6/B6/RETRY') {
+      if (String(input) === 'https://192.0.2.10/services/T6/B6/RETRY') {
         attempts += 1;
         if (attempts < 3) {
           return new Response('Service Unavailable', { status: 503 });
@@ -455,7 +455,10 @@ describe('Block 6: Redis Auto-Reconnect, Distributed Presence, RFC 8291 Web Push
 
     try {
       dispatchWebhook('new_message', { id: 909, body: 'retry queue test' });
-      await new Promise((r) => setTimeout(r, 140));
+      const retryDeadline = Date.now() + 1_000;
+      while (attempts < 3 && Date.now() < retryDeadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
       assert.equal(attempts, 3);
 
       const deliveries = await api(`/webhooks/${hookId}/deliveries`, {
