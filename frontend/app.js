@@ -1334,7 +1334,6 @@ const {
   ensureOlderButton,
   ensureNewerButton,
   createDayDivider,
-  createUnreadDivider,
   renderMessageWindow,
 } = createMessageWindowRenderer({
   documentRef: document,
