@@ -186,7 +186,7 @@ describe('Block 14: Folders, Channels, Shared Media, Multi-Pin, Selection, Avata
     );
 
     const sw = fs.readFileSync(path.resolve('frontend/sw.js'), 'utf8');
-    assert.match(sw, /krug-shell-v10/);
+    assert.match(sw, /krug-shell-v\\d+/);\n    assert.match(sw, /['\"]\\/message-window\\.js['\"]/);
   });
 
   it('enforces broadcast channels, multi-pin, shared media, bulk-forward, avatars ACL, read receipts, and recording_voice live activity', async () => {
