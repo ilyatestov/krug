@@ -52,7 +52,7 @@ docker compose up -d --build
 ```
 Сервер поднимется на порту `3000`, подключит Postgres и Redis и начнет обслуживать веб-клиент и API.
 
-> **Важно:** значения `krug_dev_password` для PostgreSQL в `docker-compose.yml` и значение `KRUG_SECRET_KEY` предназначены только для локального запуска. Перед публичным или production-развертыванием замените `POSTGRES_PASSWORD` в сервисе `postgres` и согласованные с ним `SQL_PASSWORD`/`SQL_ADMIN_PASSWORD` в сервисе `app` непосредственно в `docker-compose.yml` (сейчас эти значения там заданы напрямую). Для `KRUG_SECRET_KEY` задайте собственное длинное случайное значение через `.env`/секреты окружения. Не используйте значения из репозитория.
+> **Важно для production:** Compose подхватывает `.env` автоматически. Задайте там собственный длинный `POSTGRES_PASSWORD` — Compose передаст его PostgreSQL и приложению как `SQL_PASSWORD`/`SQL_ADMIN_PASSWORD`. Для шифрования файлов и резервных копий задайте стабильный `KRUG_FILE_ENCRYPTION_KEY` и `KRUG_REQUIRE_ENCRYPTION_KEY=1`. Не используйте локальный пароль по умолчанию `krug_dev_password`; не теряйте ключ шифрования и храните резервную копию отдельно. Переменная `KRUG_SECRET_KEY`, ранее присутствовавшая в шаблоне, приложением не используется и удалена.
 
 ## 5. Развертывание в Cloud Run
 
