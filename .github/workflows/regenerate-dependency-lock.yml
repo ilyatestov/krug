@@ -54,7 +54,7 @@ jobs:
             Object.entries(packageJson.devDependencies).sort(([a], [b]) => a.localeCompare(b))
           );
 
-          fs.writeFileSync('package.json', JSON.stringify(packageJson, null, 2) + '\\n');
+          fs.writeFileSync('package.json', JSON.stringify(packageJson, null, 2) + '\n');
           NODE
 
       - name: Regenerate package lock with npm
