@@ -1,0 +1,73 @@
+name: Regenerate dependency lockfile
+
+on:
+  push:
+    branches:
+      - chore/dependency-cleanup
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: chore/dependency-cleanup
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Move build tools to devDependencies and remove unused Firebase client SDK
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+
+          const packageJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const developmentPackages = [
+            '@types/cors',
+            '@types/express',
+            '@types/multer',
+            '@types/node',
+            '@types/pg',
+            '@types/ws',
+            'drizzle-kit',
+            'tsx',
+            'typescript',
+          ];
+
+          packageJson.devDependencies ??= {};
+          for (const name of developmentPackages) {
+            if (packageJson.dependencies?.[name]) {
+              packageJson.devDependencies[name] = packageJson.dependencies[name];
+              delete packageJson.dependencies[name];
+            }
+          }
+
+          delete packageJson.dependencies?.firebase;
+          packageJson.dependencies = Object.fromEntries(
+            Object.entries(packageJson.dependencies ?? {}).sort(([a], [b]) => a.localeCompare(b))
+          );
+          packageJson.devDependencies = Object.fromEntries(
+            Object.entries(packageJson.devDependencies).sort(([a], [b]) => a.localeCompare(b))
+          );
+
+          fs.writeFileSync('package.json', JSON.stringify(packageJson, null, 2) + '\\n');
+          NODE
+
+      - name: Regenerate package lock with npm
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+
+      - name: Commit generated dependency files
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "Dependency files are already up to date."
+            exit 0
+          fi
+          git commit -m "chore: clean up production dependencies"
+          git push
