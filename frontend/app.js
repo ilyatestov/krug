@@ -64,6 +64,7 @@ import {
   openUserProfileModal,
 } from '/modals.js';
 import { createPollCardRenderer } from '/polls.js';
+import { initPwaInstall } from '/pwa.js';
 import { createRealtimeClient } from '/realtime.js';
 import {
   createModalController,
@@ -3227,75 +3228,7 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// PWA install prompt & Safari fallback
-let deferredInstallPrompt = null;
-
-function isStandalonePwa() {
-  return (
-    (typeof window.matchMedia === 'function' && window.matchMedia('(display-mode: standalone)').matches) ||
-    window.navigator.standalone === true
-  );
-}
-
-function isIosBrowser() {
-  return /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-}
-
-function updatePwaInstallButton() {
-  if (!installPwaBtn) return;
-  if (isStandalonePwa()) {
-    installPwaBtn.classList.add('hidden');
-    return;
-  }
-  const shouldShow = Boolean(deferredInstallPrompt) || isIosBrowser();
-  installPwaBtn.classList.toggle('hidden', !shouldShow);
-}
-
-window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
-  deferredInstallPrompt = e;
-  updatePwaInstallButton();
-});
-
-window.addEventListener('appinstalled', () => {
-  deferredInstallPrompt = null;
-  updatePwaInstallButton();
-  showToast('Приложение «Круг» установлено');
-});
-
-if (installPwaBtn) {
-  installPwaBtn.addEventListener('click', async () => {
-    if (deferredInstallPrompt) {
-      deferredInstallPrompt.prompt();
-      try {
-        await deferredInstallPrompt.userChoice;
-      } catch {}
-      deferredInstallPrompt = null;
-      updatePwaInstallButton();
-      return;
-    }
-    if (isIosBrowser()) {
-      openModal('Установить «Круг» на iOS', (body) => {
-        const stack = document.createElement('div');
-        stack.className = 'stack';
-        const step1 = document.createElement('div');
-        step1.className = 'card-item';
-        step1.textContent = '1. Нажмите кнопку «Поделиться» в нижней или верхней панели Safari.';
-        const step2 = document.createElement('div');
-        step2.className = 'card-item';
-        step2.textContent = '2. Выберите пункт «На экран „Домой“» (Add to Home Screen).';
-        stack.append(step1, step2);
-        body.appendChild(stack);
-      });
-    }
-  });
-}
-
-updatePwaInstallButton();
-
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(() => {});
-}
+initPwaInstall({ installButton: installPwaBtn, openModal, showToast });
 
 if (
   authSection &&
