@@ -1345,7 +1345,6 @@ const {
   getHasMoreOlder: () => hasMoreOlder,
   getIsSearchView: () => isSearchView,
   getFirstUnreadMsgId: () => firstUnreadMsgId,
-  getUnreadWhileScrolled: () => unreadWhileScrolled,
   setUnreadWhileScrolled: (value) => { unreadWhileScrolled = value; },
   defaultMessageWindow: DEFAULT_MESSAGE_WINDOW,
   renderMetrics,
