@@ -24,7 +24,7 @@ npm run dev
 | `npm run dev` | Запуск через tsx |
 | `npm start` | Запуск Node.js |
 | `npm run build` | Проверка TypeScript |
-| `npm run lint` | Сейчас повторяет `tsc --noEmit`; ESLint для frontend пока не подключён |
+| `npm run lint` | Проверяет TypeScript через `tsc --noEmit` и синтаксис всех JS-файлов в `frontend/` через `node --check`; ESLint пока не подключён |
 | `npm test` | Node.js tests по шаблону `tests/*.test.ts` |
 | `npm run test:coverage` | Те же тесты с покрытием |
 | `npx playwright test` | Отдельные браузерные E2E из `tests/e2e/` |
