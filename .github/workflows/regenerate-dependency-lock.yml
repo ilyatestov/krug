@@ -1,4 +1,4 @@
-name: Regenerate dependency lockfile
+name: Regenerate dependency lockfile (npm-generated lockfile)
 
 on:
   push:
