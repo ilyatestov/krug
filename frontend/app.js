@@ -66,6 +66,7 @@ import {
 import { createPollCardRenderer } from '/polls.js';
 import { createOfflineQueueController } from '/offline.js';
 import { createChatListRenderer } from '/chat-list.js';
+import { createMessageWindowRenderer } from '/message-window.js';
 import { initPwaInstall } from '/pwa.js';
 import { createRealtimeClient } from '/realtime.js';
 import {
@@ -1250,157 +1251,6 @@ async function markRead(messageIds) {
   } catch {}
 }
 
-function renderEmptyState(mode) {
-  messagesEl.innerHTML = '';
-  const empty = document.createElement('div');
-  empty.className = 'messages-empty';
-
-  const iconBox = document.createElement('div');
-  iconBox.className = 'empty-icon-box';
-  iconBox.appendChild(createIcon(mode === 'search' ? 'search' : 'send', 24));
-
-  const title = document.createElement('div');
-  title.className = 'empty-title';
-  const sub = document.createElement('div');
-  sub.className = 'empty-sub';
-
-  if (mode === 'search') {
-    title.textContent = 'Ничего не найдено';
-    sub.textContent = 'Попробуйте изменить поисковый запрос или сбросить фильтр.';
-  } else if (mode === 'no-chat') {
-    title.textContent = 'Создайте первый чат';
-    sub.textContent = 'Нажмите «+ Чат» на панели слева, чтобы начать командную или личную переписку.';
-  } else {
-    title.textContent = 'Сообщений пока нет';
-    sub.textContent = 'Напишите первое сообщение, перетащите файл в окно или вставьте изображение через Ctrl+V.';
-  }
-
-  empty.append(iconBox, title, sub);
-  messagesEl.appendChild(empty);
-}
-
-function ensureOlderButton(hiddenInMemory = 0) {
-  let wrap = document.getElementById('loadOlderWrap');
-  if (!wrap) {
-    wrap = document.createElement('div');
-    wrap.id = 'loadOlderWrap';
-    const btn = document.createElement('button');
-    btn.id = 'loadOlderBtn';
-    btn.type = 'button';
-    btn.className = 'secondary sm';
-    btn.addEventListener('click', loadOlderMessages);
-    wrap.appendChild(btn);
-    messagesEl.prepend(wrap);
-  }
-  const btn = document.getElementById('loadOlderBtn');
-  if (btn) {
-    btn.textContent =
-      hiddenInMemory > 0
-        ? `Показать ранние сообщения (в памяти: ${hiddenInMemory})`
-        : 'Показать ранние сообщения';
-  }
-  wrap.style.display = hiddenInMemory > 0 || hasMoreOlder ? 'flex' : 'none';
-}
-
-function ensureNewerButton(hiddenNewer = 0) {
-  let wrap = document.getElementById('loadNewerWrap');
-  if (hiddenNewer <= 0) {
-    if (wrap) wrap.style.display = 'none';
-    return;
-  }
-  if (!wrap) {
-    wrap = document.createElement('div');
-    wrap.id = 'loadNewerWrap';
-    const btn = document.createElement('button');
-    btn.id = 'loadNewerBtn';
-    btn.type = 'button';
-    btn.className = 'secondary sm';
-    btn.addEventListener('click', () => {
-      windowEnd = null;
-      renderMessageWindow({ scrollTo: 'bottom' });
-    });
-    wrap.appendChild(btn);
-    messagesEl.appendChild(wrap);
-  }
-  const btn = document.getElementById('loadNewerBtn');
-  if (btn) {
-    btn.textContent = `К последним сообщениям (скрыто: ${hiddenNewer})`;
-  }
-  wrap.style.display = 'flex';
-  messagesEl.appendChild(wrap);
-}
-
-function createDayDivider(iso) {
-  const div = document.createElement('div');
-  div.className = 'day-divider';
-  div.dataset.dateKey = getMessageDateKey(iso);
-  div.textContent = formatDayLabel(iso);
-  return div;
-}
-
-function createUnreadDivider() {
-  const div = document.createElement('div');
-  div.className = 'unread-divider';
-  div.id = 'unreadDivider';
-  const label = document.createElement('span');
-  label.textContent = 'Новые сообщения';
-  div.appendChild(label);
-  return div;
-}
-
-function renderMessageWindow({ scrollTo = 'bottom', preserveScrollFromBottom = null } = {}) {
-  const win = computeMessageWindow(loadedMessages.length, windowEnd, DEFAULT_MESSAGE_WINDOW);
-  if (typeof performance !== 'undefined' && performance.mark) {
-    performance.mark('krug:renderMessages:start');
-  }
-  messagesEl.innerHTML = '';
-  ensureOlderButton(win.hiddenBefore);
-  const visibleRows = loadedMessages.slice(win.start, win.end);
-  if (visibleRows.length === 0) {
-    renderEmptyState(isSearchView ? 'search' : 'empty');
-  } else {
-    const frag = document.createDocumentFragment();
-    const roles = computeMessageGroupRoles(visibleRows, isSearchView ? null : firstUnreadMsgId);
-    let prevDateKey = '';
-    for (let i = 0; i < visibleRows.length; i += 1) {
-      const m = visibleRows[i];
-      const dateKey = getMessageDateKey(m.created_at);
-      if (dateKey && dateKey !== prevDateKey) {
-        frag.appendChild(createDayDivider(m.created_at));
-        prevDateKey = dateKey;
-      }
-      if (!isSearchView && firstUnreadMsgId && m.id === firstUnreadMsgId) {
-        frag.appendChild(createUnreadDivider());
-      }
-      frag.appendChild(buildMessageElement(m, roles[i]));
-    }
-    messagesEl.appendChild(frag);
-  }
-  ensureNewerButton(win.hiddenAfter);
-  if (typeof performance !== 'undefined' && performance.mark && performance.measure) {
-    performance.mark('krug:renderMessages:end');
-    try {
-      const m = performance.measure('krug:renderMessages', 'krug:renderMessages:start', 'krug:renderMessages:end');
-      renderMetrics.messagesMs = m.duration;
-    } catch {}
-  }
-  if (preserveScrollFromBottom !== null) {
-    messagesEl.scrollTop = Math.max(0, messagesEl.scrollHeight - preserveScrollFromBottom);
-  } else if (scrollTo === 'unread') {
-    const divider = document.getElementById('unreadDivider');
-    if (divider) {
-      divider.scrollIntoView({ behavior: 'auto', block: 'center' });
-    } else {
-      messagesEl.scrollTop = messagesEl.scrollHeight;
-      unreadWhileScrolled = 0;
-    }
-  } else if (scrollTo === 'bottom') {
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-    unreadWhileScrolled = 0;
-  }
-  updateScrollBottomButton();
-}
-
 async function loadMessages(chatId) {
   try {
     isSearchView = false;
@@ -1478,6 +1328,37 @@ async function loadOlderMessages() {
     showToast(err.message);
   }
 }
+
+const {
+  renderEmptyState,
+  ensureOlderButton,
+  ensureNewerButton,
+  createDayDivider,
+  createUnreadDivider,
+  renderMessageWindow,
+} = createMessageWindowRenderer({
+  documentRef: document,
+  performanceRef: typeof performance !== 'undefined' ? performance : null,
+  messagesElement: messagesEl,
+  getLoadedMessages: () => loadedMessages,
+  getWindowEnd: () => windowEnd,
+  setWindowEnd: (value) => { windowEnd = value; },
+  getHasMoreOlder: () => hasMoreOlder,
+  getIsSearchView: () => isSearchView,
+  getFirstUnreadMsgId: () => firstUnreadMsgId,
+  getUnreadWhileScrolled: () => unreadWhileScrolled,
+  setUnreadWhileScrolled: (value) => { unreadWhileScrolled = value; },
+  defaultMessageWindow: DEFAULT_MESSAGE_WINDOW,
+  renderMetrics,
+  computeMessageWindow,
+  computeMessageGroupRoles,
+  getMessageDateKey,
+  formatDayLabel,
+  buildMessageElement,
+  createIcon,
+  loadOlderMessages,
+  updateScrollBottomButton,
+});
 
 async function fetchFileBlob(file, preview) {
   const res = await fetch(`/files/${file.id}?preview=${preview ? 1 : 0}`, {
