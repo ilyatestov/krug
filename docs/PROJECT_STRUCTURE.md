@@ -35,6 +35,7 @@
 - `api.js`, `realtime.js` — HTTP API и события реального времени.
 - `ui.js`, `icons.js`, `format.js` — общие UI- и вспомогательные функции.
 - `modals.js`, `polls.js`, `voice.js` — модальные сценарии, опросы и голосовые сообщения.
+- `pwa.js` — установка PWA, Safari-инструкция для iOS и регистрация Service Worker.
 - `sw.js`, `manifest.json`, иконки — PWA и офлайн-оболочка.
 
 ## Важное правило очистки
