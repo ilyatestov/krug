@@ -2847,11 +2847,7 @@ composerForm.addEventListener('submit', async (e) => {
   replyBanner.style.display = 'none';
 
   if (!navigator.onLine) {
-    if (currentUser) {
-      offline.enqueue(currentChatId, payload);
-    } else {
-      offline.enqueue(currentChatId, payload);
-    }
+    offline.enqueue(currentChatId, payload);
     showToast('Сохранено в очередь до появления сети');
     return;
   }
