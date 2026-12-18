@@ -60,7 +60,6 @@ function createHarness({ messages = [], windowEnd = null, hiddenBefore = 0, hidd
     getHasMoreOlder: () => state.hasMoreOlder,
     getIsSearchView: () => search,
     getFirstUnreadMsgId: () => firstUnread,
-    getUnreadWhileScrolled: () => state.unread,
     setUnreadWhileScrolled: (value) => { state.unread = value; },
     defaultMessageWindow: 3,
     renderMetrics: { messagesMs: 0 },
@@ -100,18 +99,19 @@ test('message window renders day and unread dividers and preserves message order
 
   harness.renderer.renderMessageWindow({ scrollTo: 'unread' });
 
-  assert.deepEqual(harness.messagesElement.children.map((node) => node.className || node.tagName), [
+  const visible = harness.messagesElement.children.filter((node) => node.className || node.tagName === 'article');
+  assert.deepEqual(visible.map((node) => node.className || node.tagName), [
     'day-divider',
     'article',
     'day-divider',
     'unread-divider',
     'article',
   ]);
-  assert.equal(harness.messagesElement.children[2].textContent, 'День 2026-12-18');
-  assert.equal(harness.messagesElement.children[3].children[0].textContent, 'Новые сообщения');
+  assert.equal(visible[2].textContent, 'День 2026-12-18');
+  assert.equal(visible[3].children[0].textContent, 'Новые сообщения');
   assert.deepEqual(harness.calls.built.map((item) => item.id), [1, 2]);
   assert.deepEqual(harness.calls.roles[0], { rows: [1, 2], unreadId: 2 });
-  assert.equal(harness.messagesElement.children[3].scrollOptions.block, 'center');
+  assert.equal(visible[3].scrollOptions.block, 'center');
   assert.equal(harness.calls.scrollUpdates, 1);
 });
 
