@@ -65,6 +65,7 @@ import {
 } from '/modals.js';
 import { createPollCardRenderer } from '/polls.js';
 import { createOfflineQueueController } from '/offline.js';
+import { createChatListRenderer } from '/chat-list.js';
 import { initPwaInstall } from '/pwa.js';
 import { createRealtimeClient } from '/realtime.js';
 import {
@@ -295,6 +296,28 @@ const offline = createOfflineQueueController({
   banner: offlineBanner,
   navigatorRef: navigator,
   windowRef: window,
+});
+
+const renderChatList = createChatListRenderer({
+  documentRef: document,
+  performanceRef: typeof performance !== 'undefined' ? performance : null,
+  listElement: chatlistEl,
+  getChats: () => chats,
+  getActiveFolder: () => activeFolder,
+  getShowArchived: () => showArchived,
+  getCurrentChatId: () => currentChatId,
+  getCurrentUser: () => currentUser,
+  localStorageRef: localStorage,
+  renderMetrics,
+  syncDocumentTitleAndUnreadTab,
+  filterChatsByFolder,
+  createAvatarElement,
+  fetchAvatarUrl,
+  localizeChatKind,
+  readChatDraft,
+  selectChat,
+  toggleChatPin,
+  setButtonIcon,
 });
 
 function formatTime(iso) {
@@ -1141,121 +1164,6 @@ async function loadChats() {
       selectChat(chats[0].chat.id);
     }
   } catch {}
-}
-
-function renderChatList() {
-  if (typeof performance !== 'undefined' && performance.mark) {
-    performance.mark('krug:renderChats:start');
-  }
-  syncDocumentTitleAndUnreadTab();
-  chatlistEl.innerHTML = '';
-  const visibleChats = showArchived === 0 ? filterChatsByFolder(chats, activeFolder) : chats;
-  if (visibleChats.length === 0) {
-    const empty = document.createElement('div');
-    empty.className = 'card-item muted-text';
-    empty.style.margin = '0.6rem';
-    empty.textContent = showArchived
-      ? 'Архив пуст'
-      : activeFolder === 'unread'
-        ? 'Все чаты прочитаны'
-        : activeFolder !== 'all'
-          ? 'В этой папке пока нет чатов'
-          : 'Нет чатов. Нажмите «+ Чат», чтобы создать первый.';
-    chatlistEl.appendChild(empty);
-    return;
-  }
-  const listFrag = document.createDocumentFragment();
-  for (const item of visibleChats) {
-    const c = item.chat;
-    const unreadCount = Math.max(0, Number(item.unread_count || 0));
-    const isPinned = Boolean(item.is_pinned);
-    const row = document.createElement('div');
-    row.className =
-      'chat-item' +
-      (c.id === currentChatId ? ' active' : '') +
-      (unreadCount > 0 ? ' has-unread' : '') +
-      (isPinned ? ' pinned' : '');
-
-    const mainBtn = document.createElement('button');
-    mainBtn.type = 'button';
-    mainBtn.className = 'chat-item-main';
-
-    const titleText = c.title || `Чат #${c.id}`;
-    const avPath = item.direct_peer?.avatar_path || c.avatar_path || null;
-    const avatar = createAvatarElement(titleText, c.id, false, avPath, fetchAvatarUrl);
-
-    const content = document.createElement('div');
-    content.className = 'chat-item-content';
-
-    const titleRow = document.createElement('div');
-    titleRow.className = 'chat-item-title';
-    const titleSpan = document.createElement('span');
-    titleSpan.className = 'chat-item-name';
-    titleSpan.textContent = titleText;
-
-    const isSaved = Boolean(item.is_saved || c.is_saved);
-    const kindText = isSaved ? 'Заметки' : localizeChatKind(c.kind);
-    const rightMeta = document.createElement('span');
-    rightMeta.className = 'chat-item-meta-right';
-    const kindSpan = document.createElement('span');
-    kindSpan.className = 'chat-item-kind';
-    kindSpan.textContent = item.muted ? `${kindText} · тихо` : kindText;
-    rightMeta.appendChild(kindSpan);
-    if (unreadCount > 0) {
-      const badge = document.createElement('span');
-      badge.className = 'unread-pill tabular-nums';
-      badge.textContent = unreadCount > 99 ? '99+' : String(unreadCount);
-      rightMeta.appendChild(badge);
-    }
-    titleRow.append(titleSpan, rightMeta);
-
-    const sub = document.createElement('div');
-    sub.className = 'chat-item-sub tabular-nums';
-    const draft = currentUser ? readChatDraft(localStorage, currentUser.id, c.id) : '';
-    if (draft) {
-      const hint = document.createElement('span');
-      hint.className = 'chat-draft-hint';
-      hint.textContent = `Черновик: ${draft.slice(0, 26)}`;
-      sub.appendChild(hint);
-    } else if (item.last_message_preview) {
-      const lp = item.last_message_preview;
-      if (typeof lp === 'string') {
-        sub.textContent = lp;
-      } else if (lp && typeof lp === 'object') {
-        const senderPrefix = lp.sender_username ? `${lp.sender_username}: ` : '';
-        sub.textContent = `${senderPrefix}${lp.body || ''}`;
-      }
-    } else {
-      const metaText = `${c.topic ? c.topic + ' · ' : ''}${item.member_count || 1} уч.`;
-      sub.textContent = metaText;
-    }
-
-    content.append(titleRow, sub);
-    mainBtn.append(avatar, content);
-    mainBtn.addEventListener('click', () => selectChat(c.id));
-
-    const pinBtn = document.createElement('button');
-    pinBtn.type = 'button';
-    pinBtn.className = `chat-pin-btn${isPinned ? ' pinned' : ''}`;
-    setButtonIcon(pinBtn, 'pin', '', 13);
-    pinBtn.setAttribute('aria-label', isPinned ? `Открепить чат «${titleText}»` : `Закрепить чат «${titleText}»`);
-    pinBtn.title = isPinned ? 'Открепить чат' : 'Закрепить чат наверху';
-    pinBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      void toggleChatPin(c.id);
-    });
-
-    row.append(mainBtn, pinBtn);
-    listFrag.appendChild(row);
-  }
-  chatlistEl.appendChild(listFrag);
-  if (typeof performance !== 'undefined' && performance.mark && performance.measure) {
-    performance.mark('krug:renderChats:end');
-    try {
-      const m = performance.measure('krug:renderChats', 'krug:renderChats:start', 'krug:renderChats:end');
-      renderMetrics.chatsMs = m.duration;
-    } catch {}
-  }
 }
 
 async function selectChat(chatId) {
