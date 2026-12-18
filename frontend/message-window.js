@@ -8,7 +8,6 @@ export function createMessageWindowRenderer({
   getHasMoreOlder,
   getIsSearchView,
   getFirstUnreadMsgId,
-  getUnreadWhileScrolled,
   setUnreadWhileScrolled,
   defaultMessageWindow,
   renderMetrics,
@@ -179,7 +178,6 @@ export function createMessageWindowRenderer({
     ensureOlderButton,
     ensureNewerButton,
     createDayDivider,
-    createUnreadDivider,
     renderMessageWindow,
   };
 }
