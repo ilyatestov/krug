@@ -47,6 +47,8 @@ jobs:
           }
 
           delete packageJson.dependencies?.firebase;
+          packageJson.overrides ??= {};
+          packageJson.overrides['@firebase/database-compat'] = '2.1.6';
           packageJson.dependencies = Object.fromEntries(
             Object.entries(packageJson.dependencies ?? {}).sort(([a], [b]) => a.localeCompare(b))
           );
