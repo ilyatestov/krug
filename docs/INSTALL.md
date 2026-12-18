@@ -2,7 +2,7 @@
 
 ## 1. Требования
 - **ОС**: Linux, macOS или Windows (WSL2).
-- **Node.js**: `>= 22.18` (нативное выполнение TypeScript `node server.ts`, встроенные `node:sqlite` и `node:test`).
+- **Node.js**: `>= 22.18` (нативное выполнение TypeScript-файлов через `node server.ts`, встроенный тестовый runner `node:test` и `node:sqlite` для снимков резервных копий). SQLite-хранилище снимков включено по умолчанию; его можно отключить через `KRUG_SQLITE_ENABLED=0`.
 - **npm**: `>= 10`.
 - **Базы данных**: для базовой работы не требуются — состояние сохраняется локально в `./data/`. Для горизонтального масштабирования можно подключить PostgreSQL (`SQL_*`) и Redis (`KRUG_REDIS_URL`).
 
@@ -34,7 +34,8 @@ curl http://localhost:3000/health
 |---|---|---|
 | `PORT` / `HOST` | `3000` / `0.0.0.0` | Порт и интерфейс прослушивания |
 | `KRUG_ADMIN_PASSWORD` | пусто | Пароль для назначения администратора через `/auth/claim-admin` |
-| `KRUG_FILE_ENCRYPTION_KEY` | `data/encryption.key` | Ключ `AES-256-GCM` для файлов; при `KRUG_REQUIRE_ENCRYPTION_KEY=1` должен быть задан явно |
+| `KRUG_FILE_ENCRYPTION_KEY` | не задана (локальный ключ в `data/encryption.key`) | Секрет `AES-256-GCM` для файлов и резервных копий |
+| `KRUG_REQUIRE_ENCRYPTION_KEY` | `0` | При `1` запуск завершается ошибкой, если `KRUG_FILE_ENCRYPTION_KEY` не задан |
 | `KRUG_DATA_DIR` / `KRUG_BACKUP_DIR` | `./data` / `./data/backups` | Каталоги локального хранилища и снимков |
 | `KRUG_AUTO_RESTORE` | `1` | Автовосстановление последнего снимка при запуске (`0` отключает) |
 | `KRUG_ALLOWED_ORIGINS` | пусто | Разрешенные CORS/WebSocket `Origin` (поддерживаются маски `https://*.example.com`) |
@@ -51,6 +52,8 @@ curl http://localhost:3000/health
 docker compose up -d --build
 ```
 Сервер поднимется на порту `3000`, подключит Postgres и Redis и начнет обслуживать веб-клиент и API.
+
+> **Важно для production:** Compose подхватывает `.env` автоматически. Задайте там собственный длинный `POSTGRES_PASSWORD` — Compose передаст его PostgreSQL и приложению как `SQL_PASSWORD`/`SQL_ADMIN_PASSWORD`. Для шифрования файлов и резервных копий задайте стабильный `KRUG_FILE_ENCRYPTION_KEY` и `KRUG_REQUIRE_ENCRYPTION_KEY=1`. Не используйте локальный пароль по умолчанию `krug_dev_password`; не теряйте ключ шифрования и храните резервную копию отдельно. Переменная `KRUG_SECRET_KEY`, ранее присутствовавшая в шаблоне, приложением не используется и удалена.
 
 ## 5. Развертывание в Cloud Run
 
@@ -79,8 +82,8 @@ docker compose up -d --build
    Workflow `.github/workflows/release-apk.yml` соберёт `krug-v1.0.1.apk`, `krug-v1.0.1-debug.apk` и `SHA256SUMS.txt` и прикрепит их к GitHub Release.
 2. **Ручной запуск (`workflow_dispatch`)**:
    - Откройте **Actions → Build & Release Android APK → Run workflow**.
-   - Укажите `server_url` (по умолчанию `https://krug-studio.ai.studio`) и при необходимости `fallback_urls` (через запятую) и `release_tag` (если пусто — используется `v1.0.<run_number>`).
-   - Готовые файлы доступны как артефакт запуска **krug-android-apk** и как релиз в разделе **Releases**.
+   - Доступные входные параметры: `server_url` (по умолчанию `https://krug-studio.ai.studio`), `fallback_urls` (резервные адреса через запятую), `publish_release` (публиковать ли GitHub Release при ручном запуске) и `clean_gradle_cache` (собирать без восстановленного Gradle-кэша). Параметра `release_tag` в workflow нет: при ручном запуске версия и тег формируются автоматически как `1.0.<run_number>` и `v1.0.<run_number>`.
+   - APK и `SHA256SUMS.txt` загружаются в артефакт **krug-android-apk**. При ручном запуске GitHub Release создаётся только если включён `publish_release`; при запуске по тегу `v*` релиз публикуется автоматически.
 3. **Настройка Android SDK, лицензий и диагностика сбоев в CI**:
    - Workflow проверяет права на запись в `ANDROID_HOME` (и при необходимости разворачивает свежий SDK в `${RUNNER_TEMP}/android-sdk`), принудительно принимает лицензии через `sdkmanager --licenses`, ставит `platforms;android-35` и `build-tools;35.0.0`, а также записывает `sdk.dir` в `android/local.properties`.
    - В `android/app/build.gradle` зафиксированы `compileSdk 35`, `buildToolsVersion "35.0.0"` и отключена блокировка release-сборки линт-проверками; пароли хранилища ключей передаются через маскированные переменные окружения, а не в аргументах CLI.
