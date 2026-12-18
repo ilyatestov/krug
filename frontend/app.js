@@ -64,6 +64,7 @@ import {
   openUserProfileModal,
 } from '/modals.js';
 import { createPollCardRenderer } from '/polls.js';
+import { createOfflineQueueController } from '/offline.js';
 import { initPwaInstall } from '/pwa.js';
 import { createRealtimeClient } from '/realtime.js';
 import {
@@ -89,7 +90,6 @@ let realtimeTransport = 'off';
 let typingTimer = null;
 let lastTypingSentAt = 0;
 let lastTypingActivity = '';
-let offlineQueue = [];
 let oldestLoadedId = null;
 let hasMoreOlder = false;
 let loadedMessages = [];
@@ -278,6 +278,23 @@ const api = createApiClient({
   onUnauthorized: () => {
     if (currentUser) clearSession();
   },
+});
+
+const offline = createOfflineQueueController({
+  api,
+  queueStore: {
+    read: (userId) => readOfflineQueue(localStorage, userId),
+    enqueue: (userId, chatId, payload) => enqueueOfflineMessage(localStorage, userId, chatId, payload),
+    remove: (userId, ids) => removeOfflineMessagesByIds(localStorage, userId, ids),
+  },
+  getCurrentUser: () => currentUser,
+  getCurrentChatId: () => currentChatId,
+  loadMessages,
+  loadChats,
+  showToast,
+  banner: offlineBanner,
+  navigatorRef: navigator,
+  windowRef: window,
 });
 
 function formatTime(iso) {
@@ -817,7 +834,7 @@ const realtime = createRealtimeClient({
   onStatusChange: (mode) => setWsStatus(mode),
   onEvent: (evt) => handleRealtimeEvent(evt),
   onConnected: () => {
-    void flushOfflineQueue();
+    void offline.flush();
   },
 });
 
@@ -947,15 +964,14 @@ async function initSession() {
       updateThemeIcon();
     }
     showApp();
-    offlineQueue = readOfflineQueue(localStorage, currentUser.id);
-    updateOfflineBanner();
+    offline.refresh();
     realtime.connect();
     await Promise.all([loadChats(), loadNotifications()]);
     if (!currentChatId && chats.length === 0) {
       renderEmptyState('no-chat');
     }
-    if (navigator.onLine && offlineQueue.length > 0) {
-      void flushOfflineQueue();
+    if (navigator.onLine && offline.hasQueuedMessages()) {
+      void offline.flush();
     }
     if (pendingInviteToken) {
       void handlePendingInvite();
@@ -2292,83 +2308,7 @@ function promptAndUploadFile(file) {
   });
 }
 
-// Offline handling
-let offlineFlushPromise = null;
-
-function updateOfflineBanner() {
-  const online = navigator.onLine;
-  if (!online) {
-    const queuedCount = offlineQueue.length;
-    offlineBanner.textContent =
-      queuedCount > 0
-        ? `Нет соединения с сервером — в очереди сообщений: ${queuedCount}`
-        : 'Нет соединения с сервером — сообщения будут отправлены при восстановлении сети';
-    offlineBanner.style.display = 'block';
-    return;
-  }
-  if (offlineQueue.length > 0 && currentUser) {
-    offlineBanner.textContent = `Отправка отложенных сообщений (${offlineQueue.length})…`;
-    offlineBanner.style.display = 'block';
-    return;
-  }
-  offlineBanner.style.display = 'none';
-}
-
-async function flushOfflineQueue() {
-  if (!currentUser || !navigator.onLine) return;
-  offlineQueue = readOfflineQueue(localStorage, currentUser.id);
-  if (offlineQueue.length === 0) {
-    updateOfflineBanner();
-    return;
-  }
-  if (offlineFlushPromise) return offlineFlushPromise;
-
-  const userId = currentUser.id;
-  offlineFlushPromise = (async () => {
-    const snapshot = [...offlineQueue];
-    const sentIds = [];
-    for (const item of snapshot) {
-      try {
-        await api(`/chats/${item.chatId}/messages`, {
-          method: 'POST',
-          body: JSON.stringify(item.payload),
-        });
-        sentIds.push(item.id);
-      } catch (err) {
-        if (err && typeof err.status === 'number' && err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 429) {
-          sentIds.push(item.id);
-        } else {
-          break;
-        }
-      }
-    }
-    if (sentIds.length > 0) {
-      offlineQueue = removeOfflineMessagesByIds(localStorage, userId, sentIds);
-      if (currentChatId) void loadMessages(currentChatId);
-      void loadChats();
-      if (offlineQueue.length === 0) {
-        showToast('Отложенные сообщения отправлены');
-      }
-    }
-    updateOfflineBanner();
-  })().finally(() => {
-    offlineFlushPromise = null;
-  });
-  return offlineFlushPromise;
-}
-
-function updateOnlineState() {
-  if (currentUser) {
-    offlineQueue = readOfflineQueue(localStorage, currentUser.id);
-  }
-  updateOfflineBanner();
-  if (navigator.onLine && offlineQueue.length > 0 && currentUser) {
-    void flushOfflineQueue();
-  }
-}
-window.addEventListener('online', updateOnlineState);
-window.addEventListener('offline', updateOnlineState);
-updateOfflineBanner();
+offline.init();
 
 // Listeners
 loginBtn.addEventListener('click', () => handleAuth(false));
@@ -2907,12 +2847,7 @@ composerForm.addEventListener('submit', async (e) => {
   replyBanner.style.display = 'none';
 
   if (!navigator.onLine) {
-    if (currentUser) {
-      offlineQueue = enqueueOfflineMessage(localStorage, currentUser.id, currentChatId, payload);
-    } else {
-      offlineQueue.push({ id: String(Date.now()), chatId: currentChatId, payload });
-    }
-    updateOfflineBanner();
+    offline.enqueue(currentChatId, payload);
     showToast('Сохранено в очередь до появления сети');
     return;
   }
@@ -2929,8 +2864,7 @@ composerForm.addEventListener('submit', async (e) => {
       }
       showToast(err.message);
     } else if (currentUser) {
-      offlineQueue = enqueueOfflineMessage(localStorage, currentUser.id, currentChatId, payload);
-      updateOfflineBanner();
+      offline.enqueue(currentChatId, payload);
       showToast('Сеть недоступна — сообщение сохранено в очередь');
     } else {
       showToast(err.message);
