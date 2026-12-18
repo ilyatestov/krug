@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -25,7 +25,13 @@ if (files.length === 0) {
 
 let failed = false;
 for (const file of files) {
-  const result = spawnSync(process.execPath, ['--check', file], { stdio: 'inherit' });
+  const isClassicServiceWorker = path.basename(file) === 'sw.js';
+  const result = isClassicServiceWorker
+    ? spawnSync(process.execPath, ['--check', '--input-type=commonjs'], {
+        input: readFileSync(file, 'utf8'),
+        stdio: ['pipe', 'inherit', 'inherit'],
+      })
+    : spawnSync(process.execPath, ['--check', file], { stdio: 'inherit' });
   if (result.error) {
     console.error(`Could not check ${file}: ${result.error.message}`);
     failed = true;
