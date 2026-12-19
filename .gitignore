@@ -34,3 +34,7 @@ Thumbs.db
 *.bak
 .vscode/
 .idea/
+
+# Generated test output
+test-results/
+playwright-report/
