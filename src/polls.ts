@@ -1,13 +1,13 @@
 import { Router, type Response } from 'express';
 import { getClientIp, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
-import { syncPoll, syncPollVotes } from './db/repository.ts';
+import { closePollTx, DatabasePersistenceError, votePollTx } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   db,
+  getPollUserVotes,
   getPollVotes,
   nowIso,
-  setPollVotesForUser,
   type PollRecord,
 } from './store.ts';
 import { broadcastChat } from './ws.ts';
@@ -100,7 +100,7 @@ export function parsePollCreatePayload(rawBody: unknown): ParsedPollPayload {
 
 export interface PollRouterDeps {
   requireUser: (req: AuthenticatedRequest, res: Response, next: () => void) => void;
-  ensureChatMember: (chatId: number, userId: number, res: Response) => boolean;
+  ensureChatMember: (chatId: number, userId: number, res: Response) => boolean | Promise<boolean>;
   getChatRole: (chatId: number, userId: number) => string | null;
   isSystemAdmin: (userId: number) => boolean;
   invalidateChatCache: (chatId: number) => void;
@@ -110,21 +110,21 @@ export interface PollRouterDeps {
     question: string;
     options: string[];
     allowsMultiple: boolean;
-  }) => Record<string, unknown> & { poll?: { id?: number } | null };
+  }) => Promise<Record<string, unknown> & { poll?: { id?: number } | null }>;
   getActionErrorStatus: (err: unknown) => number | null;
 }
 
 export function createPollRouter(deps: PollRouterDeps): Router {
   const router = Router({ mergeParams: true });
 
-  router.post('/', deps.requireUser, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/', deps.requireUser, async (req: AuthenticatedRequest, res: Response) => {
     const chatId = Number(req.params.chat_id);
     const userId = req.userId!;
-    if (!deps.ensureChatMember(chatId, userId, res)) return;
+    if (!(await deps.ensureChatMember(chatId, userId, res))) return;
 
     try {
       const parsed = parsePollCreatePayload(req.body);
-      const payload = deps.createPollMessage({
+      const payload = await deps.createPollMessage({
         chatId,
         userId,
         question: parsed.question,
@@ -134,6 +134,10 @@ export function createPollRouter(deps: PollRouterDeps): Router {
       logAction(userId, 'poll_created', `chat_id=${chatId} poll_id=${payload.poll?.id ?? 0}`, getClientIp(req));
       res.json(payload);
     } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
       const actionStatus = deps.getActionErrorStatus(err);
       if (actionStatus) {
         res.status(actionStatus).json({ detail: (err as Error).message });
@@ -143,11 +147,11 @@ export function createPollRouter(deps: PollRouterDeps): Router {
     }
   });
 
-  router.post('/:poll_id/vote', deps.requireUser, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/:poll_id/vote', deps.requireUser, async (req: AuthenticatedRequest, res: Response) => {
     const chatId = Number(req.params.chat_id);
     const pollId = Number(req.params.poll_id);
     const userId = req.userId!;
-    if (!deps.ensureChatMember(chatId, userId, res)) return;
+    if (!(await deps.ensureChatMember(chatId, userId, res))) return;
 
     const poll = db.polls.get(pollId);
     if (!poll || poll.chat_id !== chatId) {
@@ -160,9 +164,7 @@ export function createPollRouter(deps: PollRouterDeps): Router {
     }
 
     const validOptionIds = new Set(poll.options.map((o) => o.id));
-    const currentUserVotes = getPollVotes(pollId)
-      .filter((v) => v.user_id === userId)
-      .map((v) => v.option_id);
+    const currentUserVotes = getPollUserVotes(pollId, userId).map((v) => v.option_id);
 
     let nextOptionIds: number[] = [];
     if (Array.isArray(req.body?.option_ids)) {
@@ -194,32 +196,39 @@ export function createPollRouter(deps: PollRouterDeps): Router {
       }
     }
 
-    const savedVotes = setPollVotesForUser(pollId, userId, nextOptionIds);
-    syncPollVotes(pollId, userId, savedVotes);
-    deps.invalidateChatCache(chatId);
-    schedulePersistenceFlush();
+    try {
+      await votePollTx(pollId, userId, nextOptionIds, nowIso());
+      deps.invalidateChatCache(chatId);
+      schedulePersistenceFlush();
 
-    broadcastChat(
-      chatId,
-      {
-        event: 'poll_updated',
-        chat_id: chatId,
-        message_id: poll.message_id,
-        poll: buildPollView(poll),
-        voter_id: userId,
-        voter_option_ids: nextOptionIds,
-      },
-      0
-    );
+      broadcastChat(
+        chatId,
+        {
+          event: 'poll_updated',
+          chat_id: chatId,
+          message_id: poll.message_id,
+          poll: buildPollView(poll),
+          voter_id: userId,
+          voter_option_ids: nextOptionIds,
+        },
+        0
+      );
 
-    res.json({ poll: buildPollView(poll, userId) });
+      res.json({ poll: buildPollView(poll, userId) });
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      res.status(500).json({ detail: 'Ошибка голосования в опросе' });
+    }
   });
 
-  router.post('/:poll_id/close', deps.requireUser, (req: AuthenticatedRequest, res: Response) => {
+  router.post('/:poll_id/close', deps.requireUser, async (req: AuthenticatedRequest, res: Response) => {
     const chatId = Number(req.params.chat_id);
     const pollId = Number(req.params.poll_id);
     const userId = req.userId!;
-    if (!deps.ensureChatMember(chatId, userId, res)) return;
+    if (!(await deps.ensureChatMember(chatId, userId, res))) return;
 
     const poll = db.polls.get(pollId);
     if (!poll || poll.chat_id !== chatId) {
@@ -234,20 +243,26 @@ export function createPollRouter(deps: PollRouterDeps): Router {
       return;
     }
 
-    if (!poll.is_closed) {
-      poll.is_closed = true;
-      poll.closed_at = nowIso();
-      syncPoll(poll);
-      deps.invalidateChatCache(chatId);
-      schedulePersistenceFlush();
-    }
+    try {
+      if (!poll.is_closed) {
+        await closePollTx(poll, nowIso());
+        deps.invalidateChatCache(chatId);
+        schedulePersistenceFlush();
+      }
 
-    broadcastChat(
-      chatId,
-      { event: 'poll_updated', chat_id: chatId, message_id: poll.message_id, poll: buildPollView(poll) },
-      0
-    );
-    res.json({ poll: buildPollView(poll, userId) });
+      broadcastChat(
+        chatId,
+        { event: 'poll_updated', chat_id: chatId, message_id: poll.message_id, poll: buildPollView(poll) },
+        0
+      );
+      res.json({ poll: buildPollView(poll, userId) });
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      res.status(500).json({ detail: 'Ошибка закрытия опроса' });
+    }
   });
 
   return router;

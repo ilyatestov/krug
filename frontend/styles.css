@@ -56,6 +56,18 @@ body {
   height: 100%;
 }
 
+html[data-text-scale="sm"] {
+  font-size: 14.5px;
+}
+
+html[data-text-scale="md"] {
+  font-size: 16px;
+}
+
+html[data-text-scale="lg"] {
+  font-size: 18px;
+}
+
 body {
   margin: 0;
   font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -284,6 +296,52 @@ label {
   flex-shrink: 0;
 }
 
+#swUpdateBanner {
+  background: var(--accent);
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 500;
+  padding: 0.38rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+.sw-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+#swUpdateBanner button {
+  min-height: 30px;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8rem;
+}
+
+#swUpdateBtn {
+  background: #fff;
+  color: #0f172a;
+  border-color: transparent;
+}
+
+#swUpdateBtn:hover {
+  background: #e2e8f0;
+}
+
+#swUpdateDismissBtn {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+#swUpdateDismissBtn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
 /* Auth Screen */
 #auth {
   max-width: 400px;
@@ -398,6 +456,12 @@ label {
   flex-direction: column;
   min-height: 0;
   flex-shrink: 0;
+}
+
+@media (min-width: 721px) {
+  body.sidebar-collapsed #sidebar {
+    display: none;
+  }
 }
 
 #sidebarTools {
@@ -2168,31 +2232,53 @@ body.compact-feed .chat-item .avatar {
   border: 1px solid var(--border);
 }
 
+@keyframes krugSheetUp {
+  from {
+    transform: translateY(28px);
+    opacity: 0.92;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
 /* Mobile Responsive */
 @media (max-width: 720px) {
   .topbar {
-    padding: 0 0.65rem;
-    height: 50px;
-    gap: 0.35rem;
+    padding: 0 0.5rem;
+    height: 46px;
+    gap: 0.25rem;
   }
   .header-left,
   .header-right {
-    gap: 0.35rem;
+    gap: 0.2rem;
   }
   .topbar button {
-    padding: 0.34rem 0.58rem;
+    padding: 0.25rem 0.5rem;
     font-size: 0.82rem;
-    min-height: 36px;
+    min-height: 44px;
+    min-width: 44px;
   }
   .topbar button.icon-btn {
-    padding: 0.34rem;
-    min-width: 36px;
+    padding: 0.25rem;
+    min-width: 44px;
+    min-height: 44px;
   }
+  #sidebarToggleBtn,
   .ws-state,
   #quickSwitchBtn,
   .composer-hint,
   .hide-mobile {
     display: none !important;
+  }
+  #swUpdateBanner {
+    justify-content: space-between;
+    padding: 0.35rem 0.65rem;
+  }
+  #swUpdateBanner button {
+    min-height: 44px;
+    min-width: 44px;
   }
   #auth {
     margin: 4vh auto;
@@ -2203,15 +2289,38 @@ body.compact-feed .chat-item .avatar {
   #composer button,
   #sidebarNav button,
   .poll-option-btn,
-  .mention-item {
+  .poll-close-btn,
+  .mention-item,
+  .reaction-chip,
+  .msg-actions button,
+  .format-btns button,
+  .emoji-picker-btn {
     min-height: 44px;
   }
+  .poll-close-btn,
+  .reaction-chip,
+  .msg-actions button,
+  .format-btns button {
+    min-width: 44px;
+  }
+  .emoji-picker {
+    left: 0.5rem;
+    width: min(312px, calc(100% - 1rem));
+    grid-template-columns: repeat(6, 1fr);
+    max-height: 260px;
+  }
+  .emoji-picker-btn {
+    min-width: 44px;
+  }
   #chatHeader {
-    padding: 0.5rem 0.65rem;
-    gap: 0.45rem;
+    height: 50px;
+    padding: 0.25rem 0.5rem;
+    gap: 0.35rem;
   }
   .chat-header-left {
-    gap: 0.48rem;
+    gap: 0.42rem;
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .chat-header-left .avatar {
     width: 32px;
@@ -2219,11 +2328,18 @@ body.compact-feed .chat-item .avatar {
     font-size: 0.76rem;
   }
   #chatHeaderActions {
-    gap: 0.22rem;
+    gap: 0.12rem;
+    flex: 0 1 auto;
+    max-width: 56%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  #chatHeaderActions::-webkit-scrollbar {
+    display: none;
   }
   #chatHeaderActions button {
-    min-height: 36px;
-    min-width: 36px;
+    min-height: 44px;
+    min-width: 44px;
     padding: 0.25rem;
   }
   .voice-play-btn {
@@ -2255,8 +2371,8 @@ body.compact-feed .chat-item .avatar {
     padding: 0.75rem;
   }
   #composer {
-    gap: 0.35rem;
-    padding: 0.45rem 0.65rem calc(0.55rem + env(safe-area-inset-bottom, 0px));
+    gap: 0.28rem;
+    padding: 0.45rem 0.5rem calc(0.55rem + env(safe-area-inset-bottom, 0px));
   }
   #msgInput {
     min-height: 44px;
@@ -2268,11 +2384,13 @@ body.compact-feed .chat-item .avatar {
     text-overflow: ellipsis;
   }
   #formatToolbar {
-    padding: 0.32rem 0.65rem 0;
+    padding: 0.32rem 0.5rem 0;
   }
   #scrollBottomBtn {
     right: 0.85rem;
     bottom: 0.85rem;
+    min-width: 44px;
+    min-height: 44px;
   }
   .msg {
     max-width: 88%;
@@ -2280,25 +2398,44 @@ body.compact-feed .chat-item .avatar {
   .msg-thumb {
     max-width: 205px;
   }
-  .chat-header-left {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  #chatHeaderActions {
-    flex: 0 1 auto;
-    max-width: 52%;
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
-  #chatHeaderActions::-webkit-scrollbar {
-    display: none;
-  }
   .lightbox-nav-btn {
     width: 44px;
     height: 44px;
   }
   .shared-media-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #modalBackdrop {
+    align-items: flex-end;
+    padding: 0;
+  }
+  #modalCard {
+    width: 100%;
+    max-height: 88dvh;
+    border-radius: 20px 20px 0 0;
+    border-bottom: none;
+    padding: 0.55rem 1rem calc(1.1rem + env(safe-area-inset-bottom, 0px));
+    animation: krugSheetUp 0.22s ease-out;
+  }
+  #modalCard::before {
+    content: "";
+    display: block;
+    width: 40px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--border);
+    margin: 0 auto 0.55rem;
+  }
+  #modalHeader {
+    position: sticky;
+    top: 0;
+    background: var(--panel);
+    z-index: 2;
+    padding-top: 0.25rem;
+  }
+  #modalCloseBtn {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 
@@ -2435,10 +2572,43 @@ body.compact-feed .chat-item .avatar {
   text-overflow: ellipsis;
 }
 
+.format-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.schedule-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.scheduled-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.scheduled-item-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+@media (max-width: 720px) {
+  #scheduleBtn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
+    animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }

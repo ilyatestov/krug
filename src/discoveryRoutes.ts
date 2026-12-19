@@ -1,10 +1,14 @@
 import { Router, type Response } from 'express';
 import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
-import { isDbPersistenceActive, searchGlobalMessagesInDb, syncChatMember } from './db/repository.ts';
+import {
+  addChatMemberWithNotificationTx,
+  DatabasePersistenceError,
+  isDbPersistenceActive,
+  searchGlobalMessagesInDb,
+} from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
-  addChatMember,
   db,
   getChatMember,
   getChatMembers,
@@ -47,7 +51,7 @@ inviteRouter.get('/:token', requireUser, (req: AuthenticatedRequest, res: Respon
   });
 });
 
-inviteRouter.post('/:token/join', requireUser, (req: AuthenticatedRequest, res: Response) => {
+inviteRouter.post('/:token/join', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const token = String(req.params.token || '').trim();
   if (!isValidInviteTokenSyntax(token)) {
@@ -70,12 +74,20 @@ inviteRouter.post('/:token/join', requireUser, (req: AuthenticatedRequest, res: 
       joined_at: now,
       last_read_at: null,
     };
-    addChatMember(member);
-    syncChatMember(member);
-    invalidateChatCache(chat.id);
-    schedulePersistenceFlush(true);
-    logAction(userId, 'chat_joined_by_invite', `chat_id=${chat.id}`, getClientIp(req));
-    dispatchWebhook('member_added', { chat_id: chat.id, user_id: userId, via: 'invite' });
+    try {
+      await addChatMemberWithNotificationTx({ member });
+      invalidateChatCache(chat.id);
+      schedulePersistenceFlush(true);
+      logAction(userId, 'chat_joined_by_invite', `chat_id=${chat.id}`, getClientIp(req));
+      dispatchWebhook('member_added', { chat_id: chat.id, user_id: userId, via: 'invite' });
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      res.status(500).json({ detail: 'Ошибка вступления в чат' });
+      return;
+    }
   }
 
   res.json({

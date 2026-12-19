@@ -3,11 +3,16 @@ import { sanitizeText } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDeleteByPrefix } from './cache.ts';
 import {
-  syncChat,
-  syncChatMember,
-  syncMessage,
-  syncNotification,
-  syncPoll,
+  createDirectOrSavedChatTx,
+  createMessageTx,
+  fetchChatAndMembersFromDb,
+  fetchMessageByIdFromDb,
+  fetchUserByIdFromDb,
+  hydrateChatsForUserFromDb,
+  isDbPersistenceActive,
+  persistChatAsync,
+  persistMessageUpdateAsync,
+  type NotificationDraftInput,
 } from './db/repository.ts';
 import { extractFirstHttpUrl, fetchLinkPreview, getCachedLinkPreview } from './linkPreview.ts';
 import { logAction } from './logging.ts';
@@ -15,9 +20,6 @@ import { notifyMentionEmails } from './mailer.ts';
 import { buildPollView } from './polls.ts';
 import { dispatchWebPushToUser } from './push.ts';
 import {
-  addChatMember,
-  addMessage,
-  addPoll,
   db,
   getChatMember,
   getChatMembers,
@@ -30,7 +32,6 @@ import {
   type ChatMemberRecord,
   type ChatRecord,
   type MessageRecord,
-  type PollRecord,
 } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
 import { broadcastChat, notifyNewMessage } from './ws.ts';
@@ -70,6 +71,20 @@ export function ensureChatMember(chatId: number, userId: number, res: Response):
   return true;
 }
 
+export async function ensureChatMemberAsync(chatId: number, userId: number, res: Response): Promise<boolean> {
+  if (isChatMember(chatId, userId) || isSystemAdmin(userId)) {
+    return true;
+  }
+  if (isDbPersistenceActive()) {
+    await fetchChatAndMembersFromDb(chatId);
+    if (isChatMember(chatId, userId)) {
+      return true;
+    }
+  }
+  res.status(403).json({ detail: 'Доступ запрещен' });
+  return false;
+}
+
 export function ensureChatAdmin(chatId: number, userId: number, res: Response): boolean {
   const role = getChatRole(chatId, userId);
   if (role === 'owner' || role === 'admin' || isSystemAdmin(userId)) {
@@ -77,6 +92,13 @@ export function ensureChatAdmin(chatId: number, userId: number, res: Response): 
   }
   res.status(403).json({ detail: 'Требуются права администратора чата' });
   return false;
+}
+
+export async function ensureChatAdminAsync(chatId: number, userId: number, res: Response): Promise<boolean> {
+  if (isDbPersistenceActive() && !db.chats.has(chatId)) {
+    await fetchChatAndMembersFromDb(chatId);
+  }
+  return ensureChatAdmin(chatId, userId, res);
 }
 
 export function invalidateChatCache(chatId: number): void {
@@ -188,12 +210,12 @@ export function scheduleLinkPreviewEnrichment(msg: MessageRecord): void {
   if (!firstUrl) return;
   const expectedBody = msg.body;
   void fetchLinkPreview(firstUrl)
-    .then((preview) => {
+    .then(async (preview) => {
       if (!preview) return;
       const latest = db.messages.get(msg.id);
       if (!latest || latest.is_deleted || latest.body !== expectedBody) return;
       latest.link_preview = preview;
-      syncMessage(latest);
+      await persistMessageUpdateAsync(latest).catch(() => {});
       invalidateChatCache(latest.chat_id);
       schedulePersistenceFlush();
       broadcastChat(latest.chat_id, { event: 'message_edited', chat_id: latest.chat_id, message: enrichMessage(latest) }, 0);
@@ -201,12 +223,23 @@ export function scheduleLinkPreviewEnrichment(msg: MessageRecord): void {
     .catch(() => {});
 }
 
-export function createChatMessage(input: CreateChatMessageInput) {
+export async function createChatMessage(input: CreateChatMessageInput) {
   const { chatId, userId } = input;
   if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
-    throw new ChatActionError(403, 'Доступ запрещен');
+    if (isDbPersistenceActive()) {
+      await fetchChatAndMembersFromDb(chatId);
+    }
+    if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
+      throw new ChatActionError(403, 'Доступ запрещен');
+    }
+  }
+  if (!db.chats.has(chatId) && isDbPersistenceActive()) {
+    await fetchChatAndMembersFromDb(chatId);
   }
   const targetChat = db.chats.get(chatId);
+  if (!targetChat) {
+    throw new ChatActionError(404, 'Чат не найден');
+  }
   if (!canPostInChat(targetChat, userId)) {
     throw new ChatActionError(403, 'В канале могут публиковать только администраторы');
   }
@@ -225,7 +258,10 @@ export function createChatMessage(input: CreateChatMessageInput) {
 
   const replyTo = input.replyTo !== undefined && input.replyTo !== null ? Number(input.replyTo) : null;
   if (replyTo !== null) {
-    const replyTarget = db.messages.get(replyTo);
+    let replyTarget = db.messages.get(replyTo);
+    if (!replyTarget && isDbPersistenceActive()) {
+      replyTarget = (await fetchMessageByIdFromDb(replyTo)) ?? undefined;
+    }
     if (!replyTarget || replyTarget.chat_id !== chatId || replyTarget.is_deleted) {
       throw new ChatActionError(400, 'Целевое сообщение для ответа не найдено в этом чате');
     }
@@ -245,64 +281,17 @@ export function createChatMessage(input: CreateChatMessageInput) {
   const firstUrl = !fileId && !input.pollDraft ? extractFirstHttpUrl(body) : null;
   const cachedPreview = firstUrl ? getCachedLinkPreview(firstUrl) : null;
   const voiceDurationSec = resolvedMsgType === 'voice' ? normalizeVoiceDurationSec(input.voiceDurationSec) : null;
-
-  const now = nowIso();
-  const messageId = ++db.seq.message;
   const forwardedFrom =
     input.forwardedFrom !== undefined && input.forwardedFrom !== null ? Number(input.forwardedFrom) : null;
-  const msg: MessageRecord = {
-    id: messageId,
-    chat_id: chatId,
-    sender_id: userId,
-    body,
-    msg_type: resolvedMsgType,
-    file_id: fileId,
-    reply_to: replyTo,
-    forwarded_from: forwardedFrom,
-    link_preview: cachedPreview,
-    voice_duration_sec: voiceDurationSec,
-    created_at: now,
-    edited_at: null,
-    read_at: null,
-    delivered_at: now,
-    is_deleted: 0,
-    deleted_by: null,
-  };
-  addMessage(msg);
-  syncMessage(msg);
-  if (firstUrl && !cachedPreview) {
-    scheduleLinkPreviewEnrichment(msg);
-  }
 
-  if (input.pollDraft) {
-    const pollId = ++db.seq.poll;
-    const pollRec: PollRecord = {
-      id: pollId,
-      chat_id: chatId,
-      message_id: messageId,
-      creator_id: userId,
-      question: input.pollDraft.question,
-      options: input.pollDraft.options.map((text, idx) => ({ id: idx + 1, text })),
-      allows_multiple: input.pollDraft.allowsMultiple,
-      is_closed: false,
-      created_at: now,
-      closed_at: null,
-    };
-    addPoll(pollRec);
-    syncPoll(pollRec);
-  }
-
-  const chat = db.chats.get(chatId);
-  if (chat) {
-    chat.updated_at = now;
-    syncChat(chat);
-  }
-
+  const now = nowIso();
   const sender = db.users.get(userId);
   const senderName = sender?.display_name || sender?.username || `#${userId}`;
   const mentionedLower = new Set(extractMentionedUsernames(body));
   const members = getChatMembers(chatId);
   const recipientIds: number[] = [];
+  const notifDrafts: NotificationDraftInput[] = [];
+  const pushTargets: Array<{ userId: number; isMentioned: boolean }> = [];
 
   for (const m of members) {
     if (m.user_id !== userId) {
@@ -313,30 +302,48 @@ export function createChatMessage(input: CreateChatMessageInput) {
       }
       recipientIds.push(m.user_id);
       if (!memberUser || memberUser.notify_enabled || isMentioned) {
-        const notif = {
-          id: ++db.seq.notification,
+        notifDrafts.push({
           user_id: m.user_id,
           type: isMentioned ? 'mention' : 'message',
           chat_id: chatId,
-          message_id: messageId,
           text: isMentioned
-            ? `@${sender?.username || senderName} упомянул(а) вас в чате «${chat?.title || '#' + chatId}»`
+            ? `@${sender?.username || senderName} упомянул(а) вас в чате «${targetChat?.title || '#' + chatId}»`
             : `Новое сообщение в чате #${chatId}`,
-          is_read: 0,
-          created_at: now,
-        };
-        db.notifications.push(notif);
-        syncNotification(notif);
-        void dispatchWebPushToUser(m.user_id, {
-          title: isMentioned
-            ? `${senderName} упомянул(а) вас`
-            : chat?.title || 'Круг',
-          body: `${senderName}: ${body.slice(0, 120)}`,
-          url: '/',
-          tag: `chat-${chatId}`,
-        }).catch(() => {});
+        });
+        pushTargets.push({ userId: m.user_id, isMentioned });
       }
     }
+  }
+
+  const { message: msg } = await createMessageTx({
+    chat: targetChat,
+    chatId,
+    userId,
+    body,
+    msgType: resolvedMsgType,
+    fileId,
+    replyTo,
+    forwardedFrom,
+    linkPreview: cachedPreview,
+    voiceDurationSec,
+    now,
+    pollDraft: input.pollDraft,
+    notifDrafts,
+  });
+
+  if (firstUrl && !cachedPreview) {
+    scheduleLinkPreviewEnrichment(msg);
+  }
+
+  for (const target of pushTargets) {
+    void dispatchWebPushToUser(target.userId, {
+      title: target.isMentioned
+        ? `${senderName} упомянул(а) вас`
+        : targetChat?.title || 'Круг',
+      body: `${senderName}: ${body.slice(0, 120)}`,
+      url: '/',
+      tag: `chat-${chatId}`,
+    }).catch(() => {});
   }
 
   notifyMentionEmails(chatId, senderName, body, recipientIds);
@@ -348,10 +355,21 @@ export function createChatMessage(input: CreateChatMessageInput) {
   return payload;
 }
 
-export function getOrCreateDirectOrSavedChat(userId: number, targetUserId: number, ip: string): ChatRecord {
-  const targetUser = db.users.get(targetUserId);
+export async function getOrCreateDirectOrSavedChat(
+  userId: number,
+  targetUserId: number,
+  ip: string
+): Promise<ChatRecord> {
+  let targetUser = db.users.get(targetUserId);
+  if (!targetUser && isDbPersistenceActive()) {
+    targetUser = (await fetchUserByIdFromDb(targetUserId)) ?? undefined;
+  }
   if (!targetUser || !targetUser.is_active) {
     throw new ChatActionError(404, 'Пользователь не найден');
+  }
+
+  if (isDbPersistenceActive()) {
+    await hydrateChatsForUserFromDb(userId);
   }
 
   for (const cid of getUserChatIds(userId)) {
@@ -361,8 +379,9 @@ export function getOrCreateDirectOrSavedChat(userId: number, targetUserId: numbe
     if (targetUserId === userId) {
       if (members.length === 1 && members[0].user_id === userId) {
         if (c.title !== 'Избранное') {
+          const updated: ChatRecord = { ...c, title: 'Избранное' };
+          await persistChatAsync(updated);
           c.title = 'Избранное';
-          syncChat(c);
         }
         return c;
       }
@@ -371,52 +390,24 @@ export function getOrCreateDirectOrSavedChat(userId: number, targetUserId: numbe
     }
   }
 
-  const chatId = ++db.seq.chat;
   const now = nowIso();
   const title =
     targetUserId === userId
       ? 'Избранное'
       : targetUser.display_name || targetUser.username;
-  const chat: ChatRecord = {
-    id: chatId,
-    kind: 'direct',
+  const { chat } = await createDirectOrSavedChatTx({
+    userId,
+    targetUserId,
     title,
-    description: null,
-    topic: null,
-    is_private: 1,
-    is_archived: 0,
-    created_by: userId,
-    created_at: now,
-    updated_at: now,
-  };
-  db.chats.set(chatId, chat);
-  syncChat(chat);
-  const ownerMember = {
-    chat_id: chatId,
-    user_id: userId,
-    role: 'owner',
-    joined_at: now,
-    last_read_at: null,
-  };
-  addChatMember(ownerMember);
-  syncChatMember(ownerMember);
-  if (targetUserId !== userId) {
-    const peerMember = {
-      chat_id: chatId,
-      user_id: targetUserId,
-      role: 'member',
-      joined_at: now,
-      last_read_at: null,
-    };
-    addChatMember(peerMember);
-    syncChatMember(peerMember);
-  }
-  invalidateChatCache(chatId);
+    now,
+  });
+
+  invalidateChatCache(chat.id);
   schedulePersistenceFlush(true);
   logAction(
     userId,
     targetUserId === userId ? 'saved_chat_created' : 'direct_chat_created',
-    `chat_id=${chatId} target=${targetUserId}`,
+    `chat_id=${chat.id} target=${targetUserId}`,
     ip
   );
   return chat;

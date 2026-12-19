@@ -4,11 +4,16 @@ import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } fro
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheGet, cacheSet, makeKey } from './cache.ts';
 import {
-  deleteChatInDb,
-  deleteChatMemberInDb,
-  syncChat,
-  syncChatMember,
-  syncNotification,
+  addChatMemberWithNotificationTx,
+  createChatWithMembersTx,
+  DatabasePersistenceError,
+  deleteChatAsync,
+  deleteChatMemberAsync,
+  fetchUserByIdFromDb,
+  hydrateChatsForUserFromDb,
+  isDbPersistenceActive,
+  persistChatAsync,
+  persistChatMemberAsync,
 } from './db/repository.ts';
 import {
   cleanupTempFile,
@@ -47,8 +52,8 @@ import {
   countUnreadMessages,
   createChatMessage,
   enrichMessage,
-  ensureChatAdmin,
-  ensureChatMember,
+  ensureChatAdminAsync,
+  ensureChatMemberAsync,
   extractMentionedUsernames,
   findChatByInviteToken,
   getChatPinnedIds,
@@ -85,7 +90,7 @@ export const chatRouter = Router();
 
 // ---------------- Chat CRUD, Direct, Saved & Folders ----------------
 
-chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   try {
     const kind = String(req.body?.kind || 'group');
@@ -99,64 +104,39 @@ chatRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
     const isPrivate = req.body?.is_private ? 1 : 0;
     const memberIds: number[] = Array.isArray(req.body?.member_ids) ? req.body.member_ids : [];
 
-    const chatId = ++db.seq.chat;
-    const now = nowIso();
-    const chat: ChatRecord = {
-      id: chatId,
+    const { chat } = await createChatWithMembersTx({
       kind,
       title,
       description,
       topic,
-      is_private: isPrivate,
-      is_archived: 0,
-      pinned_message_id: null,
-      pinned_message_ids: [],
-      avatar_path: null,
-      created_by: userId,
-      created_at: now,
-      updated_at: now,
-    };
-    db.chats.set(chatId, chat);
-    syncChat(chat);
-    const ownerMember = {
-      chat_id: chatId,
-      user_id: userId,
-      role: 'owner',
-      joined_at: now,
-      last_read_at: null,
-    };
-    addChatMember(ownerMember);
-    syncChatMember(ownerMember);
-    for (const uid of memberIds) {
-      const targetId = Number(uid);
-      if (targetId !== userId && db.users.has(targetId) && !isChatMember(chatId, targetId)) {
-        const m = {
-          chat_id: chatId,
-          user_id: targetId,
-          role: 'member',
-          joined_at: now,
-          last_read_at: null,
-        };
-        addChatMember(m);
-        syncChatMember(m);
-      }
-    }
-    invalidateChatCache(chatId);
+      isPrivate,
+      userId,
+      memberIds,
+    });
+    invalidateChatCache(chat.id);
     schedulePersistenceFlush(true);
-    logAction(userId, 'chat_created', `chat_id=${chatId}`, getClientIp(req));
+    logAction(userId, 'chat_created', `chat_id=${chat.id}`, getClientIp(req));
     dispatchWebhook('chat_created', chat);
     res.json(sanitizeChatPublic(chat));
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания чата' });
   }
 });
 
-chatRouter.post('/saved', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/saved', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   try {
-    const chat = getOrCreateDirectOrSavedChat(userId, userId, getClientIp(req));
+    const chat = await getOrCreateDirectOrSavedChat(userId, userId, getClientIp(req));
     res.json({ ...sanitizeChatPublic(chat), is_saved: true });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
       return;
@@ -165,7 +145,7 @@ chatRouter.post('/saved', requireUser, (req: AuthenticatedRequest, res: Response
   }
 });
 
-chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/direct', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const targetUserId = Number(req.body?.user_id);
   if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
@@ -173,7 +153,7 @@ chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Respons
     return;
   }
   try {
-    const chat = getOrCreateDirectOrSavedChat(userId, targetUserId, getClientIp(req));
+    const chat = await getOrCreateDirectOrSavedChat(userId, targetUserId, getClientIp(req));
     const members = getChatMembers(chat.id);
     const isSaved = isSavedMessagesChat(chat, members, userId);
     res.json({
@@ -182,6 +162,10 @@ chatRouter.post('/direct', requireUser, (req: AuthenticatedRequest, res: Respons
       is_saved: isSaved,
     });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
       return;
@@ -197,7 +181,7 @@ interface ChatListEntry {
   chatMembersList: ChatMemberRecord[];
 }
 
-chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const page = Math.max(1, Number(req.query.page || 1));
   const perPage = Math.min(200, Math.max(1, Number(req.query.per_page || 50)));
@@ -210,6 +194,10 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   if (cached) {
     res.json(cached);
     return;
+  }
+
+  if (isDbPersistenceActive()) {
+    await hydrateChatsForUserFromDb(userId);
   }
 
   const userChatIds = getUserChatIds(userId);
@@ -294,10 +282,10 @@ chatRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
   res.json(payload);
 });
 
-chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.get('/:chat_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const member = getChatMember(chatId, userId);
   const chat = db.chats.get(chatId);
@@ -334,10 +322,10 @@ chatRouter.get('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
   });
 });
 
-chatRouter.put('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.put('/:chat_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatAdmin(chatId, userId, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
 
   const chat = db.chats.get(chatId);
   if (!chat) {
@@ -346,26 +334,41 @@ chatRouter.put('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Respon
   }
 
   try {
-    if (req.body?.title !== undefined) chat.title = req.body.title ? sanitizeText(String(req.body.title)) : null;
-    if (req.body?.description !== undefined) chat.description = req.body.description ? sanitizeText(String(req.body.description)) : null;
-    if (req.body?.topic !== undefined) chat.topic = req.body.topic ? sanitizeText(String(req.body.topic)) : null;
-    if (req.body?.is_private !== undefined) chat.is_private = req.body.is_private ? 1 : 0;
-    if (req.body?.is_archived !== undefined) chat.is_archived = req.body.is_archived ? 1 : 0;
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, updated_at: nowIso() };
+    if (req.body?.title !== undefined) candidate.title = req.body.title ? sanitizeText(String(req.body.title)) : null;
+    if (req.body?.description !== undefined) candidate.description = req.body.description ? sanitizeText(String(req.body.description)) : null;
+    if (req.body?.topic !== undefined) candidate.topic = req.body.topic ? sanitizeText(String(req.body.topic)) : null;
+    if (req.body?.is_private !== undefined) candidate.is_private = req.body.is_private ? 1 : 0;
+    if (req.body?.is_archived !== undefined) candidate.is_archived = req.body.is_archived ? 1 : 0;
+    await persistChatAsync(candidate);
+    Object.assign(chat, candidate);
     invalidateChatCache(chatId);
     schedulePersistenceFlush();
     logAction(userId, 'chat_updated', `chat_id=${chatId}`, getClientIp(req));
     res.json(sanitizeChatPublic(chat));
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка обновления' });
   }
 });
 
-chatRouter.delete('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.delete('/:chat_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatAdmin(chatId, userId, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
+
+  try {
+    await deleteChatAsync(chatId);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
 
   const existingChat = db.chats.get(chatId);
   const oldAvatarPath = existingChat?.avatar_path;
@@ -376,35 +379,50 @@ chatRouter.delete('/:chat_id', requireUser, (req: AuthenticatedRequest, res: Res
   deleteFileRecordByAvatarPath(oldAvatarPath);
   removeAllChatMembers(chatId);
   deleteChatMessages(chatId);
-  deleteChatInDb(chatId);
   invalidateChatCache(chatId);
   schedulePersistenceFlush(true);
   logAction(userId, 'chat_deleted', `chat_id=${chatId}`, getClientIp(req));
   res.json({ message: 'Чат удален' });
 });
 
-chatRouter.post('/:chat_id/archive', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/archive', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatAdmin(chatId, req.userId!, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const chat = db.chats.get(chatId);
   if (chat) {
-    chat.is_archived = 1;
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, is_archived: 1, updated_at: nowIso() };
+    try {
+      await persistChatAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    Object.assign(chat, candidate);
   }
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   res.json({ message: 'Чат архивирован' });
 });
 
-chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/unarchive', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatAdmin(chatId, req.userId!, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const chat = db.chats.get(chatId);
   if (chat) {
-    chat.is_archived = 0;
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, is_archived: 0, updated_at: nowIso() };
+    try {
+      await persistChatAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    Object.assign(chat, candidate);
   }
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
@@ -413,17 +431,17 @@ chatRouter.post('/:chat_id/unarchive', requireUser, (req: AuthenticatedRequest, 
 
 // ---------------- Pins, Avatars, Media, Mute & Invites ----------------
 
-chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/pin', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const chat = db.chats.get(chatId);
   if (!chat) {
     res.status(404).json({ detail: 'Чат не найден' });
     return;
   }
-  if (chat.kind !== 'direct' && !ensureChatAdmin(chatId, userId, res)) {
+  if (chat.kind !== 'direct' && !(await ensureChatAdminAsync(chatId, userId, res))) {
     return;
   }
 
@@ -431,9 +449,18 @@ chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: R
   const action = String(req.body?.action || (req.body?.unpin ? 'unpin' : 'pin')).toLowerCase();
 
   if (rawId === null || rawId === undefined || rawId === '') {
-    setChatPinnedIds(chat, []);
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, updated_at: nowIso() };
+    setChatPinnedIds(candidate, []);
+    try {
+      await persistChatAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    Object.assign(chat, candidate);
     invalidateChatCache(chatId);
     const pinPayload = {
       pinned_message_id: null,
@@ -451,9 +478,18 @@ chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: R
   const messageId = Number(rawId);
   if (action === 'unpin') {
     const remaining = getChatPinnedIds(chat).filter((id) => id !== messageId);
-    setChatPinnedIds(chat, remaining);
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, updated_at: nowIso() };
+    setChatPinnedIds(candidate, remaining);
+    try {
+      await persistChatAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    Object.assign(chat, candidate);
     const pinPayload = buildPinBroadcastPayload(chat);
     invalidateChatCache(chatId);
     broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...pinPayload }, 0);
@@ -471,9 +507,18 @@ chatRouter.post('/:chat_id/pin', requireUser, (req: AuthenticatedRequest, res: R
 
   const currentIds = getChatPinnedIds(chat).filter((id) => id !== messageId);
   const nextIds = action === 'replace' ? [messageId] : [messageId, ...currentIds];
-  setChatPinnedIds(chat, nextIds);
-  chat.updated_at = nowIso();
-  syncChat(chat);
+  const candidate: ChatRecord = { ...chat, updated_at: nowIso() };
+  setChatPinnedIds(candidate, nextIds);
+  try {
+    await persistChatAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  Object.assign(chat, candidate);
   const pinPayload = buildPinBroadcastPayload(chat);
   invalidateChatCache(chatId);
   broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...pinPayload }, 0);
@@ -489,7 +534,7 @@ chatRouter.post(
   async (req: AuthenticatedRequest, res: Response) => {
     const chatId = Number(req.params.chat_id);
     const userId = req.userId!;
-    if (!ensureChatAdmin(chatId, userId, res)) {
+    if (!(await ensureChatAdminAsync(chatId, userId, res))) {
       cleanupTempFile(req.file?.path);
       return;
     }
@@ -509,9 +554,10 @@ chatRouter.post(
       }
 
       const oldPath = chat.avatar_path;
+      const candidate: ChatRecord = { ...chat, avatar_path: stored.avatar_path, updated_at: nowIso() };
+      await persistChatAsync(candidate);
       setChatAvatarPath(chat, stored.avatar_path);
-      chat.updated_at = nowIso();
-      syncChat(chat);
+      chat.updated_at = candidate.updated_at;
       deleteFileRecordByAvatarPath(oldPath);
       invalidateChatCache(chatId);
       schedulePersistenceFlush(true);
@@ -519,7 +565,8 @@ chatRouter.post(
       logAction(userId, 'chat_avatar_updated', `chat_id=${chatId} file_id=${stored.id}`, getClientIp(req));
       res.json({ chat_id: chatId, avatar_path: chat.avatar_path });
     } catch (err) {
-      const status = err instanceof FileQuotaError ? err.statusCode : 400;
+      const status =
+        err instanceof DatabasePersistenceError || err instanceof FileQuotaError ? err.statusCode : 400;
       res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки аватара чата' });
     } finally {
       cleanupTempFile(req.file?.path);
@@ -527,10 +574,10 @@ chatRouter.post(
   }
 );
 
-chatRouter.delete('/:chat_id/avatar', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.delete('/:chat_id/avatar', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatAdmin(chatId, userId, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
 
   const chat = db.chats.get(chatId);
   if (!chat) {
@@ -538,9 +585,18 @@ chatRouter.delete('/:chat_id/avatar', requireUser, (req: AuthenticatedRequest, r
     return;
   }
   const oldPath = chat.avatar_path;
+  const candidate: ChatRecord = { ...chat, avatar_path: null, updated_at: nowIso() };
+  try {
+    await persistChatAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   setChatAvatarPath(chat, null);
-  chat.updated_at = nowIso();
-  syncChat(chat);
+  chat.updated_at = candidate.updated_at;
   deleteFileRecordByAvatarPath(oldPath);
   invalidateChatCache(chatId);
   schedulePersistenceFlush(true);
@@ -549,10 +605,10 @@ chatRouter.delete('/:chat_id/avatar', requireUser, (req: AuthenticatedRequest, r
   res.json({ chat_id: chatId, avatar_path: null });
 });
 
-chatRouter.get('/:chat_id/media', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const rawTab = String(req.query.tab || 'all').toLowerCase();
   const tab = ['all', 'media', 'files', 'voice', 'links'].includes(rawTab) ? rawTab : 'all';
@@ -679,10 +735,10 @@ chatRouter.get('/:chat_id/media', requireUser, (req: AuthenticatedRequest, res: 
   });
 });
 
-chatRouter.post('/:chat_id/mute', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/mute', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const member = getChatMember(chatId, userId);
   if (!member) {
@@ -690,17 +746,26 @@ chatRouter.post('/:chat_id/mute', requireUser, (req: AuthenticatedRequest, res: 
     return;
   }
   const nextMuted = req.body?.muted === undefined ? (member.muted ? 0 : 1) : (req.body.muted ? 1 : 0);
+  const candidate: ChatMemberRecord = { ...member, muted: nextMuted };
+  try {
+    await persistChatMemberAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   member.muted = nextMuted;
-  syncChatMember(member);
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   res.json({ chat_id: chatId, muted: nextMuted });
 });
 
-chatRouter.post('/:chat_id/pin-chat', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/pin-chat', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const member = getChatMember(chatId, userId);
   if (!member) {
@@ -708,18 +773,31 @@ chatRouter.post('/:chat_id/pin-chat', requireUser, (req: AuthenticatedRequest, r
     return;
   }
   const nextPinned = req.body?.pinned === undefined ? (member.is_pinned ? 0 : 1) : (req.body.pinned ? 1 : 0);
-  member.is_pinned = nextPinned;
-  member.pinned_at = nextPinned ? nowIso() : null;
-  syncChatMember(member);
+  const candidate: ChatMemberRecord = {
+    ...member,
+    is_pinned: nextPinned,
+    pinned_at: nextPinned ? nowIso() : null,
+  };
+  try {
+    await persistChatMemberAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  member.is_pinned = candidate.is_pinned;
+  member.pinned_at = candidate.pinned_at;
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   res.json({ chat_id: chatId, is_pinned: nextPinned, pinned_at: member.pinned_at });
 });
 
-chatRouter.post('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/invite', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatAdmin(chatId, userId, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
 
   const chat = db.chats.get(chatId);
   if (!chat) {
@@ -741,9 +819,17 @@ chatRouter.post('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res
     do {
       token = crypto.randomBytes(16).toString('base64url');
     } while (findChatByInviteToken(token));
-    chat.invite_token = token;
-    chat.updated_at = nowIso();
-    syncChat(chat);
+    const candidate: ChatRecord = { ...chat, invite_token: token, updated_at: nowIso() };
+    try {
+      await persistChatAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    Object.assign(chat, candidate);
     invalidateChatCache(chatId);
     schedulePersistenceFlush();
     logAction(userId, rotate ? 'invite_link_rotated' : 'invite_link_created', `chat_id=${chatId}`, getClientIp(req));
@@ -756,19 +842,27 @@ chatRouter.post('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res
   });
 });
 
-chatRouter.delete('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.delete('/:chat_id/invite', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatAdmin(chatId, userId, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
 
   const chat = db.chats.get(chatId);
   if (!chat) {
     res.status(404).json({ detail: 'Чат не найден' });
     return;
   }
-  chat.invite_token = null;
-  chat.updated_at = nowIso();
-  syncChat(chat);
+  const candidate: ChatRecord = { ...chat, invite_token: null, updated_at: nowIso() };
+  try {
+    await persistChatAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  Object.assign(chat, candidate);
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   logAction(userId, 'invite_link_revoked', `chat_id=${chatId}`, getClientIp(req));
@@ -777,10 +871,10 @@ chatRouter.delete('/:chat_id/invite', requireUser, (req: AuthenticatedRequest, r
 
 // ---------------- Members Management ----------------
 
-chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.get('/:chat_id/members', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const viewerId = req.userId!;
-  if (!ensureChatMember(chatId, viewerId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, viewerId, res))) return;
   const viewerIsAdmin = isSystemAdmin(viewerId);
   const members = getChatMembers(chatId).map((m) => {
     const u = db.users.get(m.user_id);
@@ -801,39 +895,43 @@ chatRouter.get('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res
   res.json(members);
 });
 
-chatRouter.post('/:chat_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.post('/:chat_id/members', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatAdmin(chatId, req.userId!, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const targetUserId = Number(req.body?.user_id);
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
-  const target = db.users.get(targetUserId);
+  const target = db.users.get(targetUserId) || (await fetchUserByIdFromDb(targetUserId));
   if (!target || !target.is_active) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
   if (!isChatMember(chatId, targetUserId)) {
     const now = nowIso();
-    const m = {
+    const m: ChatMemberRecord = {
       chat_id: chatId,
       user_id: targetUserId,
       role,
       joined_at: now,
       last_read_at: null,
     };
-    addChatMember(m);
-    syncChatMember(m);
-    const notif = {
-      id: ++db.seq.notification,
-      user_id: targetUserId,
-      type: 'member_added',
-      chat_id: chatId,
-      message_id: null,
-      text: `Вы добавлены в чат #${chatId}`,
-      is_read: 0,
-      created_at: now,
-    };
-    db.notifications.push(notif);
-    syncNotification(notif);
+    try {
+      await addChatMemberWithNotificationTx({
+        member: m,
+        notifDraft: {
+          userId: targetUserId,
+          type: 'member_added',
+          chatId,
+          text: `Вы добавлены в чат #${chatId}`,
+          now,
+        },
+      });
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
     invalidateChatCache(chatId);
     schedulePersistenceFlush();
     logAction(req.userId!, 'member_added', `chat_id=${chatId} user=${targetUserId}`, getClientIp(req));
@@ -842,10 +940,10 @@ chatRouter.post('/:chat_id/members', requireUser, (req: AuthenticatedRequest, re
   res.json({ message: 'Участник успешно добавлен' });
 });
 
-chatRouter.put('/:chat_id/members/:target_user_id/role', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.put('/:chat_id/members/:target_user_id/role', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const targetUserId = Number(req.params.target_user_id);
-  if (!ensureChatAdmin(chatId, req.userId!, res)) return;
+  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const role = String(req.query.role || req.body?.role || '');
   if (!['admin', 'member'].includes(role)) {
     res.status(400).json({ detail: 'Роль: admin или member' });
@@ -856,29 +954,46 @@ chatRouter.put('/:chat_id/members/:target_user_id/role', requireUser, (req: Auth
     res.status(404).json({ detail: 'Участник не найден' });
     return;
   }
+  const candidate: ChatMemberRecord = { ...member, role };
+  try {
+    await persistChatMemberAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   member.role = role;
-  syncChatMember(member);
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   logAction(req.userId!, 'member_role_changed', `chat_id=${chatId} user=${targetUserId} role=${role}`, getClientIp(req));
   res.json({ message: 'Роль обновлена' });
 });
 
-chatRouter.delete('/:chat_id/members/:target_user_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+chatRouter.delete('/:chat_id/members/:target_user_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const targetUserId = Number(req.params.target_user_id);
   const userId = req.userId!;
   if (targetUserId !== userId) {
-    if (!ensureChatAdmin(chatId, userId, res)) return;
+    if (!(await ensureChatAdminAsync(chatId, userId, res))) return;
   } else {
-    if (!ensureChatMember(chatId, userId, res)) return;
+    if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
   }
   if (getChatRole(chatId, targetUserId) === 'owner') {
     res.status(400).json({ detail: 'Владелец не может быть удален из чата' });
     return;
   }
+  try {
+    await deleteChatMemberAsync(chatId, targetUserId);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   removeChatMember(chatId, targetUserId);
-  deleteChatMemberInDb(chatId, targetUserId);
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   logAction(userId, 'member_removed', `chat_id=${chatId} user=${targetUserId}`, getClientIp(req));

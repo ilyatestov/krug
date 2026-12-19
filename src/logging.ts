@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { syncAuditLog } from './db/repository.ts';
-import { db, nowIso, type AuditLogRecord } from './store.ts';
+import { addAuditLogEntry, db, getRecentAuditEntries, nowIso, type AuditLogRecord } from './store.ts';
 
 function resolveDir(raw: string | undefined, fallback: string): string {
   const v = String(raw || '').trim();
@@ -179,11 +179,8 @@ export function logAction(
     ip_address: ipAddress,
     created_at: nowIso(),
   };
-  db.auditLog.push(entry);
+  addAuditLogEntry(entry, 5000);
   syncAuditLog(entry);
-  if (db.auditLog.length > 5000) {
-    db.auditLog.shift();
-  }
   writeRotatingLog(`${entry.created_at} | INFO | user=${userId ?? '-'} | action=${action} | ${details} | ip=${ipAddress}`);
   return entry;
 }
@@ -220,8 +217,5 @@ export function logSecurityEvent(
 }
 
 export function recentAudit(limit = 100, userId?: number): AuditLogRecord[] {
-  const list = userId !== undefined
-    ? db.auditLog.filter((e) => e.user_id === userId)
-    : db.auditLog;
-  return [...list].sort((a, b) => b.id - a.id).slice(0, limit);
+  return getRecentAuditEntries(limit, userId);
 }

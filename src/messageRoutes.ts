@@ -3,25 +3,28 @@ import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } fro
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheGet, cacheSet, makeKey } from './cache.ts';
 import {
+  DatabasePersistenceError,
+  deleteMessagesTx,
+  editMessageTx,
+  ensureSendersLoadedFromDb,
+  fetchMessageByIdFromDb,
   isDbPersistenceActive,
+  markMessagesReadTx,
   queryChatMessagesFromDb,
   searchMessagesRussianFts,
-  syncChat,
-  syncChatMember,
-  syncMessage,
-  syncMessageEdit,
-  syncReaction,
+  toggleReactionTx,
 } from './db/repository.ts';
 import { extractFirstHttpUrl, getCachedLinkPreview } from './linkPreview.ts';
 import { logAction } from './logging.ts';
 import { createPollRouter } from './polls.ts';
+import { scheduledMessageRouter } from './scheduledMessages.ts';
 import {
   db,
   getChatMember,
   getChatMembers,
   getChatMessages,
   nowIso,
-  toggleMessageReaction,
+  type ChatRecord,
   type MessageRecord,
 } from './store.ts';
 import { broadcastChat } from './ws.ts';
@@ -31,7 +34,7 @@ import {
   ChatActionError,
   createChatMessage,
   enrichMessage,
-  ensureChatMember,
+  ensureChatMemberAsync,
   getChatPinnedIds,
   getChatRole,
   invalidateChatCache,
@@ -42,12 +45,13 @@ import {
 } from './chatService.ts';
 
 export const messageRouter = Router();
+messageRouter.use(scheduledMessageRouter);
 
-messageRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
   try {
-    const payload = createChatMessage({
+    const payload = await createChatMessage({
       chatId,
       userId,
       body: req.body?.body,
@@ -58,6 +62,10 @@ messageRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest
     });
     res.json(payload);
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
       return;
@@ -68,7 +76,7 @@ messageRouter.post('/:chat_id/messages', requireUser, (req: AuthenticatedRequest
 
 messageRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatMember(chatId, req.userId!, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
 
   const limitParam = req.query.limit !== undefined ? Number(req.query.limit) : null;
   const offsetParam = req.query.offset !== undefined ? Number(req.query.offset) : null;
@@ -102,6 +110,7 @@ messageRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRe
       dateTo,
     });
     if (dbRows !== null) {
+      await ensureSendersLoadedFromDb(dbRows.map((m) => m.sender_id));
       res.json(dbRows.map((m) => enrichMessage(m, req.userId!)));
       return;
     }
@@ -127,7 +136,7 @@ messageRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRe
 
 messageRouter.get('/:chat_id/messages/search', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!ensureChatMember(chatId, req.userId!, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
   const query = String(req.query.query || req.query.q || '').toLowerCase();
   const cacheKey = `chat:${chatId}:search:${makeKey(query)}`;
   const cached = cacheGet<{ messages: unknown[] }>(cacheKey);
@@ -167,61 +176,88 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   res.json(payload);
 });
 
-messageRouter.post('/:chat_id/messages/bulk-delete', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages/bulk-delete', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const ids: number[] = Array.isArray(req.body?.message_ids) ? req.body.message_ids.map(Number) : [];
   const role = getChatRole(chatId, userId);
   const canForce = role === 'owner' || role === 'admin' || isSystemAdmin(userId);
-  let deleted = 0;
+  const targetMessages: MessageRecord[] = [];
   const deletedIds = new Set<number>();
 
   for (const id of ids) {
-    const msg = db.messages.get(id);
+    let msg = db.messages.get(id);
+    if (!msg && isDbPersistenceActive()) {
+      msg = (await fetchMessageByIdFromDb(id)) ?? undefined;
+    }
     if (msg && msg.chat_id === chatId && !msg.is_deleted && (canForce || msg.sender_id === userId)) {
-      msg.is_deleted = 1;
-      msg.deleted_by = userId;
-      msg.body = '';
-      syncMessage(msg);
-      deleted += 1;
+      targetMessages.push(msg);
       deletedIds.add(id);
     }
   }
+  const deleted = targetMessages.length;
   if (deleted > 0) {
     const chat = db.chats.get(chatId);
+    let updatedChatSnapshot: ChatRecord | null = null;
+    let remainingPins: number[] | null = null;
     if (chat) {
-      const currentPinned = getChatPinnedIds(chat);
       const hadDeletedPin =
         (chat.pinned_message_id && deletedIds.has(chat.pinned_message_id)) ||
         (Array.isArray(chat.pinned_message_ids) && chat.pinned_message_ids.some((id) => deletedIds.has(id)));
       if (hadDeletedPin) {
-        setChatPinnedIds(chat, currentPinned);
-        chat.updated_at = nowIso();
-        syncChat(chat);
-        broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...buildPinBroadcastPayload(chat) }, 0);
+        const rawPins = Array.isArray(chat.pinned_message_ids)
+          ? chat.pinned_message_ids
+          : (chat.pinned_message_id ? [chat.pinned_message_id] : []);
+        remainingPins = rawPins.filter((pid) => !deletedIds.has(pid));
+        updatedChatSnapshot = {
+          ...chat,
+          pinned_message_ids: remainingPins,
+          pinned_message_id: remainingPins[0] ?? null,
+          updated_at: nowIso(),
+        };
       }
     }
-    invalidateChatCache(chatId);
-    broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: Array.from(deletedIds) }, 0);
-    schedulePersistenceFlush();
-    logAction(userId, 'messages_bulk_deleted', `chat_id=${chatId} count=${deleted}`, getClientIp(req));
+
+    try {
+      await deleteMessagesTx({
+        targetMessages,
+        userId,
+        updatedChat: updatedChatSnapshot,
+      });
+      if (chat && updatedChatSnapshot && remainingPins) {
+        setChatPinnedIds(chat, getChatPinnedIds({ ...chat, pinned_message_ids: remainingPins, pinned_message_id: remainingPins[0] ?? null }));
+        chat.updated_at = updatedChatSnapshot.updated_at;
+        broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...buildPinBroadcastPayload(chat) }, 0);
+      }
+      invalidateChatCache(chatId);
+      broadcastChat(chatId, { event: 'messages_deleted', chat_id: chatId, message_ids: Array.from(deletedIds) }, 0);
+      schedulePersistenceFlush();
+      logAction(userId, 'messages_bulk_deleted', `chat_id=${chatId} count=${deleted}`, getClientIp(req));
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      res.status(500).json({ detail: 'Ошибка массового удаления сообщений' });
+      return;
+    }
   }
   res.json({ deleted });
 });
 
-messageRouter.post('/:chat_id/messages/bulk-forward', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages/bulk-forward', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const targetChatId = Number(req.body?.target_chat_id);
   if (!Number.isInteger(targetChatId) || targetChatId <= 0) {
     res.status(400).json({ detail: 'Укажите корректный target_chat_id' });
     return;
   }
-  if (!ensureChatMember(targetChatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(targetChatId, userId, res))) return;
 
   const targetChat = db.chats.get(targetChatId);
   if (!canPostInChat(targetChat, userId)) {
@@ -250,24 +286,31 @@ messageRouter.post('/:chat_id/messages/bulk-forward', requireUser, (req: Authent
   }
 
   try {
-    const created = sourceMsgs.map((sourceMsg) => {
+    const created = [];
+    for (const sourceMsg of sourceMsgs) {
       const origSender = db.users.get(sourceMsg.sender_id);
       const origName = origSender?.display_name || origSender?.username || `#${sourceMsg.sender_id}`;
       const forwardedBody = `↪ Переслано от ${origName}:\n${sourceMsg.body}`.slice(0, MAX_MESSAGE_LENGTH);
-      return createChatMessage({
-        chatId: targetChatId,
-        userId,
-        body: forwardedBody,
-        msgType: sourceMsg.file_id ? sourceMsg.msg_type : 'text',
-        fileId: sourceMsg.file_id,
-        forwardedFrom: sourceMsg.id,
-        allowForwardedFile: true,
-        voiceDurationSec: sourceMsg.voice_duration_sec ?? null,
-      });
-    });
+      created.push(
+        await createChatMessage({
+          chatId: targetChatId,
+          userId,
+          body: forwardedBody,
+          msgType: sourceMsg.file_id ? sourceMsg.msg_type : 'text',
+          fileId: sourceMsg.file_id,
+          forwardedFrom: sourceMsg.id,
+          allowForwardedFile: true,
+          voiceDurationSec: sourceMsg.voice_duration_sec ?? null,
+        })
+      );
+    }
     logAction(userId, 'messages_bulk_forwarded', `from=${chatId} to=${targetChatId} count=${created.length}`, getClientIp(req));
     res.json({ forwarded: created, count: created.length });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
       return;
@@ -276,18 +319,21 @@ messageRouter.post('/:chat_id/messages/bulk-forward', requireUser, (req: Authent
   }
 });
 
-messageRouter.put('/:chat_id/messages/:message_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.put('/:chat_id/messages/:message_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
   const chat = db.chats.get(chatId);
   if (!canPostInChat(chat, userId)) {
     res.status(403).json({ detail: 'В канале могут публиковать только администраторы' });
     return;
   }
 
-  const msg = db.messages.get(messageId);
+  let msg = db.messages.get(messageId);
+  if (!msg && isDbPersistenceActive()) {
+    msg = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
+  }
   if (!msg || msg.chat_id !== chatId || msg.sender_id !== userId || msg.is_deleted) {
     res.status(404).json({ detail: 'Сообщение не найдено или нет прав на редактирование' });
     return;
@@ -300,19 +346,15 @@ messageRouter.put('/:chat_id/messages/:message_id', requireUser, (req: Authentic
       return;
     }
     const now = nowIso();
-    const editRec = {
-      id: ++db.seq.messageEdit,
-      message_id: messageId,
-      old_body: msg.body,
-      edited_at: now,
-    };
-    db.messageEdits.push(editRec);
-    syncMessageEdit(editRec);
-    msg.body = body;
-    msg.edited_at = now;
     const nextUrl = !msg.file_id ? extractFirstHttpUrl(body) : null;
-    msg.link_preview = nextUrl ? getCachedLinkPreview(nextUrl) : null;
-    syncMessage(msg);
+    const nextPreview = nextUrl ? getCachedLinkPreview(nextUrl) : null;
+
+    await editMessageTx({
+      msg,
+      newBody: body,
+      linkPreview: nextPreview,
+      now,
+    });
     if (nextUrl && !msg.link_preview) {
       scheduleLinkPreviewEnrichment(msg);
     }
@@ -322,14 +364,18 @@ messageRouter.put('/:chat_id/messages/:message_id', requireUser, (req: Authentic
     schedulePersistenceFlush();
     res.json(enriched);
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка редактирования' });
   }
 });
 
-messageRouter.get('/:chat_id/messages/:message_id/history', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.get('/:chat_id/messages/:message_id/history', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
-  if (!ensureChatMember(chatId, req.userId!, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
   const msg = db.messages.get(messageId);
   if (!msg || msg.chat_id !== chatId) {
     res.status(404).json({ detail: 'Сообщение не найдено' });
@@ -342,47 +388,74 @@ messageRouter.get('/:chat_id/messages/:message_id/history', requireUser, (req: A
   res.json({ history });
 });
 
-messageRouter.delete('/:chat_id/messages/:message_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.delete('/:chat_id/messages/:message_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
-  const msg = db.messages.get(messageId);
+  let msg = db.messages.get(messageId);
+  if (!msg && isDbPersistenceActive()) {
+    msg = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
+  }
   const role = getChatRole(chatId, userId);
   const canForce = role === 'owner' || role === 'admin' || isSystemAdmin(userId);
   if (!msg || msg.chat_id !== chatId || (!canForce && msg.sender_id !== userId)) {
     res.status(404).json({ detail: 'Сообщение не найдено или нет прав на удаление' });
     return;
   }
-  msg.is_deleted = 1;
-  msg.deleted_by = userId;
-  msg.body = '';
-  syncMessage(msg);
+
   const chat = db.chats.get(chatId);
+  let updatedChatSnapshot: ChatRecord | null = null;
+  let remainingPins: number[] | null = null;
   if (chat) {
     const hadPin =
       chat.pinned_message_id === messageId ||
       (Array.isArray(chat.pinned_message_ids) && chat.pinned_message_ids.includes(messageId));
     if (hadPin) {
-      setChatPinnedIds(chat, getChatPinnedIds(chat));
-      chat.updated_at = nowIso();
-      syncChat(chat);
-      broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...buildPinBroadcastPayload(chat) }, 0);
+      const rawPins = Array.isArray(chat.pinned_message_ids)
+        ? chat.pinned_message_ids
+        : (chat.pinned_message_id ? [chat.pinned_message_id] : []);
+      remainingPins = rawPins.filter((pid) => pid !== messageId);
+      updatedChatSnapshot = {
+        ...chat,
+        pinned_message_ids: remainingPins,
+        pinned_message_id: remainingPins[0] ?? null,
+        updated_at: nowIso(),
+      };
     }
   }
-  invalidateChatCache(chatId);
-  broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
-  schedulePersistenceFlush();
-  logAction(userId, 'message_deleted', `chat_id=${chatId} message_id=${messageId}`, getClientIp(req));
-  res.json({ message: 'Сообщение удалено' });
+
+  try {
+    await deleteMessagesTx({
+      targetMessages: [msg],
+      userId,
+      updatedChat: updatedChatSnapshot,
+    });
+    if (chat && updatedChatSnapshot && remainingPins) {
+      setChatPinnedIds(chat, getChatPinnedIds({ ...chat, pinned_message_ids: remainingPins, pinned_message_id: remainingPins[0] ?? null }));
+      chat.updated_at = updatedChatSnapshot.updated_at;
+      broadcastChat(chatId, { event: 'chat_pinned', chat_id: chatId, ...buildPinBroadcastPayload(chat) }, 0);
+    }
+    invalidateChatCache(chatId);
+    broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
+    schedulePersistenceFlush();
+    logAction(userId, 'message_deleted', `chat_id=${chatId} message_id=${messageId}`, getClientIp(req));
+    res.json({ message: 'Сообщение удалено' });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка удаления сообщения' });
+  }
 });
 
-messageRouter.get('/:chat_id/messages/:message_id/readers', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.get('/:chat_id/messages/:message_id/readers', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const msg = db.messages.get(messageId);
   if (!msg || msg.chat_id !== chatId || msg.is_deleted) {
@@ -413,10 +486,10 @@ messageRouter.get('/:chat_id/messages/:message_id/readers', requireUser, (req: A
   });
 });
 
-messageRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages/read', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const rawIds: number[] = Array.isArray(req.body)
     ? req.body
@@ -425,51 +498,64 @@ messageRouter.post('/:chat_id/messages/read', requireUser, (req: AuthenticatedRe
       : [];
   const uniqueIds = Array.from(new Set(rawIds.map(Number).filter((id) => Number.isInteger(id) && id > 0)));
   const now = nowIso();
-  let marked = 0;
   let maxMsgCreatedAt = '';
+  const msgsToMark: MessageRecord[] = [];
   for (const id of uniqueIds) {
     const msg = db.messages.get(id);
     if (msg && msg.chat_id === chatId && !msg.is_deleted) {
       if (msg.created_at > maxMsgCreatedAt) maxMsgCreatedAt = msg.created_at;
       if (msg.sender_id !== userId && !msg.read_at) {
-        msg.read_at = now;
-        syncMessage(msg);
-        marked += 1;
+        msgsToMark.push(msg);
       }
     }
   }
+
   const member = getChatMember(chatId, userId);
-  let memberReadAdvanced = false;
   const effectiveLastRead = maxMsgCreatedAt && maxMsgCreatedAt > now ? maxMsgCreatedAt : now;
-  if (member) {
-    if (!member.last_read_at || effectiveLastRead > member.last_read_at) {
-      member.last_read_at = effectiveLastRead;
-      memberReadAdvanced = true;
-      syncChatMember(member);
+  const memberReadAdvanced = Boolean(member && (!member.last_read_at || effectiveLastRead > member.last_read_at));
+  const candidateMsgs = msgsToMark.map((m) => ({ ...m, read_at: now }));
+  const candidateMember = member && memberReadAdvanced ? { ...member, last_read_at: effectiveLastRead } : null;
+
+  try {
+    await markMessagesReadTx({
+      updatedMessages: candidateMsgs,
+      updatedMember: candidateMember,
+    });
+    for (const m of msgsToMark) {
+      m.read_at = now;
     }
+    if (member && candidateMember) {
+      member.last_read_at = effectiveLastRead;
+    }
+    if (msgsToMark.length > 0 || memberReadAdvanced) {
+      invalidateChatCache(chatId);
+      schedulePersistenceFlush();
+      broadcastChat(
+        chatId,
+        {
+          event: 'messages_read',
+          chat_id: chatId,
+          reader_id: userId,
+          message_ids: uniqueIds,
+          last_read_at: member?.last_read_at || effectiveLastRead,
+        },
+        userId
+      );
+    }
+    res.json({ marked: msgsToMark.length });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка отметки прочтения' });
   }
-  if (marked > 0 || memberReadAdvanced) {
-    invalidateChatCache(chatId);
-    schedulePersistenceFlush();
-    broadcastChat(
-      chatId,
-      {
-        event: 'messages_read',
-        chat_id: chatId,
-        reader_id: userId,
-        message_ids: uniqueIds,
-        last_read_at: member?.last_read_at || effectiveLastRead,
-      },
-      userId
-    );
-  }
-  res.json({ marked });
 });
 
-messageRouter.post('/:chat_id/typing', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/typing', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
   const sender = db.users.get(userId);
   const activity = req.body?.activity === 'recording_voice' ? 'recording_voice' : 'typing';
   broadcastChat(
@@ -490,7 +576,7 @@ messageRouter.use(
   '/:chat_id/polls',
   createPollRouter({
     requireUser,
-    ensureChatMember,
+    ensureChatMember: ensureChatMemberAsync,
     getChatRole,
     isSystemAdmin,
     invalidateChatCache,
@@ -506,13 +592,16 @@ messageRouter.use(
   })
 );
 
-messageRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
-  const msg = db.messages.get(messageId);
+  let msg = db.messages.get(messageId);
+  if (!msg && isDbPersistenceActive()) {
+    msg = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
+  }
   if (!msg || msg.chat_id !== chatId) {
     res.status(404).json({ detail: 'Сообщение не найдено' });
     return;
@@ -522,27 +611,34 @@ messageRouter.post('/:chat_id/messages/:message_id/reactions', requireUser, (req
     res.status(400).json({ detail: 'Укажите emoji' });
     return;
   }
-  const added = toggleMessageReaction(messageId, userId, emoji);
-  syncReaction(messageId, userId, emoji, added);
-  invalidateChatCache(chatId);
-  const enriched = enrichMessage(msg, userId);
-  broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
-  schedulePersistenceFlush();
-  res.json({ message: 'Реакция обновлена', reactions: enriched.reactions });
+  try {
+    await toggleReactionTx(messageId, userId, emoji);
+    invalidateChatCache(chatId);
+    const enriched = enrichMessage(msg, userId);
+    broadcastChat(chatId, { event: 'message_reaction', chat_id: chatId, message: enriched }, 0);
+    schedulePersistenceFlush();
+    res.json({ message: 'Реакция обновлена', reactions: enriched.reactions });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка обновления реакции' });
+  }
 });
 
-messageRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: AuthenticatedRequest, res: Response) => {
+messageRouter.post('/:chat_id/messages/:message_id/forward', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const messageId = Number(req.params.message_id);
   const userId = req.userId!;
-  if (!ensureChatMember(chatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
 
   const targetChatId = Number(req.body?.target_chat_id);
   if (!Number.isFinite(targetChatId) || targetChatId <= 0) {
     res.status(400).json({ detail: 'Укажите корректный target_chat_id' });
     return;
   }
-  if (!ensureChatMember(targetChatId, userId, res)) return;
+  if (!(await ensureChatMemberAsync(targetChatId, userId, res))) return;
 
   const sourceMsg = db.messages.get(messageId);
   if (!sourceMsg || sourceMsg.chat_id !== chatId || sourceMsg.is_deleted) {
@@ -555,7 +651,7 @@ messageRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: 
   const forwardedBody = `↪ Переслано от ${origName}:\n${sourceMsg.body}`.slice(0, MAX_MESSAGE_LENGTH);
 
   try {
-    const created = createChatMessage({
+    const created = await createChatMessage({
       chatId: targetChatId,
       userId,
       body: forwardedBody,
@@ -568,6 +664,10 @@ messageRouter.post('/:chat_id/messages/:message_id/forward', requireUser, (req: 
     logAction(userId, 'message_forwarded', `from=${chatId}:${messageId} to=${targetChatId}`, getClientIp(req));
     res.json(created);
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     if (err instanceof ChatActionError) {
       res.status(err.status).json({ detail: err.message });
       return;

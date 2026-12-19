@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: krug
       POSTGRES_USER: krug_user
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-krug_dev_password}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - krug_pg_data:/var/lib/postgresql/data
     healthcheck:
@@ -44,18 +44,19 @@ services:
       SQL_HOST: postgres
       SQL_PORT: 5432
       SQL_USER: krug_user
-      SQL_PASSWORD: ${POSTGRES_PASSWORD:-krug_dev_password}
+      SQL_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       SQL_DB_NAME: krug
       SQL_ADMIN_USER: krug_user
-      SQL_ADMIN_PASSWORD: ${POSTGRES_PASSWORD:-krug_dev_password}
+      SQL_ADMIN_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      KRUG_ADMIN_PASSWORD: ${KRUG_ADMIN_PASSWORD:?Set KRUG_ADMIN_PASSWORD in .env}
       KRUG_REDIS_URL: redis://redis:6379/0
       KRUG_STORAGE_DRIVER: fs
       KRUG_STORAGE_DIR: /app/data/storage
       KRUG_CACHE_DIR: /app/data/cache
       KRUG_LOG_DIR: /app/data/logs
       KRUG_BACKUP_DIR: /app/data/backups
-      KRUG_FILE_ENCRYPTION_KEY: ${KRUG_FILE_ENCRYPTION_KEY:-}
-      KRUG_REQUIRE_ENCRYPTION_KEY: ${KRUG_REQUIRE_ENCRYPTION_KEY:-0}
+      KRUG_FILE_ENCRYPTION_KEY: ${KRUG_FILE_ENCRYPTION_KEY:?Set KRUG_FILE_ENCRYPTION_KEY in .env}
+      KRUG_REQUIRE_ENCRYPTION_KEY: ${KRUG_REQUIRE_ENCRYPTION_KEY:-1}
     volumes:
       - krug_app_data:/app/data
 

@@ -30,6 +30,7 @@ import {
 import { graphqlRouter } from './src/graphql.ts';
 import { logAction, metricsCollector } from './src/logging.ts';
 import { oauthRouter } from './src/oauth.ts';
+import { startScheduledMessageScheduler, stopScheduledMessageScheduler } from './src/scheduledMessages.ts';
 import {
   createCompressionMiddleware,
   isAllowedOrigin,
@@ -430,6 +431,7 @@ if (isMainEntry()) {
     startAutomaticBackupScheduler();
     startFileRetentionScheduler();
     startSessionCleanupScheduler();
+    startScheduledMessageScheduler();
 
     let retriedFallbackHost = false;
     server.on('error', (err: NodeJS.ErrnoException) => {
@@ -446,6 +448,7 @@ if (isMainEntry()) {
     });
 
     const shutdown = () => {
+      stopScheduledMessageScheduler();
       flushPersistenceSync();
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 2000).unref();

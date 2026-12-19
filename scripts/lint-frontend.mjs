@@ -23,12 +23,20 @@ if (files.length === 0) {
   throw new Error('No frontend JavaScript files found to check.');
 }
 
+const MAX_FRONTEND_FILE_LINES = 600;
 let failed = false;
 for (const file of files) {
+  const source = readFileSync(file, 'utf8');
+  const lineCount = source.split(/\r?\n/).length;
+  if (lineCount > MAX_FRONTEND_FILE_LINES) {
+    console.error(`Frontend file exceeds ${MAX_FRONTEND_FILE_LINES} lines (${lineCount}): ${path.relative(frontendDir, file)}`);
+    failed = true;
+  }
+
   const isClassicServiceWorker = path.basename(file) === 'sw.js';
   const result = isClassicServiceWorker
     ? spawnSync(process.execPath, ['--check', '--input-type=commonjs'], {
-        input: readFileSync(file, 'utf8'),
+        input: source,
         stdio: ['pipe', 'inherit', 'inherit'],
       })
     : spawnSync(process.execPath, ['--check', file], { stdio: 'inherit' });
@@ -43,5 +51,5 @@ for (const file of files) {
 if (failed) {
   process.exitCode = 1;
 } else {
-  console.log(`Frontend syntax check passed for ${files.length} JavaScript files.`);
+  console.log(`Frontend syntax & modularity check passed for ${files.length} JavaScript files.`);
 }

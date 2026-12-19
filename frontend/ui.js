@@ -6,8 +6,83 @@ export function showToast(text) {
   setTimeout(() => t.remove(), 2500);
 }
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+export function getFocusableElements(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return [];
+  return Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter((el) => {
+    if (!el || el.disabled || el.hidden) return false;
+    if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
+    if (el.style && el.style.display === 'none') return false;
+    if (typeof el.closest === 'function' && el.closest('.hidden')) return false;
+    return true;
+  });
+}
+
+export function trapFocusInContainer(container, event, doc = typeof document !== 'undefined' ? document : null) {
+  if (!event || event.key !== 'Tab' || !container) return false;
+  const focusable = getFocusableElements(container);
+  if (focusable.length === 0) {
+    event.preventDefault();
+    return true;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = doc ? doc.activeElement : null;
+  const inside = Boolean(active && typeof container.contains === 'function' && container.contains(active));
+
+  if (event.shiftKey) {
+    if (!inside || active === first) {
+      event.preventDefault();
+      if (typeof last.focus === 'function') last.focus();
+      return true;
+    }
+  } else if (!inside || active === last) {
+    event.preventDefault();
+    if (typeof first.focus === 'function') first.focus();
+    return true;
+  }
+  return false;
+}
+
+export function handleEmojiGridKeydown(container, event, onEscape) {
+  if (!container || !event) return false;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    if (typeof onEscape === 'function') onEscape();
+    return true;
+  }
+  const items = Array.from(container.querySelectorAll('.emoji-picker-btn'));
+  if (!items.length) return false;
+  const currentIdx = items.indexOf(document.activeElement);
+  const cols =
+    typeof window !== 'undefined' && window.innerWidth <= 720 ? 6 : 8;
+  let nextIdx = -1;
+  if (event.key === 'ArrowRight') nextIdx = (currentIdx + 1) % items.length;
+  else if (event.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + items.length) % items.length;
+  else if (event.key === 'ArrowDown') nextIdx = Math.min(items.length - 1, Math.max(0, currentIdx) + cols);
+  else if (event.key === 'ArrowUp') nextIdx = Math.max(0, (currentIdx < 0 ? 0 : currentIdx) - cols);
+  else if (event.key === 'Home') nextIdx = 0;
+  else if (event.key === 'End') nextIdx = items.length - 1;
+  if (nextIdx >= 0) {
+    event.preventDefault();
+    items[nextIdx].focus();
+    return true;
+  }
+  return false;
+}
+
 export function createModalController(modalBackdrop, modalTitle, modalBody) {
-  let cleanupFns = [];
+  const cleanupFns = [];
+  let lastFocusedEl = null;
+
+  function onModalKeydown(event) {
+    if (modalBackdrop.style.display === 'flex') {
+      trapFocusInContainer(modalBackdrop, event);
+    }
+  }
 
   function runCleanups() {
     while (cleanupFns.length > 0) {
@@ -19,6 +94,10 @@ export function createModalController(modalBackdrop, modalTitle, modalBody) {
   }
 
   function openModal(title, renderFn) {
+    const wasOpen = modalBackdrop.style.display === 'flex';
+    if (!wasOpen && typeof document !== 'undefined') {
+      lastFocusedEl = document.activeElement;
+    }
     runCleanups();
     modalTitle.textContent = title;
     modalBody.innerHTML = '';
@@ -27,12 +106,27 @@ export function createModalController(modalBackdrop, modalTitle, modalBody) {
     };
     renderFn(modalBody, onCleanup);
     modalBackdrop.style.display = 'flex';
+    if (!wasOpen) {
+      document.addEventListener('keydown', onModalKeydown);
+    }
+    const bodyFocusable = getFocusableElements(modalBody);
+    const fallbackFocusable = getFocusableElements(modalBackdrop);
+    const focusTarget = bodyFocusable[0] || fallbackFocusable[0];
+    if (focusTarget && typeof focusTarget.focus === 'function') {
+      focusTarget.focus();
+    }
   }
 
   function closeModal() {
     runCleanups();
     modalBackdrop.style.display = 'none';
     modalBody.innerHTML = '';
+    document.removeEventListener('keydown', onModalKeydown);
+    const toRestore = lastFocusedEl;
+    lastFocusedEl = null;
+    if (toRestore && toRestore.isConnected && typeof toRestore.focus === 'function') {
+      toRestore.focus();
+    }
   }
 
   return { openModal, closeModal };
@@ -57,7 +151,7 @@ export function uploadFileWithProgress(url, formData, token, onProgress) {
     }
 
     xhr.onload = () => {
-      let data = null;
+      let data;
       try {
         data = JSON.parse(xhr.responseText);
       } catch {

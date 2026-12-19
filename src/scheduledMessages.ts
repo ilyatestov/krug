@@ -1,0 +1,311 @@
+import { Router, type Response } from 'express';
+import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
+import { schedulePersistenceFlush } from './backup.ts';
+import {
+  canPostInChat,
+  ChatActionError,
+  createChatMessage,
+  ensureChatMemberAsync,
+  MAX_MESSAGE_LENGTH,
+} from './chatService.ts';
+import { DatabasePersistenceError } from './db/repository.ts';
+import { db, getChatMember, nowIso, type ScheduledMessageRecord } from './store.ts';
+import { sendToUser } from './ws.ts';
+
+const MAX_PENDING_PER_USER_CHAT = 50;
+const MIN_DELAY_MS = 5_000;
+const MAX_DELAY_MS = 365 * 24 * 60 * 60 * 1000;
+
+let schedulerTimer: NodeJS.Timeout | null = null;
+let isProcessingDue = false;
+
+function parseFutureSendAt(raw: unknown): { iso: string } | { error: string } {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    return { error: 'Укажите дату и время отправки' };
+  }
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) {
+    return { error: 'Некорректный формат даты отправки' };
+  }
+  const now = Date.now();
+  if (ts < now + MIN_DELAY_MS) {
+    return { error: 'Время отправки должно быть хотя бы на 5 секунд в будущем' };
+  }
+  if (ts > now + MAX_DELAY_MS) {
+    return { error: 'Нельзя запланировать сообщение дальше чем на 1 год вперёд' };
+  }
+  return { iso: new Date(ts).toISOString() };
+}
+
+function serializeScheduled(rec: ScheduledMessageRecord) {
+  return {
+    id: rec.id,
+    chat_id: rec.chat_id,
+    sender_id: rec.sender_id,
+    body: rec.body,
+    reply_to: rec.reply_to,
+    send_at: rec.send_at,
+    status: rec.status,
+    error: rec.error,
+    sent_message_id: rec.sent_message_id,
+    created_at: rec.created_at,
+    updated_at: rec.updated_at,
+  };
+}
+
+function getPendingForUserChat(chatId: number, userId: number): ScheduledMessageRecord[] {
+  const out: ScheduledMessageRecord[] = [];
+  for (const item of db.scheduledMessages.values()) {
+    if (item.chat_id === chatId && item.sender_id === userId && item.status === 'pending') {
+      out.push(item);
+    }
+  }
+  return out.sort((a, b) => a.send_at.localeCompare(b.send_at));
+}
+
+export async function processDueScheduledMessages(nowMs = Date.now()): Promise<number> {
+  if (isProcessingDue) return 0;
+  isProcessingDue = true;
+  let dispatched = 0;
+  try {
+    const due: ScheduledMessageRecord[] = [];
+    for (const item of db.scheduledMessages.values()) {
+      if (item.status === 'pending' && Date.parse(item.send_at) <= nowMs) {
+        due.push(item);
+      }
+    }
+    due.sort((a, b) => a.send_at.localeCompare(b.send_at));
+
+    for (const item of due) {
+      if (item.status !== 'pending' || !db.scheduledMessages.has(item.id)) continue;
+      const chat = db.chats.get(item.chat_id);
+      const user = db.users.get(item.sender_id);
+      if (!chat || !user || !user.is_active || !getChatMember(item.chat_id, item.sender_id) || !canPostInChat(chat, item.sender_id)) {
+        item.status = 'failed';
+        item.error = 'Нет прав на отправку сообщения в этот чат';
+        item.updated_at = nowIso();
+        sendToUser(item.sender_id, {
+          event: 'scheduled_updated',
+          chat_id: item.chat_id,
+          scheduled_id: item.id,
+          status: 'failed',
+        });
+        schedulePersistenceFlush();
+        continue;
+      }
+
+      try {
+        const sent = await createChatMessage({
+          chatId: item.chat_id,
+          userId: item.sender_id,
+          body: item.body,
+          replyTo: item.reply_to,
+        });
+        db.scheduledMessages.delete(item.id);
+        dispatched += 1;
+        sendToUser(item.sender_id, {
+          event: 'scheduled_updated',
+          chat_id: item.chat_id,
+          scheduled_id: item.id,
+          status: 'sent',
+          sent_message_id: (sent as { id?: number })?.id ?? null,
+        });
+        schedulePersistenceFlush();
+      } catch (err) {
+        item.status = 'failed';
+        item.error = err instanceof Error ? err.message : 'Ошибка отправки отложенного сообщения';
+        item.updated_at = nowIso();
+        sendToUser(item.sender_id, {
+          event: 'scheduled_updated',
+          chat_id: item.chat_id,
+          scheduled_id: item.id,
+          status: 'failed',
+        });
+        schedulePersistenceFlush();
+      }
+    }
+  } finally {
+    isProcessingDue = false;
+  }
+  return dispatched;
+}
+
+export function startScheduledMessageScheduler(intervalMs = 5_000): void {
+  if (schedulerTimer) return;
+  schedulerTimer = setInterval(() => {
+    void processDueScheduledMessages();
+  }, intervalMs);
+  schedulerTimer.unref();
+}
+
+export function stopScheduledMessageScheduler(): void {
+  if (schedulerTimer) {
+    clearInterval(schedulerTimer);
+    schedulerTimer = null;
+  }
+}
+
+export const scheduledMessageRouter = Router();
+
+scheduledMessageRouter.get('/:chat_id/scheduled', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const items = getPendingForUserChat(chatId, userId).map(serializeScheduled);
+  res.json({ scheduled: items });
+});
+
+scheduledMessageRouter.post('/:chat_id/scheduled', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const chat = db.chats.get(chatId);
+  if (!canPostInChat(chat, userId)) {
+    res.status(403).json({ detail: 'В канале могут публиковать только администраторы' });
+    return;
+  }
+
+  const body = sanitizeText(String(req.body?.body || ''));
+  if (!body) {
+    res.status(400).json({ detail: 'Текст отложенного сообщения не может быть пустым' });
+    return;
+  }
+  if (body.length > MAX_MESSAGE_LENGTH) {
+    res.status(400).json({ detail: `Сообщение длиннее ${MAX_MESSAGE_LENGTH} символов` });
+    return;
+  }
+
+  const parsedSendAt = parseFutureSendAt(req.body?.send_at);
+  if ('error' in parsedSendAt) {
+    res.status(400).json({ detail: parsedSendAt.error });
+    return;
+  }
+
+  const existing = getPendingForUserChat(chatId, userId);
+  if (existing.length >= MAX_PENDING_PER_USER_CHAT) {
+    res.status(400).json({ detail: `Достигнут лимит отложенных сообщений (${MAX_PENDING_PER_USER_CHAT}) в чате` });
+    return;
+  }
+
+  const replyToRaw = req.body?.reply_to ? Number(req.body.reply_to) : null;
+  const replyTo = replyToRaw && Number.isInteger(replyToRaw) && replyToRaw > 0 ? replyToRaw : null;
+  const now = nowIso();
+  const id = ++db.seq.scheduledMessage;
+  const record: ScheduledMessageRecord = {
+    id,
+    chat_id: chatId,
+    sender_id: userId,
+    body,
+    reply_to: replyTo,
+    send_at: parsedSendAt.iso,
+    status: 'pending',
+    error: null,
+    sent_message_id: null,
+    created_at: now,
+    updated_at: now,
+  };
+  db.scheduledMessages.set(id, record);
+  schedulePersistenceFlush();
+  sendToUser(userId, { event: 'scheduled_updated', chat_id: chatId, scheduled_id: id, status: 'pending' });
+  res.status(201).json(serializeScheduled(record));
+});
+
+scheduledMessageRouter.put('/:chat_id/scheduled/:id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const schedId = Number(req.params.id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const rec = db.scheduledMessages.get(schedId);
+  if (!rec || rec.chat_id !== chatId || rec.sender_id !== userId || rec.status !== 'pending') {
+    res.status(404).json({ detail: 'Отложенное сообщение не найдено' });
+    return;
+  }
+
+  if (req.body?.body !== undefined) {
+    const body = sanitizeText(String(req.body.body || ''));
+    if (!body) {
+      res.status(400).json({ detail: 'Текст отложенного сообщения не может быть пустым' });
+      return;
+    }
+    if (body.length > MAX_MESSAGE_LENGTH) {
+      res.status(400).json({ detail: `Сообщение длиннее ${MAX_MESSAGE_LENGTH} символов` });
+      return;
+    }
+    rec.body = body;
+  }
+
+  if (req.body?.send_at !== undefined) {
+    const parsedSendAt = parseFutureSendAt(req.body.send_at);
+    if ('error' in parsedSendAt) {
+      res.status(400).json({ detail: parsedSendAt.error });
+      return;
+    }
+    rec.send_at = parsedSendAt.iso;
+  }
+
+  rec.updated_at = nowIso();
+  schedulePersistenceFlush();
+  sendToUser(userId, { event: 'scheduled_updated', chat_id: chatId, scheduled_id: schedId, status: 'pending' });
+  res.json(serializeScheduled(rec));
+});
+
+scheduledMessageRouter.delete('/:chat_id/scheduled/:id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const schedId = Number(req.params.id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const rec = db.scheduledMessages.get(schedId);
+  if (!rec || rec.chat_id !== chatId || rec.sender_id !== userId) {
+    res.status(404).json({ detail: 'Отложенное сообщение не найдено' });
+    return;
+  }
+
+  db.scheduledMessages.delete(schedId);
+  schedulePersistenceFlush();
+  sendToUser(userId, { event: 'scheduled_updated', chat_id: chatId, scheduled_id: schedId, status: 'cancelled' });
+  res.json({ deleted: true, id: schedId });
+});
+
+scheduledMessageRouter.post('/:chat_id/scheduled/:id/send-now', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const schedId = Number(req.params.id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const rec = db.scheduledMessages.get(schedId);
+  if (!rec || rec.chat_id !== chatId || rec.sender_id !== userId || rec.status !== 'pending') {
+    res.status(404).json({ detail: 'Отложенное сообщение не найдено' });
+    return;
+  }
+
+  try {
+    const sent = await createChatMessage({
+      chatId,
+      userId,
+      body: rec.body,
+      replyTo: rec.reply_to,
+    });
+    db.scheduledMessages.delete(schedId);
+    schedulePersistenceFlush();
+    sendToUser(userId, {
+      event: 'scheduled_updated',
+      chat_id: chatId,
+      scheduled_id: schedId,
+      status: 'sent',
+      sent_message_id: (sent as { id?: number })?.id ?? null,
+    });
+    res.json(sent);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка отправки отложенного сообщения' });
+  }
+});

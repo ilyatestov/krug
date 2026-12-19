@@ -4,6 +4,7 @@ export function createRealtimeClient({
   onStatusChange,
   onEvent,
   onConnected,
+  onReplayGap,
 }) {
   let ws = null;
   let wsReconnectTimer = null;
@@ -15,11 +16,77 @@ export function createRealtimeClient({
   let sseWsProbeTimer = null;
   let sseConnectSeq = 0;
   let mode = 'off';
+  let lastEventSeq = 0;
+  let lastInstanceId = '';
+  let hasConnectedOnce = false;
 
   function setMode(nextMode) {
     mode = nextMode || 'off';
     if (typeof onStatusChange === 'function') {
       onStatusChange(mode);
+    }
+  }
+
+  function buildQuery(ticket) {
+    let qs = ticket ? `?ticket=${encodeURIComponent(ticket)}` : '';
+    if (hasConnectedOnce && lastInstanceId) {
+      const extra = `since_seq=${encodeURIComponent(String(lastEventSeq))}&instance_id=${encodeURIComponent(lastInstanceId)}`;
+      qs = qs ? `${qs}&${extra}` : `?${extra}`;
+    }
+    return qs;
+  }
+
+  function handleIncomingPayload(data, transport) {
+    if (!data || typeof data !== 'object') return;
+    if (data.event === 'connected' || data.event === 'resumed') {
+      const isReconnect = hasConnectedOnce;
+      hasConnectedOnce = true;
+      const prevInstanceId = lastInstanceId;
+      const nextInstanceId = typeof data.instance_id === 'string' ? data.instance_id : '';
+      if (nextInstanceId) {
+        lastInstanceId = nextInstanceId;
+      }
+      const instanceChanged = Boolean(isReconnect && prevInstanceId && nextInstanceId && prevInstanceId !== nextInstanceId);
+      const latestSeq = Number(data.latest_seq || 0);
+      const replayedCount = Number(data.replayed_count || 0);
+      const replayGap = Boolean(data.replay_gap) || instanceChanged;
+      if (instanceChanged || latestSeq < lastEventSeq) {
+        lastEventSeq = replayedCount > 0 ? 0 : latestSeq;
+      } else if (replayGap && replayedCount === 0) {
+        lastEventSeq = latestSeq;
+      }
+      if (transport === 'sse') {
+        setMode('sse');
+      }
+      if ((replayGap || (isReconnect && replayedCount === 0 && lastEventSeq === 0)) && typeof onReplayGap === 'function') {
+        onReplayGap({
+          transport,
+          isReconnect,
+          replayGap,
+          replayedCount,
+          latestSeq,
+        });
+      }
+      return;
+    }
+
+    const seqNum = typeof data.seq === 'number' ? data.seq : Number(data.seq);
+    const instId = typeof data.instance_id === 'string' ? data.instance_id : '';
+    if (Number.isInteger(seqNum) && seqNum > 0) {
+      if (instId && lastInstanceId && instId === lastInstanceId && seqNum <= lastEventSeq) {
+        return;
+      }
+      lastEventSeq = seqNum;
+      if (instId) {
+        lastInstanceId = instId;
+      }
+    }
+
+    if (data.event === 'session_revoked') {
+      disconnect();
+    }
+    if (typeof onEvent === 'function') {
+      onEvent(data);
     }
   }
 
@@ -104,12 +171,11 @@ export function createRealtimeClient({
     closeSse();
     const seq = sseConnectSeq;
     const token = getToken();
-    let qs = '';
+    let ticket = '';
     if (token) {
       try {
-        const ticket = await acquireRealtimeTicket(token);
+        ticket = await acquireRealtimeTicket(token);
         if (seq !== sseConnectSeq || !hasActiveSession()) return;
-        qs = `?ticket=${encodeURIComponent(ticket)}`;
       } catch (err) {
         if (seq !== sseConnectSeq || !hasActiveSession()) return;
         if (err && err.status === 401) {
@@ -126,6 +192,7 @@ export function createRealtimeClient({
     }
 
     if (seq !== sseConnectSeq || !hasActiveSession()) return;
+    const qs = buildQuery(ticket);
     const es = new EventSource(`/events${qs}`, { withCredentials: true });
     eventSource = es;
     es.onopen = () => {
@@ -135,14 +202,7 @@ export function createRealtimeClient({
     es.onmessage = (evt) => {
       try {
         const data = JSON.parse(evt.data);
-        if (data.event === 'connected') {
-          setMode('sse');
-          return;
-        }
-        if (data.event === 'session_revoked') {
-          disconnect();
-        }
-        if (typeof onEvent === 'function') onEvent(data);
+        handleIncomingPayload(data, 'sse');
       } catch {}
     };
     es.onerror = () => {
@@ -169,12 +229,11 @@ export function createRealtimeClient({
     const seq = wsConnectSeq;
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const token = getToken();
-    let qs = '';
+    let ticket = '';
     if (token) {
       try {
-        const ticket = await acquireRealtimeTicket(token);
+        ticket = await acquireRealtimeTicket(token);
         if (seq !== wsConnectSeq || !hasActiveSession()) return;
-        qs = `?ticket=${encodeURIComponent(ticket)}`;
       } catch (err) {
         if (seq !== wsConnectSeq || !hasActiveSession()) return;
         if (err && err.status === 401) {
@@ -197,6 +256,7 @@ export function createRealtimeClient({
 
     if (seq !== wsConnectSeq || !hasActiveSession()) return;
     let openedThisAttempt = false;
+    const qs = buildQuery(ticket);
     const socket = new WebSocket(`${proto}//${location.host}/ws${qs}`);
     ws = socket;
     socket.onopen = () => {
@@ -210,7 +270,7 @@ export function createRealtimeClient({
     socket.onmessage = (evt) => {
       try {
         const parsed = JSON.parse(evt.data);
-        if (typeof onEvent === 'function') onEvent(parsed);
+        handleIncomingPayload(parsed, 'ws');
       } catch {}
     };
     socket.onclose = (evt) => {
@@ -237,6 +297,9 @@ export function createRealtimeClient({
   function disconnect() {
     wsReconnectAttempt = 0;
     wsHandshakeFailedCount = 0;
+    lastEventSeq = 0;
+    lastInstanceId = '';
+    hasConnectedOnce = false;
     closeWs();
     closeSse();
     setMode('off');
@@ -268,6 +331,15 @@ export function createRealtimeClient({
     return mode;
   }
 
+  function getSyncState() {
+    return {
+      mode,
+      lastEventSeq,
+      lastInstanceId,
+      hasConnectedOnce,
+    };
+  }
+
   return {
     connect: () => {
       void connectWs();
@@ -280,5 +352,6 @@ export function createRealtimeClient({
     isWsOpen,
     sendWs,
     getMode,
+    getSyncState,
   };
 }

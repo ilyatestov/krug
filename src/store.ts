@@ -218,6 +218,20 @@ export interface PollRecord {
   closed_at: string | null;
 }
 
+export interface ScheduledMessageRecord {
+  id: number;
+  chat_id: number;
+  sender_id: number;
+  body: string;
+  reply_to: number | null;
+  send_at: string;
+  status: 'pending' | 'sent' | 'failed';
+  error: string | null;
+  sent_message_id: number | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export const db = {
   users: new Map<number, UserRecord>(),
   usersByUsername: new Map<string, number>(),
@@ -242,14 +256,23 @@ export const db = {
   pollsByMessage: new Map<number, PollRecord>(),
   pollVotes: [] as PollVoteRecord[],
   pollVotesByPoll: new Map<number, PollVoteRecord[]>(),
+  pollVotesByPollUser: new Map<string, PollVoteRecord[]>(),
   notifications: [] as NotificationRecord[],
+  notificationsByUser: new Map<number, NotificationRecord[]>(),
+  unreadNotificationsByUser: new Map<number, number>(),
   presence: new Map<number, PresenceRecord>(),
+  onlineUserIds: new Set<number>(),
   pushSubscriptions: new Map<string, PushSubscriptionRecord>(),
   auditLog: [] as AuditLogRecord[],
+  auditLogByUser: new Map<number, AuditLogRecord[]>(),
   userGroups: new Map<number, UserGroupRecord>(),
   groupMembers: [] as GroupMemberRecord[],
+  groupMembersByGroup: new Map<number, Set<number>>(),
+  groupMembersByUser: new Map<number, Set<number>>(),
   webhooks: new Map<number, WebhookRecord>(),
   webhookDeliveries: [] as WebhookDeliveryRecord[],
+  scheduledMessages: new Map<number, ScheduledMessageRecord>(),
+  activeMessagesCount: 0,
   seq: {
     user: 0,
     session: 0,
@@ -263,6 +286,7 @@ export const db = {
     group: 0,
     webhook: 0,
     webhookDelivery: 0,
+    scheduledMessage: 0,
   },
 };
 
@@ -323,13 +347,22 @@ export function getUserChatIds(userId: number): Set<number> {
 }
 
 export function addMessage(msg: MessageRecord): void {
+  const prev = db.messages.get(msg.id);
+  if (prev && !prev.is_deleted) {
+    db.activeMessagesCount = Math.max(0, db.activeMessagesCount - 1);
+  }
   db.messages.set(msg.id, msg);
+  if (!msg.is_deleted) {
+    db.activeMessagesCount += 1;
+  }
   let list = db.messagesByChat.get(msg.chat_id);
   if (!list) {
     list = [];
     db.messagesByChat.set(msg.chat_id, list);
   }
-  list.push(msg);
+  if (!prev) {
+    list.push(msg);
+  }
   if (msg.file_id && !msg.is_deleted) {
     let chatIds = db.messageChatIdsByFileId.get(msg.file_id);
     if (!chatIds) {
@@ -337,6 +370,30 @@ export function addMessage(msg: MessageRecord): void {
       db.messageChatIdsByFileId.set(msg.file_id, chatIds);
     }
     chatIds.add(msg.chat_id);
+  }
+}
+
+export function setMessageDeletedFlag(msg: MessageRecord, isDeleted: number): void {
+  const wasDeleted = Boolean(msg.is_deleted);
+  const nextDeleted = Boolean(isDeleted);
+  if (!wasDeleted && nextDeleted) {
+    db.activeMessagesCount = Math.max(0, db.activeMessagesCount - 1);
+  } else if (wasDeleted && !nextDeleted) {
+    db.activeMessagesCount += 1;
+  }
+  msg.is_deleted = nextDeleted ? 1 : 0;
+}
+
+export function setPresenceRecord(userId: number, online: boolean, lastSeen: string): void {
+  db.presence.set(userId, {
+    user_id: userId,
+    is_online: online ? 1 : 0,
+    last_seen_at: lastSeen,
+  });
+  if (online) {
+    db.onlineUserIds.add(userId);
+  } else {
+    db.onlineUserIds.delete(userId);
   }
 }
 
@@ -423,6 +480,9 @@ export function deleteChatMessages(chatId: number): void {
   const list = db.messagesByChat.get(chatId) || [];
   const removedPollIds = new Set<number>();
   for (const m of list) {
+    if (!m.is_deleted) {
+      db.activeMessagesCount = Math.max(0, db.activeMessagesCount - 1);
+    }
     db.messages.delete(m.id);
     db.reactionsByMessage.delete(m.id);
     if (m.file_id) {
@@ -439,6 +499,10 @@ export function deleteChatMessages(chatId: number): void {
       removedPollIds.add(poll.id);
       db.polls.delete(poll.id);
       db.pollsByMessage.delete(m.id);
+      const pvList = db.pollVotesByPoll.get(poll.id) || [];
+      for (const v of pvList) {
+        db.pollVotesByPollUser.delete(`${poll.id}:${v.user_id}`);
+      }
       db.pollVotesByPoll.delete(poll.id);
     }
   }
@@ -494,9 +558,18 @@ export function getPollVotes(pollId: number): PollVoteRecord[] {
   return db.pollVotesByPoll.get(pollId) || [];
 }
 
+export function getPollUserVotes(pollId: number, userId: number): PollVoteRecord[] {
+  return db.pollVotesByPollUser.get(`${pollId}:${userId}`) || [];
+}
+
 export function setPollVotesForUser(pollId: number, userId: number, optionIds: number[]): PollVoteRecord[] {
-  db.pollVotes = db.pollVotes.filter((v) => !(v.poll_id === pollId && v.user_id === userId));
-  const currentForPoll = (db.pollVotesByPoll.get(pollId) || []).filter((v) => v.user_id !== userId);
+  const key = `${pollId}:${userId}`;
+  const prevUserVotes = db.pollVotesByPollUser.get(key) || [];
+  let currentForPoll = db.pollVotesByPoll.get(pollId) || [];
+  if (prevUserVotes.length > 0) {
+    db.pollVotes = db.pollVotes.filter((v) => !(v.poll_id === pollId && v.user_id === userId));
+    currentForPoll = currentForPoll.filter((v) => v.user_id !== userId);
+  }
   const now = nowIso();
   const created: PollVoteRecord[] = [];
   const uniqueIds = Array.from(new Set(optionIds));
@@ -506,8 +579,119 @@ export function setPollVotesForUser(pollId: number, userId: number, optionIds: n
     currentForPoll.push(rec);
     created.push(rec);
   }
+  if (created.length > 0) {
+    db.pollVotesByPollUser.set(key, created);
+  } else {
+    db.pollVotesByPollUser.delete(key);
+  }
   db.pollVotesByPoll.set(pollId, currentForPoll);
   return created;
+}
+
+export function addNotification(n: NotificationRecord): void {
+  db.notifications.push(n);
+  let userList = db.notificationsByUser.get(n.user_id);
+  if (!userList) {
+    userList = [];
+    db.notificationsByUser.set(n.user_id, userList);
+  }
+  userList.push(n);
+  if (!n.is_read) {
+    db.unreadNotificationsByUser.set(n.user_id, (db.unreadNotificationsByUser.get(n.user_id) || 0) + 1);
+  }
+}
+
+export function getUserNotifications(userId: number): NotificationRecord[] {
+  return db.notificationsByUser.get(userId) || [];
+}
+
+export function getUnreadNotificationCount(userId: number): number {
+  return db.unreadNotificationsByUser.get(userId) || 0;
+}
+
+export function markNotificationReadInStore(n: NotificationRecord): void {
+  if (!n.is_read) {
+    n.is_read = 1;
+    const prev = db.unreadNotificationsByUser.get(n.user_id) || 0;
+    db.unreadNotificationsByUser.set(n.user_id, Math.max(0, prev - 1));
+  }
+}
+
+export function addGroupMemberRecord(gm: GroupMemberRecord): boolean {
+  let gSet = db.groupMembersByGroup.get(gm.group_id);
+  if (!gSet) {
+    gSet = new Set<number>();
+    db.groupMembersByGroup.set(gm.group_id, gSet);
+  }
+  if (gSet.has(gm.user_id)) return false;
+  gSet.add(gm.user_id);
+  let uSet = db.groupMembersByUser.get(gm.user_id);
+  if (!uSet) {
+    uSet = new Set<number>();
+    db.groupMembersByUser.set(gm.user_id, uSet);
+  }
+  uSet.add(gm.group_id);
+  db.groupMembers.push(gm);
+  return true;
+}
+
+export function removeGroupMemberRecord(groupId: number, userId: number): boolean {
+  const gSet = db.groupMembersByGroup.get(groupId);
+  if (!gSet || !gSet.has(userId)) return false;
+  gSet.delete(userId);
+  if (gSet.size === 0) db.groupMembersByGroup.delete(groupId);
+  const uSet = db.groupMembersByUser.get(userId);
+  if (uSet) {
+    uSet.delete(groupId);
+    if (uSet.size === 0) db.groupMembersByUser.delete(userId);
+  }
+  db.groupMembers = db.groupMembers.filter((m) => !(m.group_id === groupId && m.user_id === userId));
+  return true;
+}
+
+export function isGroupMember(groupId: number, userId: number): boolean {
+  return Boolean(db.groupMembersByGroup.get(groupId)?.has(userId));
+}
+
+export function getGroupMemberCount(groupId: number): number {
+  return db.groupMembersByGroup.get(groupId)?.size || 0;
+}
+
+export function addAuditLogEntry(entry: AuditLogRecord, maxLen = 5000): void {
+  db.auditLog.push(entry);
+  if (entry.user_id !== null) {
+    let list = db.auditLogByUser.get(entry.user_id);
+    if (!list) {
+      list = [];
+      db.auditLogByUser.set(entry.user_id, list);
+    }
+    list.push(entry);
+  }
+  while (db.auditLog.length > maxLen) {
+    const shifted = db.auditLog.shift();
+    if (shifted && shifted.user_id !== null) {
+      const list = db.auditLogByUser.get(shifted.user_id);
+      if (list) {
+        if (list[0] === shifted) {
+          list.shift();
+        } else {
+          const idx = list.indexOf(shifted);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+        if (list.length === 0) {
+          db.auditLogByUser.delete(shifted.user_id);
+        }
+      }
+    }
+  }
+}
+
+export function getRecentAuditEntries(limit = 100, userId?: number): AuditLogRecord[] {
+  const safeLimit = Math.max(0, limit);
+  if (safeLimit === 0) return [];
+  const source =
+    userId !== undefined ? db.auditLogByUser.get(userId) || [] : db.auditLog;
+  return source.slice(-safeLimit).reverse();
 }
 
 export function toggleMessageReaction(messageId: number, userId: number, emoji: string): boolean {
@@ -561,7 +745,11 @@ export function rebuildIndexes(): void {
 
   db.messagesByChat.clear();
   db.messageChatIdsByFileId.clear();
+  db.activeMessagesCount = 0;
   for (const msg of db.messages.values()) {
+    if (!msg.is_deleted) {
+      db.activeMessagesCount += 1;
+    }
     let list = db.messagesByChat.get(msg.chat_id);
     if (!list) {
       list = [];
@@ -616,6 +804,7 @@ export function rebuildIndexes(): void {
   }
 
   db.pollVotesByPoll.clear();
+  db.pollVotesByPollUser.clear();
   for (const v of db.pollVotes) {
     let list = db.pollVotesByPoll.get(v.poll_id);
     if (!list) {
@@ -623,6 +812,67 @@ export function rebuildIndexes(): void {
       db.pollVotesByPoll.set(v.poll_id, list);
     }
     list.push(v);
+    const k = `${v.poll_id}:${v.user_id}`;
+    let userList = db.pollVotesByPollUser.get(k);
+    if (!userList) {
+      userList = [];
+      db.pollVotesByPollUser.set(k, userList);
+    }
+    userList.push(v);
+  }
+
+  db.notificationsByUser.clear();
+  db.unreadNotificationsByUser.clear();
+  for (const n of db.notifications) {
+    let list = db.notificationsByUser.get(n.user_id);
+    if (!list) {
+      list = [];
+      db.notificationsByUser.set(n.user_id, list);
+    }
+    list.push(n);
+    if (!n.is_read) {
+      db.unreadNotificationsByUser.set(n.user_id, (db.unreadNotificationsByUser.get(n.user_id) || 0) + 1);
+    }
+  }
+  for (const list of db.notificationsByUser.values()) {
+    list.sort((a, b) => a.id - b.id);
+  }
+
+  db.onlineUserIds.clear();
+  for (const [uid, p] of db.presence.entries()) {
+    if (p.is_online === 1) {
+      db.onlineUserIds.add(uid);
+    }
+  }
+
+  db.groupMembersByGroup.clear();
+  db.groupMembersByUser.clear();
+  for (const gm of db.groupMembers) {
+    let gSet = db.groupMembersByGroup.get(gm.group_id);
+    if (!gSet) {
+      gSet = new Set<number>();
+      db.groupMembersByGroup.set(gm.group_id, gSet);
+    }
+    gSet.add(gm.user_id);
+    let uSet = db.groupMembersByUser.get(gm.user_id);
+    if (!uSet) {
+      uSet = new Set<number>();
+      db.groupMembersByUser.set(gm.user_id, uSet);
+    }
+    uSet.add(gm.group_id);
+  }
+
+  db.auditLog.sort((a, b) => a.id - b.id);
+  db.auditLogByUser.clear();
+  for (const entry of db.auditLog) {
+    if (entry.user_id !== null) {
+      let list = db.auditLogByUser.get(entry.user_id);
+      if (!list) {
+        list = [];
+        db.auditLogByUser.set(entry.user_id, list);
+      }
+      list.push(entry);
+    }
   }
 }
 
@@ -638,6 +888,7 @@ export function resetStore(): void {
   db.messages.clear();
   db.messagesByChat.clear();
   db.messageChatIdsByFileId.clear();
+  db.activeMessagesCount = 0;
   db.messageEdits.length = 0;
   db.reactions.length = 0;
   db.reactionsByMessage.clear();
@@ -650,14 +901,22 @@ export function resetStore(): void {
   db.pollsByMessage.clear();
   db.pollVotes.length = 0;
   db.pollVotesByPoll.clear();
+  db.pollVotesByPollUser.clear();
   db.notifications.length = 0;
+  db.notificationsByUser.clear();
+  db.unreadNotificationsByUser.clear();
   db.presence.clear();
+  db.onlineUserIds.clear();
   db.pushSubscriptions.clear();
   db.auditLog.length = 0;
+  db.auditLogByUser.clear();
   db.userGroups.clear();
   db.groupMembers.length = 0;
+  db.groupMembersByGroup.clear();
+  db.groupMembersByUser.clear();
   db.webhooks.clear();
   db.webhookDeliveries.length = 0;
+  db.scheduledMessages.clear();
   db.seq = {
     user: 0,
     session: 0,
@@ -671,5 +930,6 @@ export function resetStore(): void {
     group: 0,
     webhook: 0,
     webhookDelivery: 0,
+    scheduledMessage: 0,
   };
 }

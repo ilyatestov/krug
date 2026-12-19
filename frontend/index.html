@@ -22,9 +22,17 @@
 </head>
 <body>
 <div id="offlineBanner" role="status">Нет соединения с сервером — сообщения будут отправлены при восстановлении сети</div>
+<div id="swUpdateBanner" class="hidden" role="status" aria-live="polite">
+  <span>Доступна новая версия приложения</span>
+  <div class="sw-update-actions">
+    <button id="swUpdateBtn" type="button" class="sm">Обновить</button>
+    <button id="swUpdateDismissBtn" type="button" class="ghost sm">Позже</button>
+  </div>
+</div>
 <header class="topbar">
   <div class="header-left">
     <button id="mobileBackBtn" class="ghost sm" type="button" aria-label="Назад к чатам">Чаты</button>
+    <button id="sidebarToggleBtn" class="ghost sm icon-btn hidden" type="button" title="Показать или скрыть список чатов" aria-label="Показать или скрыть список чатов" aria-pressed="false"></button>
     <div class="brand-wrap">
       <img class="brand-logo" src="/icon-192.png" alt="Круг" width="28" height="28">
       <span class="brand-title">Круг</span>
@@ -182,7 +190,10 @@
           <button type="button" data-md="codeblock" title="Блок кода (```)">Блок</button>
           <button type="button" data-md="list" title="Список (- пункт)">Список</button>
         </div>
-        <span class="composer-hint">Enter — отправить · Shift+Enter — перенос · Ctrl+V — фото</span>
+        <div class="format-toolbar-right">
+          <span class="composer-hint">Enter — отправить · Shift+Enter — перенос · Ctrl+V — фото</span>
+          <button id="scheduleBtn" type="button" class="secondary sm icon-btn" title="Отложенные сообщения" aria-label="Отложенные сообщения"></button>
+        </div>
       </div>
       <form id="composer">
         <input id="fileInput" type="file" class="hidden" aria-label="Выбор файла для отправки">
@@ -214,7 +225,7 @@
   <div id="lightboxCaption" class="lightbox-caption"></div>
 </div>
 
-<div id="modalBackdrop" role="dialog" aria-modal="true">
+<div id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
   <div id="modalCard">
     <div id="modalHeader">
       <b id="modalTitle"></b>

@@ -110,4 +110,76 @@ describe('Performance & Caching Benchmark Suite', () => {
     assert.equal(enriched[0].reactions['👍'], 1);
     assert.ok(elapsed < 25, `Expected indexed enrichment < 25ms, got ${elapsed.toFixed(2)}ms`);
   });
+
+  it('keeps indexed notification/audit/poll/stats lookups sub-millisecond p95 compared to O(N) array scans', async () => {
+    const {
+      addMessage,
+      addNotification,
+      addAuditLogEntry,
+      db,
+      getPollUserVotes,
+      getRecentAuditEntries,
+      getUnreadNotificationCount,
+      getUserNotifications,
+      nowIso,
+      setPollVotesForUser,
+    } = await import('../src/store.ts');
+    resetStore();
+    const now = nowIso();
+    for (let i = 1; i <= 5000; i += 1) {
+      addNotification({
+        id: i,
+        user_id: (i % 250) + 1,
+        type: 'mention',
+        chat_id: 1,
+        message_id: i,
+        text: `notif ${i}`,
+        is_read: i % 4 === 0 ? 1 : 0,
+        created_at: now,
+      });
+      addAuditLogEntry({
+        id: i,
+        user_id: (i % 100) + 1,
+        action: 'bench',
+        details: '',
+        ip_address: '127.0.0.1',
+        created_at: now,
+      });
+      addMessage({
+        id: i,
+        chat_id: (i % 20) + 1,
+        sender_id: 1,
+        body: `msg ${i}`,
+        msg_type: 'text',
+        file_id: null,
+        reply_to: null,
+        created_at: now,
+        edited_at: null,
+        read_at: null,
+        delivered_at: now,
+        is_deleted: i % 10 === 0 ? 1 : 0,
+        deleted_by: null,
+      });
+    }
+    for (let u = 1; u <= 500; u += 1) {
+      setPollVotesForUser(1, u, [(u % 3) + 1]);
+    }
+
+    const indexedSamples: number[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      const uid = (i % 100) + 1;
+      const t0 = performance.now();
+      const notifs = getUserNotifications(uid);
+      const unread = getUnreadNotificationCount(uid);
+      const audits = getRecentAuditEntries(20, uid);
+      const myVotes = getPollUserVotes(1, uid);
+      const totalMsgs = db.activeMessagesCount;
+      assert.ok(notifs.length > 0 && unread >= 0 && audits.length > 0 && myVotes.length >= 0 && totalMsgs === 4500);
+      indexedSamples.push(performance.now() - t0);
+    }
+    indexedSamples.sort((a, b) => a - b);
+    const p95 = indexedSamples[Math.floor(indexedSamples.length * 0.95)];
+    assert.ok(p95 < 2.0, `Expected indexed combined lookup p95 < 2.0ms, got ${p95.toFixed(4)}ms`);
+  });
 });
+

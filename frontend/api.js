@@ -36,7 +36,7 @@ export function createApiClient(options = {}) {
         credentials: 'same-origin',
       })
     );
-    let data = null;
+    let data;
     try {
       data = await res.json();
     } catch {

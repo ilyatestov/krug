@@ -1,16 +1,39 @@
-const CACHE_NAME = 'krug-shell-v11';
+const CACHE_NAME = 'krug-shell-v16';
 const SHELL_ASSETS = [
   '/',
+  '/ui',
   '/index.html',
   '/styles.css',
   '/api.js',
   '/app.js',
+  '/auth-ui.js',
+  '/chat-header.js',
+  '/chat-list.js',
+  '/composer.js',
+  '/feed.js',
   '/format.js',
+  '/format-chats.js',
+  '/format-markdown.js',
+  '/format-storage.js',
   '/icons.js',
-  '/modals.js',
+  '/lightbox.js',
+  '/message-item.js',
   '/message-window.js',
+  '/modals.js',
+  '/modals/admin-modals.js',
+  '/modals/avatars.js',
+  '/modals/chat-actions.js',
+  '/modals/chat-manage.js',
+  '/modals/media-modals.js',
+  '/modals/scheduled-modals.js',
+  '/modals/search-help.js',
+  '/modals/user-modals.js',
+  '/offline.js',
   '/polls.js',
+  '/pwa.js',
   '/realtime.js',
+  '/realtime-events.js',
+  '/state.js',
   '/ui.js',
   '/voice.js',
   '/manifest.json',
@@ -30,7 +53,12 @@ self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(SHELL_ASSETS)).catch(() => {})
   );
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

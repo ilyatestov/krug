@@ -18,7 +18,13 @@ import {
   getFileEncryptionKeyById,
   validateProductionEncryptionConfig,
 } from './cryptoKeys.ts';
-import { deleteFileInDb, syncFile } from './db/repository.ts';
+import {
+  allocateFileIdAsync,
+  DatabasePersistenceError,
+  deleteFileAsync,
+  deleteFileInDb,
+  persistFileAsync,
+} from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
@@ -379,7 +385,7 @@ function precheckUploadConstraints(userId: number, originalName: string, size: n
   return { safeName, ext };
 }
 
-function finalizeFileRecord(
+async function finalizeFileRecord(
   id: number,
   userId: number,
   chatId: number | null,
@@ -418,9 +424,16 @@ function finalizeFileRecord(
     created_at: nowIso(),
     expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
+  try {
+    await persistFileAsync(record, driver === 'memory' ? null : storageKey);
+  } catch (err) {
+    if (driver !== 'memory' && storageKey) {
+      await deleteEncryptedObject(storageKey).catch(() => {});
+    }
+    throw err;
+  }
   db.files.set(id, record);
   indexFileRecord(record);
-  syncFile(record, driver === 'memory' ? null : storageKey);
   schedulePersistenceFlush(true);
   const info = {
     id: record.id,
@@ -459,7 +472,7 @@ async function storeUploadedBuffer(
   const payloadToEncrypt = shouldCompress ? zlib.gzipSync(data) : data;
   const { encrypted, iv, authTag, keyId } = encryptBuffer(payloadToEncrypt);
 
-  const id = ++db.seq.file;
+  const id = await allocateFileIdAsync();
   const storageKey = `file_${id}_${checksum.slice(0, 12)}.enc`;
   const driver = getStorageDriver();
   if (driver !== 'memory') {
@@ -515,7 +528,7 @@ async function storeUploadedFilePath(
 
   const driver = getStorageDriver();
   const shouldCompress = COMPRESSIBLE_EXTENSIONS.has(ext) && fileSize > 64;
-  const id = ++db.seq.file;
+  const id = await allocateFileIdAsync();
   const keyId = getActiveEncryptionKeyId();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', getFileEncryptionKeyById(keyId), iv);
@@ -677,10 +690,12 @@ export async function handleAvatarUploadFromRequest(
   return null;
 }
 
-function removeFileRecord(oldId: number, oldFile: FileRecord): void {
+function removeFileRecord(oldId: number, oldFile: FileRecord, skipDbDelete = false): void {
   db.files.delete(oldId);
   unindexFileRecord(oldFile);
-  deleteFileInDb(oldId);
+  if (!skipDbDelete) {
+    deleteFileInDb(oldId);
+  }
   void deleteEncryptedObject(`file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`).catch(() => {});
   cacheDelete(`filedata:${oldId}`);
 }
@@ -729,16 +744,19 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
     }
     const innerPlain = decryptBuffer(encryptedData, file.iv, file.auth_tag, currentKeyId);
     const reEncrypted = encryptBuffer(innerPlain, nextKeyId);
-    file.iv = reEncrypted.iv;
-    file.auth_tag = reEncrypted.authTag;
-    file.key_id = reEncrypted.keyId;
-    file.stored_size = reEncrypted.encrypted.length;
-    if (driver === 'memory') {
-      file.data = reEncrypted.encrypted;
-    } else {
+    const candidate: FileRecord = {
+      ...file,
+      iv: reEncrypted.iv,
+      auth_tag: reEncrypted.authTag,
+      key_id: reEncrypted.keyId,
+      stored_size: reEncrypted.encrypted.length,
+      data: driver === 'memory' ? reEncrypted.encrypted : file.data,
+    };
+    if (driver !== 'memory') {
       await putEncryptedObject(storageKey, reEncrypted.encrypted);
     }
-    syncFile(file, driver === 'memory' ? null : storageKey);
+    await persistFileAsync(candidate, driver === 'memory' ? null : storageKey);
+    Object.assign(file, candidate);
     cacheDelete(`filedata:${id}`);
     rotated += 1;
   }
@@ -854,7 +872,8 @@ filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upl
     }
     res.status(400).json({ detail: 'Файл не передан' });
   } catch (err) {
-    const status = err instanceof FileQuotaError ? err.statusCode : 400;
+    const status =
+      err instanceof DatabasePersistenceError || err instanceof FileQuotaError ? err.statusCode : 400;
     res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки файла' });
   } finally {
     cleanupTempFile(req.file?.path);
@@ -887,7 +906,8 @@ filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.ar
     logAction(userId, 'files_uploaded_multiple', `count=${results.length}`, getClientIp(req));
     res.json({ files: results });
   } catch (err) {
-    const status = err instanceof FileQuotaError ? err.statusCode : 400;
+    const status =
+      err instanceof DatabasePersistenceError || err instanceof FileQuotaError ? err.statusCode : 400;
     res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка массовой загрузки' });
   } finally {
     for (const f of uploaded) cleanupTempFile(f.path);
@@ -907,7 +927,8 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
     logAction(req.userId!, 'files_keys_rotated', `key_id=${result.target_key_id} rotated=${result.rotated}`, getClientIp(req));
     res.json(result);
   } catch (err) {
-    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка ротации ключей' });
+    const status = err instanceof DatabasePersistenceError ? err.statusCode : 400;
+    res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка ротации ключей' });
   }
 });
 
@@ -1100,7 +1121,7 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   res.send(plain);
 });
 
-filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
   const file = db.files.get(fileId);
@@ -1113,7 +1134,16 @@ filesRouter.delete('/:file_id', requireUser, (req: AuthenticatedRequest, res: Re
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
   }
-  removeFileRecord(fileId, file);
+  try {
+    await deleteFileAsync(fileId);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  removeFileRecord(fileId, file, true);
   schedulePersistenceFlush(true);
   dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
   logAction(userId, 'file_deleted', `file_id=${fileId}`, getClientIp(req));

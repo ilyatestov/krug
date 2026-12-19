@@ -19,13 +19,16 @@ import {
 } from './backup.ts';
 import { cacheClear, cacheDeleteByPrefix, flushWriteBehind } from './cache.ts';
 import {
-  deleteGroupMemberInDb,
+  addGroupMemberAsync,
+  blockUserTx,
+  createUserGroupTx,
+  DatabasePersistenceError,
+  deleteGroupMemberAsync,
+  fetchUserByIdFromDb,
   isDbPersistenceActive,
+  markNotificationsReadTx,
+  persistUserAsync,
   queryAuditLogFromDb,
-  syncGroupMember,
-  syncNotification,
-  syncUser,
-  syncUserGroup,
 } from './db/repository.ts';
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
 import {
@@ -36,7 +39,17 @@ import {
   uploadAvatarMiddleware,
 } from './files.ts';
 import { getSmtpDeliveryHistory } from './mailer.ts';
-import { db, getUserChatIds, nowIso, setUserAvatarPath } from './store.ts';
+import {
+  db,
+  getGroupMemberCount,
+  getUnreadNotificationCount,
+  getUserChatIds,
+  getUserNotifications,
+  isGroupMember,
+  nowIso,
+  removeGroupMemberRecord,
+  setUserAvatarPath,
+} from './store.ts';
 import { broadcastChat, disconnectRealtimeSessions } from './ws.ts';
 
 export const usersRouter = Router();
@@ -62,7 +75,7 @@ usersRouter.get('/users', requireUser, (req: AuthenticatedRequest, res: Response
   res.json({ users: list });
 });
 
-usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.put('/users/me/profile', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
@@ -71,28 +84,30 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
   try {
     let changed = false;
     let displayNameChanged = false;
+    const candidate = { ...user };
     if (req.body?.display_name !== undefined) {
-      user.display_name = req.body.display_name ? sanitizeText(String(req.body.display_name)) : null;
+      candidate.display_name = req.body.display_name ? sanitizeText(String(req.body.display_name)) : null;
       changed = true;
       displayNameChanged = true;
     }
     if (req.body?.bio !== undefined) {
-      user.bio = req.body.bio ? sanitizeText(String(req.body.bio)) : null;
+      candidate.bio = req.body.bio ? sanitizeText(String(req.body.bio)) : null;
       changed = true;
     }
     if (req.body?.email !== undefined) {
-      user.email = req.body.email ? validateEmail(String(req.body.email)) : null;
+      candidate.email = req.body.email ? validateEmail(String(req.body.email)) : null;
       changed = true;
     }
     if (req.body?.phone !== undefined) {
-      user.phone = req.body.phone ? sanitizeText(String(req.body.phone)) : null;
+      candidate.phone = req.body.phone ? sanitizeText(String(req.body.phone)) : null;
       changed = true;
     }
     if (!changed) {
       res.status(400).json({ detail: 'Нет данных для обновления' });
       return;
     }
-    syncUser(user);
+    await persistUserAsync(candidate);
+    Object.assign(user, candidate);
     if (displayNameChanged) {
       cacheDeleteByPrefix('chatslist:');
       for (const cid of getUserChatIds(user.id)) {
@@ -115,6 +130,10 @@ usersRouter.put('/users/me/profile', requireUser, (req: AuthenticatedRequest, re
       phone: user.phone,
     });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка обновления профиля' });
   }
 });
@@ -139,8 +158,9 @@ usersRouter.post(
       }
 
       const oldPath = user.avatar_path;
+      const candidate = { ...user, avatar_path: stored.avatar_path };
+      await persistUserAsync(candidate);
       setUserAvatarPath(user, stored.avatar_path);
-      syncUser(user);
       deleteFileRecordByAvatarPath(oldPath);
       schedulePersistenceFlush(true);
       logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, getClientIp(req));
@@ -155,7 +175,8 @@ usersRouter.post(
       }
       res.json({ message: 'Аватар обновлен', avatar_path: user.avatar_path });
     } catch (err) {
-      const status = err instanceof FileQuotaError ? err.statusCode : 400;
+      const status =
+        err instanceof DatabasePersistenceError || err instanceof FileQuotaError ? err.statusCode : 400;
       res.status(status).json({ detail: err instanceof Error ? err.message : 'Ошибка загрузки аватара' });
     } finally {
       cleanupTempFile(req.file?.path);
@@ -163,15 +184,24 @@ usersRouter.post(
   }
 );
 
-usersRouter.delete('/users/me/avatar', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.delete('/users/me/avatar', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
   const oldPath = user.avatar_path;
+  const candidate = { ...user, avatar_path: null };
+  try {
+    await persistUserAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   setUserAvatarPath(user, null);
-  syncUser(user);
   deleteFileRecordByAvatarPath(oldPath);
   schedulePersistenceFlush(true);
   logAction(user.id, 'avatar_deleted', '', getClientIp(req));
@@ -187,38 +217,58 @@ usersRouter.delete('/users/me/avatar', requireUser, (req: AuthenticatedRequest, 
   res.json({ message: 'Аватар удален', avatar_path: null });
 });
 
-usersRouter.put('/users/me/privacy', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.put('/users/me/privacy', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
+  const candidate = { ...user };
   const showEmail = req.body?.show_email ?? req.body?.privacy_show_email;
   const showPhone = req.body?.show_phone ?? req.body?.privacy_show_phone;
   const onlineVisible = req.body?.online_visible ?? req.body?.privacy_online_visible;
-  if (showEmail !== undefined) user.privacy_show_email = showEmail ? 1 : 0;
-  if (showPhone !== undefined) user.privacy_show_phone = showPhone ? 1 : 0;
-  if (onlineVisible !== undefined) user.privacy_online_visible = onlineVisible ? 1 : 0;
-  syncUser(user);
+  if (showEmail !== undefined) candidate.privacy_show_email = showEmail ? 1 : 0;
+  if (showPhone !== undefined) candidate.privacy_show_phone = showPhone ? 1 : 0;
+  if (onlineVisible !== undefined) candidate.privacy_online_visible = onlineVisible ? 1 : 0;
+  try {
+    await persistUserAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  Object.assign(user, candidate);
   schedulePersistenceFlush();
   res.json({ message: 'Настройки приватности сохранены' });
 });
 
-usersRouter.put('/users/me/notifications', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.put('/users/me/notifications', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  if (req.body?.enabled !== undefined) user.notify_enabled = req.body.enabled ? 1 : 0;
-  if (req.body?.push !== undefined) user.notify_push = req.body.push ? 1 : 0;
-  if (req.body?.email !== undefined) user.notify_email = req.body.email ? 1 : 0;
-  syncUser(user);
+  const candidate = { ...user };
+  if (req.body?.enabled !== undefined) candidate.notify_enabled = req.body.enabled ? 1 : 0;
+  if (req.body?.push !== undefined) candidate.notify_push = req.body.push ? 1 : 0;
+  if (req.body?.email !== undefined) candidate.notify_email = req.body.email ? 1 : 0;
+  try {
+    await persistUserAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  Object.assign(user, candidate);
   schedulePersistenceFlush();
   res.json({ message: 'Настройки уведомлений сохранены' });
 });
 
-usersRouter.put('/users/me/theme', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.put('/users/me/theme', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const theme = String(req.body?.theme || '');
   if (!['light', 'dark', 'system'].includes(theme)) {
     res.status(400).json({ detail: 'Тема: light, dark или system' });
@@ -226,8 +276,17 @@ usersRouter.put('/users/me/theme', requireUser, (req: AuthenticatedRequest, res:
   }
   const user = db.users.get(req.userId!);
   if (user) {
+    const candidate = { ...user, theme };
+    try {
+      await persistUserAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
     user.theme = theme;
-    syncUser(user);
     schedulePersistenceFlush();
   }
   res.json({ message: `Тема изменена на ${theme}` });
@@ -238,44 +297,49 @@ usersRouter.get('/users/me/notifications', requireUser, (req: AuthenticatedReque
   const unreadOnly = Number(req.query.unread_only || 0) === 1;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
 
-  const mine = db.notifications
-    .filter((n) => n.user_id === userId)
-    .sort((a, b) => b.id - a.id);
+  const mine = getUserNotifications(userId);
+  const unread = getUnreadNotificationCount(userId);
+  const result: typeof mine = [];
+  for (let i = mine.length - 1; i >= 0 && result.length < limit; i--) {
+    const item = mine[i];
+    if (unreadOnly && item.is_read) continue;
+    result.push(item);
+  }
 
-  const unread = mine.filter((n) => !n.is_read).length;
-  const filtered = unreadOnly ? mine.filter((n) => !n.is_read) : mine;
-
-  res.json({ notifications: filtered.slice(0, limit), unread });
+  res.json({ notifications: result, unread });
 });
 
-usersRouter.post('/users/me/notifications/read', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.post('/users/me/notifications/read', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const ids: number[] | null = Array.isArray(req.body)
     ? req.body
     : Array.isArray(req.body?.message_ids)
       ? req.body.message_ids
       : null;
+  const idSet = ids ? new Set(ids.map(Number)) : null;
 
-  let count = 0;
-  for (const n of db.notifications) {
-    if (n.user_id === userId && !n.is_read) {
-      if (!ids || ids.includes(n.id)) {
-        n.is_read = 1;
-        syncNotification(n);
-        count += 1;
+  const targets = getUserNotifications(userId).filter(
+    (n) => !n.is_read && (!idSet || idSet.has(n.id))
+  );
+  if (targets.length > 0) {
+    try {
+      await markNotificationsReadTx(targets);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
       }
+      throw err;
     }
-  }
-  if (count > 0) {
     schedulePersistenceFlush();
   }
-  res.json({ marked: count });
+  res.json({ marked: targets.length });
 });
 
-usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.get('/users/:user_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const viewerId = req.userId!;
-  const user = db.users.get(targetId);
+  const user = db.users.get(targetId) || (await fetchUserByIdFromDb(targetId));
   if (!user || !user.is_active) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
@@ -307,11 +371,11 @@ usersRouter.get('/users/:user_id', requireUser, (req: AuthenticatedRequest, res:
   res.json(result);
 });
 
-usersRouter.get('/users/:user_id/presence', requireUser, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.get('/users/:user_id/presence', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const viewerId = req.userId!;
   const viewer = db.users.get(viewerId);
-  const user = db.users.get(targetId);
+  const user = db.users.get(targetId) || (await fetchUserByIdFromDb(targetId));
   const presence = db.presence.get(targetId);
   if (user && !user.privacy_online_visible && viewerId !== targetId && viewer?.role !== 'admin') {
     res.json({ is_online: null, last_seen_at: null, hidden: true });
@@ -326,7 +390,7 @@ usersRouter.get('/users/:user_id/presence', requireUser, (req: AuthenticatedRequ
 
 // ---------------- User Groups ----------------
 
-usersRouter.post('/groups', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.post('/groups', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
     const name = sanitizeText(String(req.body?.name || ''));
     if (!name) {
@@ -339,20 +403,19 @@ usersRouter.post('/groups', requireAdmin, (req: AuthenticatedRequest, res: Respo
         return;
       }
     }
-    const id = ++db.seq.group;
-    const group = {
-      id,
+    const group = await createUserGroupTx({
       name,
       description: req.body?.description ? sanitizeText(String(req.body.description)) : null,
-      created_by: req.userId!,
-      created_at: nowIso(),
-    };
-    db.userGroups.set(id, group);
-    syncUserGroup(group);
+      createdBy: req.userId!,
+    });
     schedulePersistenceFlush();
     logAction(req.userId!, 'group_created', `group=${name}`, getClientIp(req));
-    res.json({ id, name });
+    res.json({ id: group.id, name: group.name });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка создания группы' });
   }
 });
@@ -364,12 +427,12 @@ usersRouter.get('/groups', requireUser, (_req: AuthenticatedRequest, res: Respon
       id: g.id,
       name: g.name,
       description: g.description,
-      members: db.groupMembers.filter((m) => m.group_id === g.id).length,
+      members: getGroupMemberCount(g.id),
     }));
   res.json(list);
 });
 
-usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.post('/groups/:group_id/members', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const groupId = Number(req.params.group_id);
   const targetUserId = Number(req.query.target_user_id || req.body?.target_user_id);
   if (!Number.isInteger(groupId) || groupId <= 0 || !Number.isInteger(targetUserId) || targetUserId <= 0) {
@@ -380,26 +443,42 @@ usersRouter.post('/groups/:group_id/members', requireAdmin, (req: AuthenticatedR
     res.status(404).json({ detail: 'Группа не найдена' });
     return;
   }
-  if (!db.users.has(targetUserId)) {
+  const targetUser = db.users.get(targetUserId) || (await fetchUserByIdFromDb(targetUserId));
+  if (!targetUser) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  if (!db.groupMembers.some((m) => m.group_id === groupId && m.user_id === targetUserId)) {
+  if (!isGroupMember(groupId, targetUserId)) {
     const gm = { group_id: groupId, user_id: targetUserId, joined_at: nowIso() };
-    db.groupMembers.push(gm);
-    syncGroupMember(gm);
+    try {
+      await addGroupMemberAsync(gm);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
     schedulePersistenceFlush();
   }
   res.json({ message: 'Пользователь добавлен в группу' });
 });
 
-usersRouter.delete('/groups/:group_id/members/:target_user_id', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.delete('/groups/:group_id/members/:target_user_id', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const groupId = Number(req.params.group_id);
   const targetUserId = Number(req.params.target_user_id);
-  const prevLen = db.groupMembers.length;
-  db.groupMembers = db.groupMembers.filter((m) => !(m.group_id === groupId && m.user_id === targetUserId));
-  if (db.groupMembers.length !== prevLen) {
-    deleteGroupMemberInDb(groupId, targetUserId);
+  const exists = isGroupMember(groupId, targetUserId);
+  if (exists) {
+    try {
+      await deleteGroupMemberAsync(groupId, targetUserId);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    removeGroupMemberRecord(groupId, targetUserId);
     schedulePersistenceFlush();
   }
   res.json({ message: 'Пользователь удален из группы' });
@@ -437,20 +516,29 @@ usersRouter.get('/admin/users', requireAdmin, (req: AuthenticatedRequest, res: R
   res.json({ items, page, per_page: perPage, total: filtered.length });
 });
 
-usersRouter.put('/admin/users/:user_id/role', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+usersRouter.put('/admin/users/:user_id/role', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const role = String(req.query.role || req.body?.role || '');
   if (!['member', 'moderator', 'admin'].includes(role)) {
     res.status(400).json({ detail: 'Роль: member, moderator или admin' });
     return;
   }
-  const user = db.users.get(targetId);
+  const user = db.users.get(targetId) || (await fetchUserByIdFromDb(targetId));
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
+  const candidate = { ...user, role };
+  try {
+    await persistUserAsync(candidate);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   user.role = role;
-  syncUser(user);
   schedulePersistenceFlush(true);
   logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, getClientIp(req));
   res.json({ message: `Роль обновлена: ${role}` });
@@ -463,16 +551,23 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, async (req: Authen
     res.status(400).json({ detail: 'Нельзя заблокировать себя' });
     return;
   }
-  const user = db.users.get(targetId);
+  const user = db.users.get(targetId) || (await fetchUserByIdFromDb(targetId));
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  user.is_active = 1 - block;
-  syncUser(user);
-  if (block) {
-    await destroyUserSessionsAsync(targetId);
-    disconnectRealtimeSessions({ userId: targetId, reason: 'user_blocked', broadcast: true });
+  try {
+    await blockUserTx(user, block);
+    if (block) {
+      await destroyUserSessionsAsync(targetId, true);
+      disconnectRealtimeSessions({ userId: targetId, reason: 'user_blocked', broadcast: true });
+    }
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
   }
   schedulePersistenceFlush(true);
   logAction(req.userId!, block ? 'user_blocked' : 'user_unblocked', `user=${targetId}`, getClientIp(req));
@@ -481,7 +576,16 @@ usersRouter.post('/admin/users/:user_id/block', requireAdmin, async (req: Authen
 
 usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
-  const count = await destroyUserSessionsAsync(targetId);
+  let count = 0;
+  try {
+    count = await destroyUserSessionsAsync(targetId);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
   disconnectRealtimeSessions({ userId: targetId, reason: 'sessions_revoked', broadcast: true });
   schedulePersistenceFlush();
   logAction(req.userId!, 'sessions_revoked', `user=${targetId} count=${count}`, getClientIp(req));
@@ -506,9 +610,9 @@ usersRouter.get('/admin/stats', requireAdmin, (_req: AuthenticatedRequest, res: 
   res.json({
     users_total: db.users.size,
     users_active: Array.from(db.users.values()).filter((u) => u.is_active === 1).length,
-    users_online: Array.from(db.presence.values()).filter((p) => p.is_online === 1).length,
+    users_online: db.onlineUserIds.size,
     chats_total: db.chats.size,
-    messages_total: Array.from(db.messages.values()).filter((m) => m.is_deleted === 0).length,
+    messages_total: db.activeMessagesCount,
     files_total: db.files.size,
     active_sessions: Array.from(db.sessions.values()).filter((s) => s.expires_at > now).length,
   });

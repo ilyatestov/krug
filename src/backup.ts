@@ -86,6 +86,7 @@ export interface StoreSnapshot {
   webhooks: Array<[number, ReturnType<typeof db.webhooks.get>]>;
   pushSubscriptions?: PushSubscriptionRecord[];
   sealed_secrets?: EncryptedPayloadEnvelope;
+  scheduledMessages?: Array<[number, ReturnType<typeof db.scheduledMessages.get>]>;
   auditLog: typeof db.auditLog;
   seq: typeof db.seq;
 }
@@ -223,6 +224,7 @@ function sealSnapshotComponents(files: Array<[number, SerializedFileRecord]>): S
     webhooks: redactedWebhooks,
     pushSubscriptions: redactedPush,
     sealed_secrets: sealedEnvelope,
+    scheduledMessages: Array.from(db.scheduledMessages.entries()),
     auditLog: [...db.auditLog],
     seq: { ...db.seq },
   };
@@ -471,6 +473,11 @@ export function restoreStoreSnapshot(raw: unknown): {
     persistPushSubscriptions();
   }
 
+  if (Array.isArray(snap.scheduledMessages)) {
+    for (const [id, sm] of snap.scheduledMessages) {
+      if (sm) db.scheduledMessages.set(id, { ...sm });
+    }
+  }
   if (Array.isArray(snap.auditLog)) {
     db.auditLog.push(...snap.auditLog);
   }
@@ -487,6 +494,7 @@ export function restoreStoreSnapshot(raw: unknown): {
     group: Number(snap.seq.group || 0),
     webhook: Number(snap.seq.webhook || 0),
     webhookDelivery: Number(snap.seq.webhookDelivery || 0),
+    scheduledMessage: Number((snap.seq as { scheduledMessage?: number }).scheduledMessage || 0),
   };
   rebuildIndexes();
 

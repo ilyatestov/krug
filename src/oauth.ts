@@ -1,18 +1,18 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import {
-  createSession,
-  ensureWelcomeChatForUser,
+  createSessionAsync,
+  ensureWelcomeChatForUserAsync,
   getClientIp,
   requireUser,
   setSessionCookie,
   type AuthenticatedRequest,
 } from './auth.ts';
 import { cacheDelete, cacheGet, cacheSet, makeKey } from './cache.ts';
-import { syncUser, upsertFirebaseUser } from './db/repository.ts';
+import { DatabasePersistenceError, persistUserAsync, upsertFirebaseUser } from './db/repository.ts';
 import { adminAuth, firebaseConfig } from './lib/firebase-admin.ts';
 import { logAction, logSecurityEvent } from './logging.ts';
-import { db, nowIso } from './store.ts';
+import { db, nowIso, setPresenceRecord } from './store.ts';
 
 export const oauthRouter = Router();
 
@@ -138,13 +138,13 @@ oauthRouter.post('/firebase', async (req: Request, res: Response) => {
       return;
     }
 
-    ensureWelcomeChatForUser(user.id);
+    await ensureWelcomeChatForUserAsync(user.id);
     const ip = getClientIp(req);
     const ua = String(req.headers['user-agent'] || '');
-    const sessionToken = createSession(user.id, ip, ua);
+    const sessionToken = await createSessionAsync(user.id, ip, ua);
     setSessionCookie(req, res, sessionToken);
 
-    db.presence.set(user.id, { user_id: user.id, is_online: 1, last_seen_at: nowIso() });
+    setPresenceRecord(user.id, true, nowIso());
     logAction(user.id, 'oauth_firebase_login', `uid=${decoded.uid}`, ip);
 
     res.json({
@@ -158,6 +158,10 @@ oauthRouter.post('/firebase', async (req: Request, res: Response) => {
       },
     });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     logSecurityEvent('failed_firebase_oauth', err instanceof Error ? err.message : 'invalid_token', null, getClientIp(req));
     res.status(401).json({ detail: 'Недействительный Firebase ID token' });
   }
@@ -310,11 +314,17 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
         res.status(404).json({ detail: 'Пользователь для привязки не найден' });
         return;
       }
-      if (!existing.email && profile.email) existing.email = profile.email;
-      if (!existing.display_name && (profile.name || profile.login)) {
-        existing.display_name = profile.name || profile.login || null;
-      }
-      syncUser(existing, { oauthProvider: provider, oauthSubject: subject });
+      const nextEmail = !existing.email && profile.email ? profile.email : existing.email;
+      const nextDisplayName =
+        !existing.display_name && (profile.name || profile.login)
+          ? profile.name || profile.login || null
+          : existing.display_name;
+      await persistUserAsync(
+        { ...existing, email: nextEmail, display_name: nextDisplayName },
+        { oauthProvider: provider, oauthSubject: subject }
+      );
+      existing.email = nextEmail;
+      existing.display_name = nextDisplayName;
       logAction(existing.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, getClientIp(req));
       res.json({ message: 'Внешний аккаунт привязан', provider, subject });
       return;
@@ -322,9 +332,9 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
 
     const email = profile.email || `${provider}_${subject}@oauth.local`;
     const user = await upsertFirebaseUser(`${provider}:${subject}`, email, profile.name || profile.login || null, provider);
-    ensureWelcomeChatForUser(user.id);
+    await ensureWelcomeChatForUserAsync(user.id);
     const clientIp = getClientIp(req);
-    const token = createSession(user.id, clientIp, String(req.headers['user-agent'] || ''));
+    const token = await createSessionAsync(user.id, clientIp, String(req.headers['user-agent'] || ''));
     setSessionCookie(req, res, token);
     logAction(user.id, 'oauth_login', `provider=${provider}`, clientIp);
     const acceptsHtml =
@@ -337,6 +347,10 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
     }
     res.json({ token, user: { id: user.id, username: user.username, role: user.role } });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(502).json({ detail: err instanceof Error ? err.message : 'Ошибка связи с OAuth провайдером' });
   }
 }
@@ -344,7 +358,7 @@ async function handleOAuthCallback(req: Request, res: Response): Promise<void> {
 oauthRouter.get('/oauth/:provider/callback', handleOAuthCallback);
 oauthRouter.post('/oauth/:provider/callback', handleOAuthCallback);
 
-oauthRouter.post('/oauth/link', requireUser, (req: AuthenticatedRequest, res: Response) => {
+oauthRouter.post('/oauth/link', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const provider = String(req.body?.provider || '').trim().toLowerCase();
   const state = String(req.body?.state || '').trim();
   const subject = String(req.body?.subject || '').trim();
@@ -364,7 +378,15 @@ oauthRouter.post('/oauth/link', requireUser, (req: AuthenticatedRequest, res: Re
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  syncUser(user, { oauthProvider: provider, oauthSubject: subject });
-  logAction(user.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, getClientIp(req));
-  res.json({ message: 'Аккаунт успешно привязан', provider, subject });
+  try {
+    await persistUserAsync(user, { oauthProvider: provider, oauthSubject: subject });
+    logAction(user.id, 'oauth_account_linked', `provider=${provider} sub=${subject}`, getClientIp(req));
+    res.json({ message: 'Аккаунт успешно привязан', provider, subject });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка привязки внешнего аккаунта' });
+  }
 });

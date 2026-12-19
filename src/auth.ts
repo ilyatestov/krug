@@ -1,24 +1,27 @@
 import crypto from 'node:crypto';
 import { Router, type Request, type Response, type NextFunction } from 'express';
 import {
-  addChatMember,
-  addMessage,
   db,
-  isChatMember,
   nowIso,
+  setPresenceRecord,
   type UserRecord,
 } from './store.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete, cacheGet, cacheSet, getRedisClient, makeKey, redis } from './cache.ts';
 import {
   deleteSessionInDb,
+  deleteSessionInDbAsync,
   deleteUserSessionsInDb,
+  deleteUserSessionsInDbAsync,
+  DatabasePersistenceError,
+  DuplicateUsernameError,
+  createSessionRecordAsync,
+  ensureWelcomeChatForUserAsync,
+  ensureWelcomeChatStandalone,
   fetchUserByIdFromDb,
-  syncChat,
-  syncChatMember,
-  syncMessage,
-  syncSession,
-  syncUser,
+  fetchUserByUsernameFromDb,
+  persistUserAsync,
+  registerUserWithWelcomeChatAsync,
   upsertFirebaseUser,
 } from './db/repository.ts';
 import { disconnectRealtimeSessions } from './ws.ts';
@@ -445,7 +448,23 @@ export function createSession(userId: number, ipAddress = '', userAgent = ''): s
     { user_id: userId, expires_at: expiresAt, created_at: createdAtMs } satisfies CachedSessionPayload,
     SESSION_TTL_MINUTES * 60
   );
-  syncSession(id, userId, th, expiresAt, ipAddress, ua);
+  return token;
+}
+
+export async function createSessionAsync(userId: number, ipAddress = '', userAgent = ''): Promise<string> {
+  const token = generateToken();
+  const th = tokenHash(token);
+  const watermark = cacheGet<number>(getUserRevokedAfterCacheKey(userId));
+  const createdAtMs = Math.max(Date.now(), (typeof watermark === 'number' ? watermark : 0) + 1);
+  const expiresAt = Date.now() + SESSION_TTL_MINUTES * 60 * 1000;
+  const ua = userAgent.slice(0, 200);
+
+  await createSessionRecordAsync(userId, th, createdAtMs, expiresAt, ipAddress, ua);
+  cacheSet(
+    getSessionCacheKey(th),
+    { user_id: userId, expires_at: expiresAt, created_at: createdAtMs } satisfies CachedSessionPayload,
+    SESSION_TTL_MINUTES * 60
+  );
   return token;
 }
 
@@ -707,7 +726,14 @@ export function destroySession(token: string): boolean {
 
 export async function destroySessionAsync(token: string): Promise<boolean> {
   const th = tokenHash(token);
-  const removed = destroySession(token);
+  await deleteSessionInDbAsync(th);
+  cacheDelete(getSessionCacheKey(th));
+  const sessionId = db.sessionsByTokenHash.get(th);
+  let removed = false;
+  if (sessionId) {
+    db.sessionsByTokenHash.delete(th);
+    removed = db.sessions.delete(sessionId);
+  }
   await redis.del(getSessionCacheKey(th));
   return removed;
 }
@@ -728,15 +754,28 @@ export function destroyUserSessions(userId: number): number {
   return count;
 }
 
-export async function destroyUserSessionsAsync(userId: number): Promise<number> {
+export async function destroyUserSessionsAsync(userId: number, skipDbDelete = false): Promise<number> {
   const hashes: string[] = [];
   for (const s of db.sessions.values()) {
     if (s.user_id === userId) {
       hashes.push(s.token_hash);
     }
   }
+  if (!skipDbDelete) {
+    await deleteUserSessionsInDbAsync(userId);
+  }
   const revokedAt = Date.now();
-  const count = destroyUserSessions(userId);
+  cacheSet(getUserRevokedAfterCacheKey(userId), revokedAt, SESSION_TTL_MINUTES * 60);
+  let count = 0;
+  for (const [id, s] of db.sessions.entries()) {
+    if (s.user_id === userId) {
+      cacheDelete(getSessionCacheKey(s.token_hash));
+      db.sessionsByTokenHash.delete(s.token_hash);
+      db.sessions.delete(id);
+      count += 1;
+    }
+  }
+  cacheDelete(makeKey('csrf', String(userId)));
   await Promise.all([
     redis.set(getUserRevokedAfterCacheKey(userId), revokedAt, SESSION_TTL_MINUTES * 60),
     redis.del(makeKey('csrf', String(userId))),
@@ -824,7 +863,7 @@ export async function requireUser(req: AuthenticatedRequest, res: Response, next
         res.status(403).json({ detail: 'Учетная запись заблокирована' });
         return;
       }
-      ensureWelcomeChatForUser(user.id);
+      await ensureWelcomeChatForUserAsync(user.id);
       userId = user.id;
     } catch {
       userId = null;
@@ -855,70 +894,10 @@ export function requireAdmin(req: AuthenticatedRequest, res: Response, next: Nex
 }
 
 export function ensureWelcomeChatForUser(userId: number): void {
-  if (db.chats.size === 0) {
-    const chatId = ++db.seq.chat;
-    const now = nowIso();
-    const chat = {
-      id: chatId,
-      kind: 'group',
-      title: 'Общий круг',
-      description: 'Общий чат сообщества Круг',
-      topic: 'Добро пожаловать',
-      is_private: 0,
-      is_archived: 0,
-      created_by: userId,
-      created_at: now,
-      updated_at: now,
-    };
-    db.chats.set(chatId, chat);
-    syncChat(chat);
-    const member = {
-      chat_id: chatId,
-      user_id: userId,
-      role: 'owner',
-      joined_at: now,
-      last_read_at: null,
-    };
-    addChatMember(member);
-    syncChatMember(member);
-    const msgId = ++db.seq.message;
-    const msg = {
-      id: msgId,
-      chat_id: chatId,
-      sender_id: userId,
-      body: 'Добро пожаловать в чат «Общий круг»!',
-      msg_type: 'text',
-      file_id: null,
-      reply_to: null,
-      created_at: now,
-      edited_at: null,
-      read_at: null,
-      delivered_at: now,
-      is_deleted: 0,
-      deleted_by: null,
-    };
-    addMessage(msg);
-    syncMessage(msg);
-  } else {
-    const allChats = Array.from(db.chats.values());
-    const welcomeChat =
-      allChats.find((c) => c.is_archived === 0 && c.title === 'Общий круг') ||
-      allChats.find((c) => c.is_archived === 0 && !c.is_private) ||
-      allChats.find((c) => c.is_archived === 0) ||
-      allChats[0];
-    if (welcomeChat && !isChatMember(welcomeChat.id, userId)) {
-      const member = {
-        chat_id: welcomeChat.id,
-        user_id: userId,
-        role: 'member',
-        joined_at: nowIso(),
-        last_read_at: null,
-      };
-      addChatMember(member);
-      syncChatMember(member);
-    }
-  }
+  ensureWelcomeChatStandalone(userId);
 }
+
+export { ensureWelcomeChatForUserAsync };
 
 export function hasAnyAdmin(): boolean {
   for (const u of db.users.values()) {
@@ -935,51 +914,38 @@ authRouter.post('/register', async (req: Request, res: Response) => {
     const password = validatePasswordStrength(String(req.body?.password || ''));
     const email = req.body?.email ? validateEmail(String(req.body.email)) : null;
 
-    if (db.usersByUsername.has(username)) {
+    const existingFromDb = await fetchUserByUsernameFromDb(username);
+    if (db.usersByUsername.has(username) || existingFromDb) {
       res.status(400).json({ detail: 'Пользователь с таким именем уже существует' });
       return;
     }
 
     const salt = generateSalt();
     const passwordHash = await hashPasswordAsync(password, salt);
-    const id = ++db.seq.user;
     const now = nowIso();
-    const user: UserRecord = {
-      id,
+    const user = await registerUserWithWelcomeChatAsync({
       username,
-      password_hash: passwordHash,
+      passwordHash,
       salt,
-      role: 'member',
-      display_name: null,
-      avatar_path: null,
-      bio: null,
       email,
-      phone: null,
-      privacy_show_email: 0,
-      privacy_show_phone: 0,
-      privacy_online_visible: 1,
-      theme: 'light',
-      notify_enabled: 1,
-      notify_push: 1,
-      notify_email: 0,
-      two_factor_secret: null,
-      two_factor_enabled: 0,
-      created_at: now,
-      last_login_at: null,
-      is_active: 1,
-    };
-    db.users.set(id, user);
-    db.usersByUsername.set(username, id);
-    syncUser(user);
-    ensureWelcomeChatForUser(id);
+      now,
+    });
     schedulePersistenceFlush(true);
 
-    logAction(id, 'register', `username=${username}`, getClientIp(req));
+    logAction(user.id, 'register', `username=${username}`, getClientIp(req));
     res.json({
       message: 'Пользователь успешно зарегистрирован',
-      user: { id, username, role: user.role },
+      user: { id: user.id, username: user.username, role: user.role },
     });
   } catch (err) {
+    if (err instanceof DuplicateUsernameError) {
+      res.status(400).json({ detail: err.message });
+      return;
+    }
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка регистрации' });
   }
 });
@@ -998,8 +964,11 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     return;
   }
 
-  const userId = db.usersByUsername.get(username);
-  const user = userId ? db.users.get(userId) : undefined;
+  let user = await fetchUserByUsernameFromDb(username);
+  if (!user) {
+    const userId = db.usersByUsername.get(username);
+    user = (userId ? db.users.get(userId) : undefined) ?? null;
+  }
 
   if (!user || !(await verifyPasswordAsync(password, user.password_hash, user.salt))) {
     logSecurityEvent('failed_login', `username=${username}`, user?.id || null, ip);
@@ -1035,22 +1004,31 @@ authRouter.post('/login', async (req: Request, res: Response) => {
     }
   }
 
-  rateLimitReset(`login:${username}`);
-  const ua = String(req.headers['user-agent'] || '');
-  const token = createSession(user.id, ip, ua);
-  setSessionCookie(req, res, token);
+  try {
+    const ua = String(req.headers['user-agent'] || '');
+    const now = nowIso();
+    const updatedUser: UserRecord = { ...user, last_login_at: now };
+    await persistUserAsync(updatedUser);
+    const token = await createSessionAsync(user.id, ip, ua);
 
-  const now = nowIso();
-  user.last_login_at = now;
-  syncUser(user);
-  db.presence.set(user.id, { user_id: user.id, is_online: 1, last_seen_at: now });
-  schedulePersistenceFlush(true);
-  logAction(user.id, 'login', '', ip);
+    rateLimitReset(`login:${username}`);
+    setSessionCookie(req, res, token);
+    user.last_login_at = now;
+    setPresenceRecord(user.id, true, now);
+    schedulePersistenceFlush(true);
+    logAction(user.id, 'login', '', ip);
 
-  res.json({
-    token,
-    user: { id: user.id, username: user.username, role: user.role },
-  });
+    res.json({
+      token,
+      user: { id: user.id, username: user.username, role: user.role },
+    });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка создания сессии' });
+  }
 });
 
 authRouter.post('/logout', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -1065,7 +1043,7 @@ authRouter.post('/logout', requireUser, async (req: AuthenticatedRequest, res: R
     (s) => s.user_id === userId && s.expires_at > now
   );
   if (!hasOtherSessions) {
-    db.presence.set(userId, { user_id: userId, is_online: 0, last_seen_at: nowIso() });
+    setPresenceRecord(userId, false, nowIso());
   }
   clearSessionCookie(req, res);
   schedulePersistenceFlush();
@@ -1129,7 +1107,7 @@ authRouter.get('/session', async (req: Request, res: Response) => {
         'google'
       );
       if (fbUser.is_active) {
-        ensureWelcomeChatForUser(fbUser.id);
+        await ensureWelcomeChatForUserAsync(fbUser.id);
         userId = fbUser.id;
       }
     } catch {
@@ -1154,7 +1132,7 @@ authRouter.get('/me', requireUser, (req: AuthenticatedRequest, res: Response) =>
   res.json(formatUserMePayload(user));
 });
 
-authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Response) => {
+authRouter.post('/claim-admin', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = req.userId ? db.users.get(req.userId) : undefined;
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
@@ -1193,11 +1171,20 @@ authRouter.post('/claim-admin', requireUser, (req: AuthenticatedRequest, res: Re
     logSecurityEvent('admin_claimed_without_password', `username=${user.username}`, user.id, getClientIp(req));
   }
 
-  user.role = 'admin';
-  syncUser(user);
-  schedulePersistenceFlush(true);
-  logAction(user.id, 'admin_claimed', `username=${user.username}`, getClientIp(req));
-  res.json({ message: 'Права администратора назначены', role: user.role });
+  try {
+    const updated: UserRecord = { ...user, role: 'admin' };
+    await persistUserAsync(updated);
+    user.role = 'admin';
+    schedulePersistenceFlush(true);
+    logAction(user.id, 'admin_claimed', `username=${user.username}`, getClientIp(req));
+    res.json({ message: 'Права администратора назначены', role: user.role });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка сохранения прав администратора' });
+  }
 });
 
 authRouter.get('/sessions', requireUser, (req: AuthenticatedRequest, res: Response) => {
@@ -1226,38 +1213,55 @@ authRouter.delete('/sessions/:session_id', requireUser, async (req: Authenticate
     res.status(403).json({ detail: 'Чужая сессия' });
     return;
   }
-  db.sessions.delete(sessionId);
-  db.sessionsByTokenHash.delete(session.token_hash);
-  await redis.del(getSessionCacheKey(session.token_hash));
-  deleteSessionInDb(session.token_hash);
-  disconnectRealtimeSessions({
-    userId: req.userId!,
-    tokenHash: session.token_hash,
-    reason: 'session_revoked',
-    broadcast: true,
-  });
-  schedulePersistenceFlush();
-  logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, getClientIp(req));
-  res.json({ message: 'Сессия завершена' });
+  try {
+    await deleteSessionInDbAsync(session.token_hash);
+    db.sessions.delete(sessionId);
+    db.sessionsByTokenHash.delete(session.token_hash);
+    await redis.del(getSessionCacheKey(session.token_hash));
+    disconnectRealtimeSessions({
+      userId: req.userId!,
+      tokenHash: session.token_hash,
+      reason: 'session_revoked',
+      broadcast: true,
+    });
+    schedulePersistenceFlush();
+    logAction(req.userId!, 'revoke_session', `session_id=${sessionId}`, getClientIp(req));
+    res.json({ message: 'Сессия завершена' });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка завершения сессии' });
+  }
 });
 
-authRouter.post('/2fa/setup', requireUser, (req: AuthenticatedRequest, res: Response) => {
+authRouter.post('/2fa/setup', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  const secret = generateTotpSecret();
-  user.two_factor_secret = secret;
-  syncUser(user);
-  schedulePersistenceFlush();
-  res.json({
-    secret,
-    otpauth: `otpauth://totp/Krug:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Krug`,
-  });
+  try {
+    const secret = generateTotpSecret();
+    const updated: UserRecord = { ...user, two_factor_secret: secret };
+    await persistUserAsync(updated);
+    user.two_factor_secret = secret;
+    schedulePersistenceFlush();
+    res.json({
+      secret,
+      otpauth: `otpauth://totp/Krug:${encodeURIComponent(user.username)}?secret=${secret}&issuer=Krug`,
+    });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка настройки 2FA' });
+  }
 });
 
-authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Response) => {
+authRouter.post('/2fa/enable', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const user = db.users.get(req.userId!);
   if (!user || !user.two_factor_secret) {
     res.status(400).json({ detail: 'Сначала запросите секрет 2FA' });
@@ -1268,11 +1272,20 @@ authRouter.post('/2fa/enable', requireUser, (req: AuthenticatedRequest, res: Res
     res.status(400).json({ detail: 'Неверный код подтверждения' });
     return;
   }
-  user.two_factor_enabled = 1;
-  syncUser(user);
-  schedulePersistenceFlush(true);
-  logAction(user.id, '2fa_enabled', '', getClientIp(req));
-  res.json({ message: 'Двухфакторная аутентификация включена' });
+  try {
+    const updated: UserRecord = { ...user, two_factor_enabled: 1 };
+    await persistUserAsync(updated);
+    user.two_factor_enabled = 1;
+    schedulePersistenceFlush(true);
+    logAction(user.id, '2fa_enabled', '', getClientIp(req));
+    res.json({ message: 'Двухфакторная аутентификация включена' });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка включения 2FA' });
+  }
 });
 
 authRouter.post('/2fa/disable', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -1292,12 +1305,21 @@ authRouter.post('/2fa/disable', requireUser, async (req: AuthenticatedRequest, r
       return;
     }
   }
-  user.two_factor_enabled = 0;
-  user.two_factor_secret = null;
-  syncUser(user);
-  schedulePersistenceFlush(true);
-  logAction(user.id, '2fa_disabled', '', getClientIp(req));
-  res.json({ message: 'Двухфакторная аутентификация отключена' });
+  try {
+    const updated: UserRecord = { ...user, two_factor_enabled: 0, two_factor_secret: null };
+    await persistUserAsync(updated);
+    user.two_factor_enabled = 0;
+    user.two_factor_secret = null;
+    schedulePersistenceFlush(true);
+    logAction(user.id, '2fa_disabled', '', getClientIp(req));
+    res.json({ message: 'Двухфакторная аутентификация отключена' });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка отключения 2FA' });
+  }
 });
 
 authRouter.get('/csrf-token', requireUser, async (req: AuthenticatedRequest, res: Response) => {

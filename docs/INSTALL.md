@@ -42,6 +42,7 @@ curl http://localhost:3000/health
 | `KRUG_TRUST_PROXY` | `false` | Доверие `CF-Connecting-IP` / `Forwarded` / `X-Forwarded-*` за CDN и reverse proxy (`1`, `true`, `loopback` или число хопов) |
 | `KRUG_JWT_EXPIRE_MINUTES` | `30` | Время жизни сессии в минутах |
 | `KRUG_MAX_FILE_SIZE` | `20971520` | Максимальный размер файла в байтах (20 МБ) |
+| `KRUG_GRAPHQL_INTROSPECTION` | авто (`0` при `NODE_ENV=production`) | Явное включение/отключение интроспекции GraphQL (`1`/`0`) |
 
 Дополнительные интеграции (`SQL_HOST`/`SQL_USER`/`SQL_DB_NAME`, `KRUG_REDIS_URL`, `KRUG_GITHUB_*`, `KRUG_OIDC_*`, `KRUG_VAPID_*`, `KRUG_SMTP_*`) активируются только при заполнении соответствующих переменных в `.env`.
 
@@ -53,14 +54,14 @@ docker compose up -d --build
 ```
 Сервер поднимется на порту `3000`, подключит Postgres и Redis и начнет обслуживать веб-клиент и API.
 
-> **Важно для production:** Compose подхватывает `.env` автоматически. Задайте там собственный длинный `POSTGRES_PASSWORD` — Compose передаст его PostgreSQL и приложению как `SQL_PASSWORD`/`SQL_ADMIN_PASSWORD`. Для шифрования файлов и резервных копий задайте стабильный `KRUG_FILE_ENCRYPTION_KEY` и `KRUG_REQUIRE_ENCRYPTION_KEY=1`. Не используйте локальный пароль по умолчанию `krug_dev_password`; не теряйте ключ шифрования и храните резервную копию отдельно. Переменная `KRUG_SECRET_KEY`, ранее присутствовавшая в шаблоне, приложением не используется и удалена.
+> **Важно для production и Docker Compose:** Compose подхватывает `.env` автоматически и требует обязательного заполнения `POSTGRES_PASSWORD`, `KRUG_ADMIN_PASSWORD` и `KRUG_FILE_ENCRYPTION_KEY` (запуск без них прерывается с явной ошибкой). Значение `KRUG_REQUIRE_ENCRYPTION_KEY` в Compose по умолчанию равно `1`. Храните ключ шифрования в секретном хранилище или защищённой резервной копии отдельно от томов БД.
 
 ## 5. Развертывание в Cloud Run
 
 - Точка запуска контейнера: `"start": "node server.ts"`.
 - Сервер автоматически биндится к `0.0.0.0:$PORT` при наличии переменных `K_SERVICE`/`K_REVISION` (игнорируя некорректные значения `HOST`).
 - Маршруты `/health`, `/`, `/ui` и статические файлы отвечают мгновенно, не дожидаясь ленивой гидратации PostgreSQL/Cloud SQL, чтобы healthcheck-пробы проходили без задержек.
-- Рекомендуется задавать `KRUG_TRUST_PROXY=1`, `KRUG_SECRET_KEY` и `KRUG_FILE_ENCRYPTION_KEY` в переменных среды сервиса.
+- Рекомендуется задавать `KRUG_TRUST_PROXY=1`, `KRUG_FILE_ENCRYPTION_KEY`, `KRUG_REQUIRE_ENCRYPTION_KEY=1` и `KRUG_ADMIN_PASSWORD` в переменных среды сервиса.
 
 ## 6. Как работает связь GitHub, сервера (`krug-studio.ai.studio`) и Android APK
 

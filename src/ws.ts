@@ -16,12 +16,41 @@ import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
 import { isAllowedOrigin, parseAllowedOriginsEnv } from './proxy.ts';
-import { db, getChatMember, getChatMembers, isChatMember, nowIso } from './store.ts';
+import {
+  db,
+  getChatMember,
+  getChatMembers,
+  isChatMember,
+  nowIso,
+  setPresenceRecord,
+} from './store.ts';
+
+export const MAX_USER_REPLAY_EVENTS = 200;
+export const WS_TYPING_BACKPRESSURE_BYTES = 64 * 1024;
+export const WS_MAX_BUFFERED_BYTES = 512 * 1024;
+export const SSE_TYPING_BACKPRESSURE_BYTES = 64 * 1024;
+export const SSE_MAX_BUFFERED_BYTES = 512 * 1024;
+
+interface ReplayEntry {
+  seq: number;
+  payload: Record<string, unknown>;
+}
 
 const activeConnections = new Map<number, Set<WebSocket>>();
 const sseConnections = new Map<number, Set<Response>>();
 const socketMeta = new WeakMap<WebSocket, { userId: number; tokenHash: string }>();
 const sseMeta = new WeakMap<Response, { userId: number; tokenHash: string; cleanup: () => void }>();
+const sseBackpressured = new WeakSet<Response>();
+const userSeq = new Map<number, number>();
+const userReplayBuffers = new Map<number, ReplayEntry[]>();
+const realtimeStats = {
+  replayedEvents: 0,
+  replayGaps: 0,
+  droppedTypingWs: 0,
+  droppedTypingSse: 0,
+  slowClosedWs: 0,
+  slowClosedSse: 0,
+};
 const INSTANCE_ID = crypto.randomUUID();
 const WS_PUBSUB_CHANNEL = 'krug:ws:broadcast';
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -29,6 +58,85 @@ const WS_HEARTBEAT_INTERVAL_MS = 30_000;
 const SSE_HEARTBEAT_INTERVAL_MS = 20_000;
 const PRESENCE_TTL_SECONDS = 90;
 let subscribedClient: ReturnType<typeof getRedisClient> = null;
+
+export function getRealtimeInstanceId(): string {
+  return INSTANCE_ID;
+}
+
+export function getRealtimeStats() {
+  return {
+    ...realtimeStats,
+    ws_connections: getWsConnectionCount(),
+    sse_connections: getSseConnectionCount(),
+    buffered_users: userReplayBuffers.size,
+  };
+}
+
+export function resetRealtimeStateForTests(): void {
+  userSeq.clear();
+  userReplayBuffers.clear();
+  realtimeStats.replayedEvents = 0;
+  realtimeStats.replayGaps = 0;
+  realtimeStats.droppedTypingWs = 0;
+  realtimeStats.droppedTypingSse = 0;
+  realtimeStats.slowClosedWs = 0;
+  realtimeStats.slowClosedSse = 0;
+}
+
+function parseSinceSeqParam(rawSeq: unknown, rawLastEventId?: unknown): number | null {
+  const candidate =
+    typeof rawSeq === 'string' && rawSeq.trim() !== ''
+      ? rawSeq.trim()
+      : typeof rawLastEventId === 'string' && rawLastEventId.trim() !== ''
+        ? rawLastEventId.trim()
+        : '';
+  if (!candidate) return null;
+  const parsed = Number(candidate);
+  if (!Number.isInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+export function computeUserReplay(
+  userId: number,
+  sinceSeq: number | null,
+  clientInstanceId?: string
+): {
+  latestSeq: number;
+  events: ReplayEntry[];
+  replayGap: boolean;
+} {
+  const latestSeq = userSeq.get(userId) || 0;
+  if (sinceSeq === null) {
+    return { latestSeq, events: [], replayGap: false };
+  }
+  const cleanClientInstance = typeof clientInstanceId === 'string' ? clientInstanceId.trim() : '';
+  if (cleanClientInstance && cleanClientInstance !== INSTANCE_ID) {
+    realtimeStats.replayGaps += 1;
+    return { latestSeq, events: [], replayGap: true };
+  }
+  if (sinceSeq > latestSeq) {
+    realtimeStats.replayGaps += 1;
+    return { latestSeq, events: [], replayGap: true };
+  }
+  if (sinceSeq === latestSeq) {
+    return { latestSeq, events: [], replayGap: false };
+  }
+  const buf = userReplayBuffers.get(userId) || [];
+  const missed = buf.filter((entry) => entry.seq > sinceSeq);
+  const earliestInBuf = buf.length > 0 ? buf[0].seq : null;
+  const replayGap = earliestInBuf === null || earliestInBuf > sinceSeq + 1;
+  if (replayGap) {
+    realtimeStats.replayGaps += 1;
+  }
+  if (missed.length > 0) {
+    realtimeStats.replayedEvents += missed.length;
+  }
+  return {
+    latestSeq,
+    events: missed,
+    replayGap,
+  };
+}
 
 function parseCookieToken(cookieHeader: string | undefined): string {
   const token = parseCookies(cookieHeader)['krug_session'] || '';
@@ -49,11 +157,7 @@ function hasAnyUserRealtimeConnection(userId: number): boolean {
 
 function setPresence(userId: number, online: boolean): void {
   const lastSeen = nowIso();
-  db.presence.set(userId, {
-    user_id: userId,
-    is_online: online ? 1 : 0,
-    last_seen_at: lastSeen,
-  });
+  setPresenceRecord(userId, online, lastSeen);
   const client = getRedisClient();
   if (client) {
     const key = `krug:presence:${userId}`;
@@ -71,25 +175,151 @@ function setPresence(userId: number, online: boolean): void {
   }
 }
 
-export function sendToUser(userId: number, payload: unknown): void {
-  const serialized = JSON.stringify(payload);
+function isEphemeralEventName(eventName: string): boolean {
+  return (
+    eventName === 'typing' ||
+    eventName === 'pong' ||
+    eventName === 'read_ok' ||
+    eventName === 'error' ||
+    eventName === 'connected' ||
+    eventName === 'resumed' ||
+    eventName === 'session_revoked'
+  );
+}
+
+function recordUserReplayEvent(userId: number, payload: unknown): {
+  serialized: string;
+  seq: number | null;
+  isTyping: boolean;
+} {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { serialized: JSON.stringify(payload), seq: null, isTyping: false };
+  }
+  const obj = payload as Record<string, unknown>;
+  const eventName = typeof obj.event === 'string' ? obj.event : '';
+  const isTyping = eventName === 'typing';
+  if (isEphemeralEventName(eventName)) {
+    return { serialized: JSON.stringify(obj), seq: null, isTyping };
+  }
+  const seq = (userSeq.get(userId) || 0) + 1;
+  userSeq.set(userId, seq);
+  const stamped: Record<string, unknown> = {
+    ...obj,
+    seq,
+    instance_id: INSTANCE_ID,
+  };
+  let buf = userReplayBuffers.get(userId);
+  if (!buf) {
+    buf = [];
+    userReplayBuffers.set(userId, buf);
+  }
+  buf.push({ seq, payload: stamped });
+  if (buf.length > MAX_USER_REPLAY_EVENTS) {
+    buf.shift();
+  }
+  return { serialized: JSON.stringify(stamped), seq, isTyping };
+}
+
+export function evaluateBackpressure(
+  bufferedBytes: number,
+  isTyping: boolean,
+  typingThresholdBytes: number,
+  maxBufferedBytes: number
+): 'send' | 'drop_typing' | 'close_slow' {
+  if (isTyping && bufferedBytes > typingThresholdBytes) {
+    return 'drop_typing';
+  }
+  if (!isTyping && bufferedBytes > maxBufferedBytes) {
+    return 'close_slow';
+  }
+  return 'send';
+}
+
+function deliverSerializedFrameToUser(
+  userId: number,
+  serialized: string,
+  seq: number | null,
+  isTyping: boolean
+): void {
   const sockets = activeConnections.get(userId);
   if (sockets) {
-    for (const ws of sockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(serialized);
+    let closedSlowWs = false;
+    for (const ws of Array.from(sockets)) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
+      const buffered = typeof ws.bufferedAmount === 'number' ? ws.bufferedAmount : 0;
+      const decision = evaluateBackpressure(
+        buffered,
+        isTyping,
+        WS_TYPING_BACKPRESSURE_BYTES,
+        WS_MAX_BUFFERED_BYTES
+      );
+      if (decision === 'drop_typing') {
+        realtimeStats.droppedTypingWs += 1;
+        continue;
       }
+      if (decision === 'close_slow') {
+        realtimeStats.slowClosedWs += 1;
+        sockets.delete(ws);
+        closedSlowWs = true;
+        try {
+          ws.close(4408, 'Медленный клиент (backpressure)');
+        } catch {
+          try {
+            ws.terminate();
+          } catch {
+            // Ignore terminate errors
+          }
+        }
+        continue;
+      }
+      ws.send(serialized);
+    }
+    if (sockets.size === 0) {
+      activeConnections.delete(userId);
+    }
+    if (closedSlowWs && !hasAnyUserRealtimeConnection(userId)) {
+      setPresence(userId, false);
     }
   }
+
   const streams = sseConnections.get(userId);
   if (streams) {
-    const sseFrame = `data: ${serialized}\n\n`;
-    for (const res of streams) {
-      if (!res.writableEnded && !res.destroyed) {
-        res.write(sseFrame);
+    const sseFrame = seq !== null ? `id: ${seq}\ndata: ${serialized}\n\n` : `data: ${serialized}\n\n`;
+    for (const res of Array.from(streams)) {
+      if (res.writableEnded || res.destroyed) continue;
+      const writableLen =
+        typeof (res as unknown as { writableLength?: number }).writableLength === 'number'
+          ? (res as unknown as { writableLength: number }).writableLength
+          : 0;
+      if (isTyping && (sseBackpressured.has(res) || writableLen > SSE_TYPING_BACKPRESSURE_BYTES)) {
+        realtimeStats.droppedTypingSse += 1;
+        continue;
+      }
+      if (!isTyping && writableLen > SSE_MAX_BUFFERED_BYTES) {
+        realtimeStats.slowClosedSse += 1;
+        const meta = sseMeta.get(res);
+        try {
+          res.end();
+        } catch {
+          // Ignore close errors
+        }
+        meta?.cleanup();
+        continue;
+      }
+      const ok = res.write(sseFrame);
+      if (!ok) {
+        sseBackpressured.add(res);
+        res.once('drain', () => {
+          sseBackpressured.delete(res);
+        });
       }
     }
   }
+}
+
+export function sendToUser(userId: number, payload: unknown): void {
+  const { serialized, seq, isTyping } = recordUserReplayEvent(userId, payload);
+  deliverSerializedFrameToUser(userId, serialized, seq, isTyping);
 }
 
 function deliverChatLocal(chatId: number, payload: unknown, excludeUserId = 0): void {
@@ -341,14 +571,32 @@ export function attachSseRoutes(app: Express): void {
       setPresence(userId, true);
     }
 
-    res.write(
-      `data: ${JSON.stringify({
-        event: 'connected',
-        user_id: userId,
-        transport: 'sse',
-        instance_id: INSTANCE_ID,
-      })}\n\n`
-    );
+    const sinceSeq = parseSinceSeqParam(req.query.since_seq, req.headers['last-event-id']);
+    const clientInstanceId = typeof req.query.instance_id === 'string' ? req.query.instance_id : undefined;
+    const replay = computeUserReplay(userId, sinceSeq, clientInstanceId);
+
+    const connectedPayload = {
+      event: 'connected',
+      user_id: userId,
+      transport: 'sse',
+      instance_id: INSTANCE_ID,
+      latest_seq: replay.latestSeq,
+      replayed_count: replay.events.length,
+      replay_gap: replay.replayGap,
+    };
+    const connectedIdLine = replay.latestSeq > 0 ? `id: ${replay.latestSeq}\n` : '';
+    res.write(`${connectedIdLine}data: ${JSON.stringify(connectedPayload)}\n\n`);
+
+    for (const entry of replay.events) {
+      if (res.writableEnded || res.destroyed) break;
+      const ok = res.write(`id: ${entry.seq}\ndata: ${JSON.stringify(entry.payload)}\n\n`);
+      if (!ok) {
+        sseBackpressured.add(res);
+        res.once('drain', () => {
+          sseBackpressured.delete(res);
+        });
+      }
+    }
 
     const keepalive = setInterval(() => {
       if (res.writableEnded || res.destroyed) return;
@@ -459,13 +707,23 @@ export function attachWebSocket(server: HttpServer): void {
     const cookieToken = parseCookieToken(req.headers.cookie);
     const token = hasTicket ? '' : bearerToken || cookieToken;
 
+    const sinceSeq = parseSinceSeqParam(url.searchParams.get('since_seq'));
+    const clientInstanceId = url.searchParams.get('instance_id') || undefined;
+
     const earlyMessages: Array<Buffer | ArrayBuffer | Buffer[]> = [];
     let resolvedUserId: number | null = !hasTicket && isSafeSessionToken(token) ? validateSession(token) : null;
     let resolvedTokenHash = !hasTicket && token ? tokenHash(token) : '';
     let initialized = false;
 
     const handleInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
-      let data: { event?: string; chat_id?: number; message_ids?: number[]; activity?: string };
+      let data: {
+        event?: string;
+        chat_id?: number;
+        message_ids?: number[];
+        activity?: string;
+        since_seq?: number | string;
+        instance_id?: string;
+      };
       try {
         data = JSON.parse(raw.toString());
       } catch {
@@ -479,6 +737,24 @@ export function attachWebSocket(server: HttpServer): void {
       if (data.event === 'ping') {
         setPresence(userId, true);
         ws.send(JSON.stringify({ event: 'pong' }));
+      } else if (data.event === 'resume') {
+        const requestedSeq = parseSinceSeqParam(
+          data.since_seq !== undefined ? String(data.since_seq) : undefined
+        );
+        const replay = computeUserReplay(userId, requestedSeq, data.instance_id);
+        ws.send(
+          JSON.stringify({
+            event: 'resumed',
+            instance_id: INSTANCE_ID,
+            latest_seq: replay.latestSeq,
+            replayed_count: replay.events.length,
+            replay_gap: replay.replayGap,
+          })
+        );
+        for (const entry of replay.events) {
+          if (ws.readyState !== WebSocket.OPEN) break;
+          ws.send(JSON.stringify(entry.payload));
+        }
       } else if (data.event === 'typing' && data.chat_id) {
         const chatId = Number(data.chat_id);
         if (!isMemberOrAdmin(chatId)) {
@@ -564,7 +840,22 @@ export function attachWebSocket(server: HttpServer): void {
         setPresence(userId, true);
       }
 
-      ws.send(JSON.stringify({ event: 'connected', user_id: userId, transport: 'ws', instance_id: INSTANCE_ID }));
+      const replay = computeUserReplay(userId, sinceSeq, clientInstanceId);
+      ws.send(
+        JSON.stringify({
+          event: 'connected',
+          user_id: userId,
+          transport: 'ws',
+          instance_id: INSTANCE_ID,
+          latest_seq: replay.latestSeq,
+          replayed_count: replay.events.length,
+          replay_gap: replay.replayGap,
+        })
+      );
+      for (const entry of replay.events) {
+        if (ws.readyState !== WebSocket.OPEN) break;
+        ws.send(JSON.stringify(entry.payload));
+      }
       while (earlyMessages.length > 0) {
         const buffered = earlyMessages.shift();
         if (buffered !== undefined) {

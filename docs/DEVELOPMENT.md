@@ -29,7 +29,7 @@ npm run dev
 | `npm run test:coverage` | Те же тесты с покрытием |
 | `npx playwright test` | Отдельные браузерные E2E из `tests/e2e/` |
 
-Docker: `docker compose up --build`. Перед публичным развертыванием замените демонстрационные пароли и секреты, настройте постоянные тома и сетевые правила.
+Docker: перед `docker compose up --build` скопируйте `.env.example` в `.env` и задайте обязательные `POSTGRES_PASSWORD`, `KRUG_ADMIN_PASSWORD` и `KRUG_FILE_ENCRYPTION_KEY` (в Compose также включён `KRUG_REQUIRE_ENCRYPTION_KEY=1`), затем настройте постоянные тома и сетевые правила.
 
 Инструменты разработки и проверки (`@types/*`, `typescript`, `tsx`, `drizzle-kit`) находятся в `devDependencies`: обычный `npm ci` устанавливает их для разработки и CI, а Docker runtime использует `npm ci --omit=dev`. Клиентский пакет `firebase` не нужен статическому frontend; серверная Firebase Auth-интеграция использует `firebase-admin`. Версия `@firebase/database-compat` зафиксирована через `overrides` на `2.1.6`, чтобы сохранить заявленную совместимость с Node.js 22; обновляйте этот pin только после проверки движка зависимостей и Firebase Admin на Node 22.
 
