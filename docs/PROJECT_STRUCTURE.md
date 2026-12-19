@@ -1,46 +1,56 @@
-# Карта проекта
+# Структура проекта
+
+KRUG — модульный монолит на Express 5 и TypeScript с отдельным статическим PWA-клиентом и Android WebView-оболочкой. Сервер и клиент не требуют frontend bundler.
+
+## Верхний уровень
 
 | Путь | Назначение |
 |---|---|
-| `server.ts` | Точка входа HTTP-сервера, Express, WebSocket и shutdown |
-| `src/` | Серверные API, бизнес-логика, безопасность, хранение и интеграции |
-| `frontend/` | PWA-клиент на ES modules, CSS и Service Worker |
-| `android/` | Android WebView-клиент и Gradle |
-| `tests/` | Unit-, integration-, security-, performance- и E2E-тесты |
-| `docs/` | Пользовательская и техническая документация |
-| `tasks/` | Рабочие материалы и задачи |
-| `.github/workflows/` | CI и сборка Android APK |
+| `server.ts` | Сборка Express-приложения, middleware, маршруты, HTTP/WS и graceful shutdown |
+| `src/` | Серверные маршруты, бизнес-логика, безопасность, интеграции и persistence |
+| `src/db/` | Drizzle-схема, подключение PostgreSQL, миграции и репозиторий |
+| `frontend/` | PWA: HTML, CSS, ES modules, Service Worker и manifest |
+| `android/` | Android WebView-клиент, ресурсы и Gradle-конфигурация |
+| `tests/` | Node.js unit/integration/security/performance и Playwright E2E |
+| `docs/` | Пользовательская, административная и техническая документация, OpenAPI |
+| `tasks/` | План отдельных задач и сводный журнал работ |
+| `scripts/` | Дополнительные проверки, используемые командами npm |
+| `.github/workflows/` | CI и сборка/публикация Android APK |
 | `Dockerfile`, `docker-compose.yml` | Контейнеризация |
-| `KRUG_ROADMAP.md` | Технический аудит и план работ |
-| `walkthrough.md` | Исторический отчёт security review, не текущая спецификация |
+| `KRUG_ROADMAP.md` | Приоритеты и критерии дальнейшего развития |
+| `walkthrough.md` | Исторический отчёт security review; не является текущей спецификацией |
 
 ## Серверные модули
 
-- `auth.ts`, `validation.ts` — аутентификация, сессии, CSRF и проверка данных.
-- `users.ts` — профили и административные операции.
-- `chat.ts`, `chatService.ts`, `messageRoutes.ts`, `discoveryRoutes.ts`, `polls.ts` — чаты, сообщения, поиск, приглашения и опросы.
-- `ws.ts` — WebSocket/SSE.
-- `files.ts`, `storage.ts`, `cryptoKeys.ts` — вложения, хранение и ключи.
-- `store.ts`, `backup.ts`, `db/` — состояние, резервные копии и PostgreSQL.
-- `redis.ts`, `cache.ts` — кэширование и Redis.
-- `oauth.ts`, `lib/` — внешняя аутентификация и Firebase Admin.
-- `graphql.ts` — GraphQL endpoint.
-- `proxy.ts`, `linkPreview.ts`, `webhooks.ts` — сетевые границы и исходящие запросы.
-- `push.ts`, `mailer.ts`, `logging.ts` — уведомления, почта, аудит и метрики.
+| Область | Основные файлы |
+|---|---|
+| Запуск и HTTP | `server.ts` |
+| Аутентификация и сессии | `src/auth.ts`, `src/validation.ts`, `src/rbac.ts` |
+| Чаты и сообщения | `src/chat.ts`, `src/chatService.ts`, `src/messageRoutes.ts`, `src/discoveryRoutes.ts` |
+| Задачи и пространства | `src/tasks.ts`, `src/workspaces.ts` |
+| Realtime | `src/ws.ts`, `src/redis.ts` |
+| Файлы и криптография | `src/files.ts`, `src/storage.ts`, `src/cryptoKeys.ts`, `src/backup.ts` |
+| База данных | `src/db/index.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/db/repository.ts` |
+| Интеграции и уведомления | `src/oauth.ts`, `src/push.ts`, `src/mailer.ts`, `src/webhooks.ts`, `src/lib/` |
+| Служебные функции | `src/cache.ts`, `src/logging.ts`, `src/proxy.ts`, `src/linkPreview.ts`, `src/graphql.ts`, `src/scheduledMessages.ts` |
 
 ## Клиентские модули
 
-- `index.html`, `styles.css` — разметка и оформление.
-- `app.js` — основной контроллер приложения.
-- `api.js`, `realtime.js` — HTTP API и события реального времени.
-- `ui.js`, `icons.js`, `format.js` — общие UI- и вспомогательные функции.
-- `modals.js`, `polls.js`, `voice.js` — модальные сценарии, опросы и голосовые сообщения.
-- `pwa.js` — установка PWA, Safari-инструкция для iOS и регистрация Service Worker.
-- `offline.js` — очередь сообщений при потере сети и повторная отправка после восстановления соединения.
-- `chat-list.js` — отрисовка списка чатов, папок, статусов, черновиков и закрепления.
-- `message-window.js` — окно сообщений, виртуализация истории, разделители дат/непрочитанного и кнопки навигации по истории.
-- `sw.js`, `manifest.json`, иконки — PWA и офлайн-оболочка.
+Клиент загружается как нативные ES modules из `frontend/index.html`.
 
-## Важное правило очистки
+- **Точка сборки UI:** `app.js`, `state.js`, `ui.js`, `icons.js`.
+- **Чаты и сообщения:** `chat-header.js`, `chat-list.js`, `feed.js`, `message-window.js`, `message-item.js`, `composer.js`.
+- **Форматирование:** `format.js`, `format-chats.js`, `format-markdown.js`, `format-storage.js`.
+- **Диалоги:** `modals.js` и каталог `modals/` с предметными модулями.
+- **Транспорт и offline:** `api.js`, `realtime.js`, `realtime-events.js`, `offline.js`.
+- **PWA и медиа:** `pwa.js`, `sw.js`, `manifest.json`, `voice.js`, `lightbox.js`, `polls.js`.
 
-Отсутствие прямого импорта не доказывает, что файл не используется. Проверяйте динамические импорты, регистрации маршрутов, Service Worker assets, Android manifest/resources, Docker context, GitHub Actions, документационные ссылки и внешние URL. Удаляйте файл только после проверки всех типов ссылок и прохождения CI.
+## Что не является исходниками
+
+- `node_modules/`, `coverage/`, `test-results/`, `playwright-report/`, `data/` и `logs/` — генерируемые или runtime-каталоги; они не должны попадать в Git.
+- `android/**/build/`, `android/.gradle/` и `android/local.properties` — локальные артефакты Android build.
+- `package-lock.json` — обязательный lockfile npm; его нельзя удалять или редактировать вручную без последующей проверки `npm ci`.
+
+## Правило удаления и перемещения
+
+Отсутствие прямого импорта не доказывает, что файл не используется. До удаления проверьте статические и динамические импорты, регистрации маршрутов, HTML-ссылки, Service Worker precache, manifest, Android manifest/resources, Docker build context, GitHub Actions, тесты и ссылки в документации. После перемещения обновите все ссылки и запустите полный CI.
