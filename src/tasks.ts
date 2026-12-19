@@ -53,7 +53,16 @@ function getChatTaskList(chatId: number) {
 function normalizeDueDate(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const s = String(raw).trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return null;
+
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  if (day > daysInMonth) return null;
   return s;
 }
 
