@@ -111,6 +111,13 @@ describe('P3-5: In-Chat Tasks & Checklists', () => {
     });
     assert.equal(invalidUpdate.status, 400);
 
+    // Keep the original task-count assertions isolated from this date-validation case.
+    const deleteLeapYearTask = await req(`/chats/${chatId}/tasks/${leapYearTask.data.task.id}`, {
+      method: 'DELETE',
+      token: alice.token,
+    });
+    assert.equal(deleteLeapYearTask.status, 200);
+
     // Valid tasks created
     const t1 = await req(`/chats/${chatId}/tasks`, {
       method: 'POST',
