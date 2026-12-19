@@ -1,0 +1,226 @@
+import { Router, type Response } from 'express';
+import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
+import { schedulePersistenceFlush } from './backup.ts';
+import { canPostInChat, ensureChatMemberAsync, getChatRole, isSystemAdmin } from './chatService.ts';
+import { logAction } from './logging.ts';
+import { canModerateMessages } from './rbac.ts';
+import { db, isChatMember, nowIso, type ChatTaskRecord } from './store.ts';
+import { broadcastChat } from './ws.ts';
+
+export const tasksRouter = Router();
+
+const MAX_TASK_TITLE_LENGTH = 240;
+
+function formatUserLabel(userId: number | null): string | null {
+  if (!userId) return null;
+  const u = db.users.get(userId);
+  return u ? u.display_name || u.username : `#${userId}`;
+}
+
+function enrichTask(t: ChatTaskRecord) {
+  return {
+    ...t,
+    created_by_name: formatUserLabel(t.created_by),
+    assignee_name: formatUserLabel(t.assignee_id),
+    completed_by_name: formatUserLabel(t.completed_by),
+  };
+}
+
+function getChatTaskList(chatId: number) {
+  const ids = db.tasksByChat.get(chatId);
+  const raw: ChatTaskRecord[] = [];
+  if (ids) {
+    for (const id of ids) {
+      const rec = db.chatTasks.get(id);
+      if (rec) raw.push(rec);
+    }
+  }
+  raw.sort((a, b) => {
+    if (a.is_done !== b.is_done) return a.is_done - b.is_done;
+    return b.id - a.id;
+  });
+  const done = raw.reduce((acc, t) => acc + (t.is_done ? 1 : 0), 0);
+  return {
+    tasks: raw.map(enrichTask),
+    stats: {
+      total: raw.length,
+      done,
+      open: raw.length - done,
+    },
+  };
+}
+
+function normalizeDueDate(raw: unknown): string | null {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const s = String(raw).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
+  return s;
+}
+
+tasksRouter.get('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
+  res.json(getChatTaskList(chatId));
+});
+
+tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const chat = db.chats.get(chatId);
+  if (!chat) {
+    res.status(404).json({ detail: 'Чат не найден' });
+    return;
+  }
+  if (!canPostInChat(chat, userId)) {
+    res.status(403).json({ detail: 'В канале задачи могут создавать только администраторы' });
+    return;
+  }
+
+  const title = sanitizeText(String(req.body?.title || '').trim());
+  if (!title) {
+    res.status(400).json({ detail: 'Название задачи не может быть пустым' });
+    return;
+  }
+  if (title.length > MAX_TASK_TITLE_LENGTH) {
+    res.status(400).json({ detail: `Максимум ${MAX_TASK_TITLE_LENGTH} символов` });
+    return;
+  }
+
+  const rawAssignee = req.body?.assignee_id !== undefined && req.body?.assignee_id !== '' && req.body?.assignee_id !== null
+    ? Number(req.body.assignee_id)
+    : null;
+  if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !isChatMember(chatId, rawAssignee))) {
+    res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+    return;
+  }
+
+  const rawDue = req.body?.due_date;
+  const dueDate = normalizeDueDate(rawDue);
+  if (rawDue !== undefined && rawDue !== null && rawDue !== '' && dueDate === null) {
+    res.status(400).json({ detail: 'Формат даты: YYYY-MM-DD' });
+    return;
+  }
+
+  const now = nowIso();
+  const id = ++db.seq.task;
+  const task: ChatTaskRecord = {
+    id,
+    chat_id: chatId,
+    title,
+    is_done: 0,
+    created_by: userId,
+    assignee_id: rawAssignee,
+    due_date: dueDate,
+    created_at: now,
+    updated_at: now,
+    completed_by: null,
+    completed_at: null,
+  };
+  db.chatTasks.set(id, task);
+  let set = db.tasksByChat.get(chatId);
+  if (!set) {
+    set = new Set<number>();
+    db.tasksByChat.set(chatId, set);
+  }
+  set.add(id);
+
+  const summary = getChatTaskList(chatId);
+  broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
+  schedulePersistenceFlush();
+  logAction(userId, 'task_created', `chat_id=${chatId} task_id=${id}`, getClientIp(req));
+  res.json({ task: enrichTask(task), stats: summary.stats });
+});
+
+tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const taskId = Number(req.params.task_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const task = db.chatTasks.get(taskId);
+  if (!task || task.chat_id !== chatId) {
+    res.status(404).json({ detail: 'Задача не найдена' });
+    return;
+  }
+
+  if (req.body?.title !== undefined) {
+    const nextTitle = sanitizeText(String(req.body.title || '').trim());
+    if (!nextTitle) {
+      res.status(400).json({ detail: 'Название задачи не может быть пустым' });
+      return;
+    }
+    if (nextTitle.length > MAX_TASK_TITLE_LENGTH) {
+      res.status(400).json({ detail: `Максимум ${MAX_TASK_TITLE_LENGTH} символов` });
+      return;
+    }
+    task.title = nextTitle;
+  }
+
+  if (req.body?.assignee_id !== undefined) {
+    const rawAssignee = req.body.assignee_id !== '' && req.body.assignee_id !== null ? Number(req.body.assignee_id) : null;
+    if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !isChatMember(chatId, rawAssignee))) {
+      res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+      return;
+    }
+    task.assignee_id = rawAssignee;
+  }
+
+  if (req.body?.due_date !== undefined) {
+    const dueDate = normalizeDueDate(req.body.due_date);
+    if (req.body.due_date !== null && req.body.due_date !== '' && dueDate === null) {
+      res.status(400).json({ detail: 'Формат даты: YYYY-MM-DD' });
+      return;
+    }
+    task.due_date = dueDate;
+  }
+
+  const now = nowIso();
+  if (req.body?.is_done !== undefined) {
+    const nextDone = Boolean(Number(req.body.is_done) || req.body.is_done === true) ? 1 : 0;
+    task.is_done = nextDone;
+    task.completed_by = nextDone ? userId : null;
+    task.completed_at = nextDone ? now : null;
+  }
+  task.updated_at = now;
+
+  const summary = getChatTaskList(chatId);
+  broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
+  schedulePersistenceFlush();
+  res.json({ task: enrichTask(task), stats: summary.stats });
+});
+
+tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const taskId = Number(req.params.task_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  const task = db.chatTasks.get(taskId);
+  if (!task || task.chat_id !== chatId) {
+    res.status(404).json({ detail: 'Задача не найдена' });
+    return;
+  }
+
+  const role = getChatRole(chatId, userId);
+  const canDelete =
+    task.created_by === userId ||
+    role === 'owner' ||
+    role === 'admin' ||
+    isSystemAdmin(userId) ||
+    canModerateMessages(userId);
+  if (!canDelete) {
+    res.status(403).json({ detail: 'Нет прав на удаление задачи' });
+    return;
+  }
+
+  db.chatTasks.delete(taskId);
+  db.tasksByChat.get(chatId)?.delete(taskId);
+
+  const summary = getChatTaskList(chatId);
+  broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
+  schedulePersistenceFlush();
+  logAction(userId, 'task_deleted', `chat_id=${chatId} task_id=${taskId}`, getClientIp(req));
+  res.json({ message: 'Задача удалена', stats: summary.stats });
+});

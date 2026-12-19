@@ -232,6 +232,47 @@ export interface ScheduledMessageRecord {
   updated_at: string;
 }
 
+export interface ChatTaskRecord {
+  id: number;
+  chat_id: number;
+  title: string;
+  is_done: number;
+  created_by: number;
+  assignee_id: number | null;
+  due_date: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_by: number | null;
+  completed_at: string | null;
+}
+
+export type WorkspaceRole = 'owner' | 'admin' | 'member';
+
+export interface WorkspaceRecord {
+  id: number;
+  name: string;
+  description: string | null;
+  color: string;
+  owner_id: number;
+  invite_code: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WorkspaceMemberRecord {
+  workspace_id: number;
+  user_id: number;
+  role: WorkspaceRole;
+  joined_at: string;
+}
+
+export interface WorkspaceChatRecord {
+  workspace_id: number;
+  chat_id: number;
+  added_by: number;
+  added_at: string;
+}
+
 export const db = {
   users: new Map<number, UserRecord>(),
   usersByUsername: new Map<string, number>(),
@@ -273,6 +314,14 @@ export const db = {
   webhooks: new Map<number, WebhookRecord>(),
   webhookDeliveries: [] as WebhookDeliveryRecord[],
   scheduledMessages: new Map<number, ScheduledMessageRecord>(),
+  chatTasks: new Map<number, ChatTaskRecord>(),
+  tasksByChat: new Map<number, Set<number>>(),
+  workspaces: new Map<number, WorkspaceRecord>(),
+  workspacesByInvite: new Map<string, number>(),
+  workspaceMembers: new Map<number, Map<number, WorkspaceMemberRecord>>(),
+  workspacesByUser: new Map<number, Set<number>>(),
+  workspaceChats: new Map<number, Map<number, WorkspaceChatRecord>>(),
+  workspacesByChat: new Map<number, Set<number>>(),
   activeMessagesCount: 0,
   seq: {
     user: 0,
@@ -288,6 +337,8 @@ export const db = {
     webhook: 0,
     webhookDelivery: 0,
     scheduledMessage: 0,
+    task: 0,
+    workspace: 0,
   },
 };
 
@@ -923,6 +974,41 @@ export function rebuildIndexes(): void {
       list.push(entry);
     }
   }
+  db.tasksByChat.clear();
+  for (const t of db.chatTasks.values()) {
+    let set = db.tasksByChat.get(t.chat_id);
+    if (!set) {
+      set = new Set<number>();
+      db.tasksByChat.set(t.chat_id, set);
+    }
+    set.add(t.id);
+  }
+  db.workspacesByInvite.clear();
+  for (const ws of db.workspaces.values()) {
+    if (ws.invite_code) db.workspacesByInvite.set(ws.invite_code, ws.id);
+  }
+  db.workspacesByUser.clear();
+  for (const [wsId, membersMap] of db.workspaceMembers.entries()) {
+    for (const userId of membersMap.keys()) {
+      let uSet = db.workspacesByUser.get(userId);
+      if (!uSet) {
+        uSet = new Set<number>();
+        db.workspacesByUser.set(userId, uSet);
+      }
+      uSet.add(wsId);
+    }
+  }
+  db.workspacesByChat.clear();
+  for (const [wsId, chatsMap] of db.workspaceChats.entries()) {
+    for (const chatId of chatsMap.keys()) {
+      let cSet = db.workspacesByChat.get(chatId);
+      if (!cSet) {
+        cSet = new Set<number>();
+        db.workspacesByChat.set(chatId, cSet);
+      }
+      cSet.add(wsId);
+    }
+  }
 }
 
 export function resetStore(): void {
@@ -967,6 +1053,14 @@ export function resetStore(): void {
   db.webhooks.clear();
   db.webhookDeliveries.length = 0;
   db.scheduledMessages.clear();
+  db.chatTasks.clear();
+  db.tasksByChat.clear();
+  db.workspaces.clear();
+  db.workspacesByInvite.clear();
+  db.workspaceMembers.clear();
+  db.workspacesByUser.clear();
+  db.workspaceChats.clear();
+  db.workspacesByChat.clear();
   db.seq = {
     user: 0,
     session: 0,
@@ -981,5 +1075,7 @@ export function resetStore(): void {
     webhook: 0,
     webhookDelivery: 0,
     scheduledMessage: 0,
+    task: 0,
+    workspace: 0,
   };
 }

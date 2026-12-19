@@ -237,7 +237,7 @@ describe('Block 9: Streaming File Encryption/Rotation, Direct SQL Helpers, ES AP
     assert.ok(swContent.includes("'/api.js'"));
     assert.ok(swContent.includes("'/styles.css'"));
     assert.ok(swContent.includes("'/modals.js'"));
-    assert.match(swContent, /krug-shell-v(?:1\d+|[4-9]\d*)/);
+    assert.match(swContent, /krug-shell-v(?:[1-9]\d+|[4-9])/);
   });
 
   it('exposes optional direct SQL query helpers, aligned Drizzle schema columns, and Playwright + Docker CI jobs', async () => {

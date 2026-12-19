@@ -145,6 +145,6 @@ describe('P3-4: Granular RBAC & Active Sessions Console', () => {
     assert.ok(adminJs.includes('Сбросить сессии'));
 
     const sw = fs.readFileSync(path.join(process.cwd(), 'frontend', 'sw.js'), 'utf8');
-    assert.match(sw, /const CACHE_NAME = 'krug-shell-v19'/);
+    assert.match(sw, /const CACHE_NAME = 'krug-shell-v(19|[2-9]\d)'/);
   });
 });

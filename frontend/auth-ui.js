@@ -57,6 +57,9 @@ export function createAuthController({
     state.currentChatId = null;
     state.currentChatInfo = null;
     state.chats = [];
+    state.workspaces = [];
+    state.activeWorkspaceId = null;
+    if (typeof actions.renderWorkspaceSelect === 'function') actions.renderWorkspaceSelect();
     state.activeFolder = 'all';
     state.showArchived = 0;
     state.replyToMsg = null;
@@ -138,7 +141,11 @@ export function createAuthController({
       showApp();
       offline.refresh();
       realtime.connect();
-      await Promise.all([actions.loadChats(), actions.loadNotifications()]);
+      await Promise.all([
+        actions.loadChats(),
+        actions.loadNotifications(),
+        typeof actions.loadWorkspaces === 'function' ? actions.loadWorkspaces() : Promise.resolve(),
+      ]);
       if (!state.currentChatId && state.chats.length === 0) {
         actions.renderEmptyState('no-chat');
       }

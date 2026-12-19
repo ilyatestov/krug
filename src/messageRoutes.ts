@@ -19,6 +19,7 @@ import { logAction } from './logging.ts';
 import { createPollRouter } from './polls.ts';
 import { canModerateMessages } from './rbac.ts';
 import { scheduledMessageRouter } from './scheduledMessages.ts';
+import { tasksRouter } from './tasks.ts';
 import {
   db,
   getChatMember,
@@ -49,6 +50,7 @@ import {
 
 export const messageRouter = Router();
 messageRouter.use(scheduledMessageRouter);
+messageRouter.use(tasksRouter);
 
 messageRouter.post('/:chat_id/messages', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);

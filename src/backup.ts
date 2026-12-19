@@ -87,6 +87,10 @@ export interface StoreSnapshot {
   pushSubscriptions?: PushSubscriptionRecord[];
   sealed_secrets?: EncryptedPayloadEnvelope;
   scheduledMessages?: Array<[number, ReturnType<typeof db.scheduledMessages.get>]>;
+  chatTasks?: Array<[number, ReturnType<typeof db.chatTasks.get>]>;
+  workspaces?: Array<[number, ReturnType<typeof db.workspaces.get>]>;
+  workspaceMembers?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceMembers.get>> extends Map<number, infer M> ? M : never>]>;
+  workspaceChats?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceChats.get>> extends Map<number, infer C> ? C : never>]>;
   auditLog: typeof db.auditLog;
   seq: typeof db.seq;
 }
@@ -225,6 +229,16 @@ function sealSnapshotComponents(files: Array<[number, SerializedFileRecord]>): S
     pushSubscriptions: redactedPush,
     sealed_secrets: sealedEnvelope,
     scheduledMessages: Array.from(db.scheduledMessages.entries()),
+    chatTasks: Array.from(db.chatTasks.entries()),
+    workspaces: Array.from(db.workspaces.entries()),
+    workspaceMembers: Array.from(db.workspaceMembers.entries()).map(([wsId, map]) => [
+      wsId,
+      Array.from(map.values()),
+    ]),
+    workspaceChats: Array.from(db.workspaceChats.entries()).map(([wsId, map]) => [
+      wsId,
+      Array.from(map.values()),
+    ]),
     auditLog: [...db.auditLog],
     seq: { ...db.seq },
   };
@@ -478,6 +492,36 @@ export function restoreStoreSnapshot(raw: unknown): {
       if (sm) db.scheduledMessages.set(id, { ...sm });
     }
   }
+  if (Array.isArray(snap.chatTasks)) {
+    for (const [id, task] of snap.chatTasks) {
+      if (task) db.chatTasks.set(id, { ...task });
+    }
+  }
+  if (Array.isArray(snap.workspaces)) {
+    for (const [id, ws] of snap.workspaces) {
+      if (ws) db.workspaces.set(id, { ...ws });
+    }
+  }
+  if (Array.isArray(snap.workspaceMembers)) {
+    for (const [wsId, membersList] of snap.workspaceMembers) {
+      if (!Array.isArray(membersList)) continue;
+      const map = new Map<number, (typeof membersList)[number]>();
+      for (const m of membersList) {
+        if (m && Number.isInteger(m.user_id)) map.set(m.user_id, { ...m });
+      }
+      db.workspaceMembers.set(Number(wsId), map);
+    }
+  }
+  if (Array.isArray(snap.workspaceChats)) {
+    for (const [wsId, chatsList] of snap.workspaceChats) {
+      if (!Array.isArray(chatsList)) continue;
+      const map = new Map<number, (typeof chatsList)[number]>();
+      for (const wc of chatsList) {
+        if (wc && Number.isInteger(wc.chat_id)) map.set(wc.chat_id, { ...wc });
+      }
+      db.workspaceChats.set(Number(wsId), map);
+    }
+  }
   if (Array.isArray(snap.auditLog)) {
     db.auditLog.push(...snap.auditLog);
   }
@@ -495,6 +539,8 @@ export function restoreStoreSnapshot(raw: unknown): {
     webhook: Number(snap.seq.webhook || 0),
     webhookDelivery: Number(snap.seq.webhookDelivery || 0),
     scheduledMessage: Number((snap.seq as { scheduledMessage?: number }).scheduledMessage || 0),
+    task: Number((snap.seq as { task?: number }).task || 0),
+    workspace: Number((snap.seq as { workspace?: number }).workspace || 0),
   };
   rebuildIndexes();
 

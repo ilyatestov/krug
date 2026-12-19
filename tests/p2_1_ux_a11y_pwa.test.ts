@@ -9,7 +9,7 @@ const FRONTEND_DIR = path.join(ROOT, 'frontend');
 describe('P2-1: UX, Accessibility & Graceful SW Update', () => {
   it('UX-03: sw.js bumps cache to v15+, caches /ui, and defers skipWaiting to message', () => {
     const sw = fs.readFileSync(path.join(FRONTEND_DIR, 'sw.js'), 'utf8');
-    assert.match(sw, /const CACHE_NAME = 'krug-shell-v1[5-9]'/);
+    assert.match(sw, /const CACHE_NAME = 'krug-shell-v(1[5-9]|[2-9]\d)'/);
     assert.ok(sw.includes("'/ui'"), 'SHELL_ASSETS should include /ui');
 
     const installStart = sw.indexOf("addEventListener('install'");

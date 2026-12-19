@@ -40,6 +40,7 @@ import {
 import { pushRouter } from './src/push.ts';
 import { usersRouter } from './src/users.ts';
 import { dispatchWebhook, webhooksRouter } from './src/webhooks.ts';
+import { workspacesRouter } from './src/workspaces.ts';
 import {
   attachSseRoutes,
   attachWebSocket,
@@ -158,6 +159,7 @@ export function createApp() {
       '/metrics',
       '/files',
       '/push',
+      '/workspaces',
     ],
     (_req: Request, res: Response, next: NextFunction) => {
       if (!res.getHeader('Cache-Control')) {
@@ -176,6 +178,7 @@ export function createApp() {
   app.use('/search', searchRouter);
   app.use('/files', filesRouter);
   app.use('/webhooks', webhooksRouter);
+  app.use('/workspaces', workspacesRouter);
   app.use('/graphql', graphqlRouter);
   app.use(pushRouter);
   app.use(usersRouter);

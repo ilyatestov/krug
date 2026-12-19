@@ -2866,19 +2866,321 @@ body.compact-feed .chat-item .avatar {
   color: var(--muted);
 }
 
+.tasks-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.tasks-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.tasks-progress-label {
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.tasks-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.tasks-progress-bar {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.tasks-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.tasks-create-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.tasks-create-meta select,
+.tasks-create-meta input[type="date"] {
+  flex: 1 1 130px;
+  min-width: 0;
+}
+
+.tasks-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.tasks-filter-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.tasks-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.task-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.task-check-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.task-checkbox {
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.task-text-wrap {
+  min-width: 0;
+  flex: 1;
+}
+
+.task-title {
+  font-size: 0.9rem;
+  line-height: 1.38;
+  word-break: break-word;
+}
+
+.task-item.is-done .task-title {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.task-meta {
+  font-size: 0.76rem;
+  margin-top: 0.15rem;
+}
+
+.tasks-empty-hint {
+  font-size: 0.85rem;
+  padding: 0.4rem 0;
+}
+
+.workspace-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+
+#workspaceSelect {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 34px;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.82rem;
+  border-radius: 8px;
+}
+
+.ws-modal-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.ws-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+.ws-row-btn {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+
+.ws-row-btn.active,
+.ws-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.ws-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.ws-card-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ws-color-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.ws-card-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ws-card-name {
+  font-weight: 600;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-card-meta {
+  font-size: 0.76rem;
+}
+
+.ws-section-form,
+.ws-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+}
+
+.ws-join-form,
+.ws-inline-form {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.ws-join-form input,
+.ws-inline-form input,
+.ws-inline-form select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ws-colors-row {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.ws-color-pick {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 2px solid transparent;
+}
+
+.ws-color-pick.active {
+  border-color: var(--text);
+  box-shadow: 0 0 0 2px var(--panel) inset;
+}
+
+.ws-detail-top,
+.ws-invite-row,
+.ws-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.ws-detail-header {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.ws-invite-code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-delete-btn {
+  align-self: flex-start;
+  margin-top: 0.25rem;
+}
+
+.ws-empty-hint {
+  font-size: 0.85rem;
+  padding: 0.35rem 0;
+}
+
 @media (max-width: 720px) {
+  #tasksBtn,
   #scheduleBtn,
+  #workspaceManageBtn,
   .voice-speed-btn,
   .msg-thread-btn,
   .thread-reply-del,
+  .task-del-btn,
   .admin-role-select {
     min-width: 44px;
     min-height: 44px;
   }
-  .thread-composer button[type="submit"] {
+  #workspaceSelect {
+    min-height: 44px;
+  }
+  .thread-composer button[type="submit"],
+  #taskSubmitBtn,
+  #wsCreateSubmitBtn,
+  #wsJoinSubmitBtn {
     width: 100%;
     justify-content: center;
     min-height: 44px;
+  }
+  .ws-join-form {
+    flex-direction: column;
+    align-items: stretch;
   }
   .search-bar-filters select,
   .search-bar-filters input[type="date"] {

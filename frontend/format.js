@@ -39,6 +39,7 @@ export {
   extractActiveMention,
   extractInviteTokenFromSearch,
   filterChatsByFolder,
+  filterChatsByWorkspace,
   filterChatsLocally,
   filterUnreadChats,
   formatDayLabel,

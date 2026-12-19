@@ -179,6 +179,28 @@ export function createRealtimeEventHandler({
         if (msg.reply) state.activeThread.appendReply(msg.reply);
         state.activeThread.updateCount(nextCount);
       }
+    } else if (msg.event === 'tasks_updated' && msg.chat_id === state.currentChatId) {
+      if (
+        state.activeTasks &&
+        state.activeTasks.chatId === msg.chat_id &&
+        typeof state.activeTasks.isOpen === 'function' &&
+        state.activeTasks.isOpen() &&
+        typeof state.activeTasks.refresh === 'function'
+      ) {
+        void state.activeTasks.refresh();
+      }
+    } else if (msg.event === 'workspaces_updated') {
+      if (typeof actions.loadWorkspaces === 'function') {
+        void actions.loadWorkspaces();
+      }
+      if (
+        state.activeWorkspaceModal &&
+        typeof state.activeWorkspaceModal.isOpen === 'function' &&
+        state.activeWorkspaceModal.isOpen() &&
+        typeof state.activeWorkspaceModal.refresh === 'function'
+      ) {
+        void state.activeWorkspaceModal.refresh();
+      }
     } else if (
       (msg.event === 'message_deleted' ||
         msg.event === 'messages_deleted' ||

@@ -143,7 +143,7 @@ describe('P3-3: Message Threads (Discussions)', () => {
 
     const sw = fs.readFileSync(path.join(process.cwd(), 'frontend', 'sw.js'), 'utf8');
     assert.ok(sw.includes("'/modals/thread-modals.js'"));
-    assert.match(sw, /const CACHE_NAME = 'krug-shell-v1[8-9]'/);
+    assert.match(sw, /const CACHE_NAME = 'krug-shell-v(1[8-9]|[2-9]\d)'/);
 
     const css = fs.readFileSync(path.join(process.cwd(), 'frontend', 'styles.css'), 'utf8');
     assert.ok(css.includes('.msg-thread-btn'));

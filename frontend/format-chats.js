@@ -351,6 +351,19 @@ export function filterChatsByFolder(items, folder = 'all') {
   return active;
 }
 
+export function filterChatsByWorkspace(items, workspaceId, workspaces) {
+  const list = Array.isArray(items) ? items : [];
+  const targetId = Number(workspaceId);
+  if (!Number.isInteger(targetId) || targetId <= 0) return list;
+  const ws = (Array.isArray(workspaces) ? workspaces : []).find((w) => Number(w?.id) === targetId);
+  if (!ws) return list;
+  const chatIdSet = new Set(Array.isArray(ws.chat_ids) ? ws.chat_ids.map(Number) : []);
+  return list.filter((item) => {
+    const c = item?.chat || item;
+    return c && chatIdSet.has(Number(c.id));
+  });
+}
+
 export function countFolderUnread(items) {
   const list = Array.isArray(items) ? items : [];
   const res = { all: 0, direct: 0, group: 0, channel: 0, unread: 0 };

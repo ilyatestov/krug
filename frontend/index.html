@@ -101,6 +101,12 @@
         <span class="saved-quick-left" id="savedQuickLabel">Избранное</span>
         <span class="muted-text">Заметки</span>
       </button>
+      <div id="workspaceBar" class="workspace-bar">
+        <select id="workspaceSelect" aria-label="Рабочее пространство">
+          <option value="">Все пространства</option>
+        </select>
+        <button id="workspaceManageBtn" type="button" class="secondary sm icon-btn" title="Управление рабочими пространствами" aria-label="Управление рабочими пространствами"></button>
+      </div>
     </div>
     <div id="chatlist"></div>
     <nav id="sidebarNav" aria-label="Основная навигация">
@@ -209,6 +215,7 @@
         </div>
         <div class="format-toolbar-right">
           <span class="composer-hint">Enter — отправить · Shift+Enter — перенос · Ctrl+V — фото</span>
+          <button id="tasksBtn" type="button" class="secondary sm icon-btn" title="Задачи и чек-лист чата" aria-label="Задачи и чек-лист чата"></button>
           <button id="scheduleBtn" type="button" class="secondary sm icon-btn" title="Отложенные сообщения" aria-label="Отложенные сообщения"></button>
         </div>
       </div>

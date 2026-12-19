@@ -11,6 +11,8 @@ export function createAppState(searchStr = '') {
     currentChatId: null,
     currentChatInfo: null,
     chats: [],
+    workspaces: [],
+    activeWorkspaceId: null,
     activeFolder: 'all',
     showArchived: 0,
     replyToMsg: null,
@@ -63,6 +65,7 @@ export function getDomRefs(doc = document) {
     attachBtn: $('attachBtn'),
     emojiBtn: $('emojiBtn'),
     pollBtn: $('pollBtn'),
+    tasksBtn: $('tasksBtn'),
     scheduleBtn: $('scheduleBtn'),
     voiceBtn: $('voiceBtn'),
     sendBtn: $('sendBtn'),
@@ -107,6 +110,8 @@ export function getDomRefs(doc = document) {
     globalSearchBtn: $('globalSearchBtn'),
     savedChatBtn: $('savedChatBtn'),
     savedQuickLabel: $('savedQuickLabel'),
+    workspaceSelect: $('workspaceSelect'),
+    workspaceManageBtn: $('workspaceManageBtn'),
     folderTabButtons: Array.from(doc.querySelectorAll('#sidebarTabs .folder-tab')),
     tabFolderUnread: $('tabFolderUnread'),
     chatHeaderLeft: doc.querySelector('.chat-header-left'),
@@ -162,6 +167,7 @@ export function initStaticIcons(dom) {
   if (dom.chatSearchWrap) dom.chatSearchWrap.prepend(createIcon('search', 15));
   if (dom.globalSearchBtn) setButtonIcon(dom.globalSearchBtn, 'search', '', 16);
   if (dom.savedQuickLabel) dom.savedQuickLabel.prepend(createIcon('bookmark', 15));
+  if (dom.workspaceManageBtn) setButtonIcon(dom.workspaceManageBtn, 'grid', '', 15);
   if (dom.mobileBackBtn) setButtonIcon(dom.mobileBackBtn, 'chevronLeft', 'Чаты', 15);
   if (dom.sidebarToggleBtn) setButtonIcon(dom.sidebarToggleBtn, 'panelLeft', '', 16);
   if (dom.sharedMediaBtn) setButtonIcon(dom.sharedMediaBtn, 'layers', '', 16);
@@ -173,6 +179,7 @@ export function initStaticIcons(dom) {
   if (dom.attachBtn) setButtonIcon(dom.attachBtn, 'paperclip', '', 18);
   if (dom.emojiBtn) setButtonIcon(dom.emojiBtn, 'smile', '', 18);
   if (dom.pollBtn) setButtonIcon(dom.pollBtn, 'poll', '', 18);
+  if (dom.tasksBtn) setButtonIcon(dom.tasksBtn, 'checkSquare', '', 16);
   if (dom.scheduleBtn) setButtonIcon(dom.scheduleBtn, 'clock', '', 16);
   if (dom.voiceBtn) setButtonIcon(dom.voiceBtn, 'mic', '', 18);
   if (dom.sendBtn) setButtonIcon(dom.sendBtn, 'send', '', 18);

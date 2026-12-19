@@ -24,3 +24,9 @@ export {
 } from './modals/media-modals.js';
 export { openScheduledMessagesModal } from './modals/scheduled-modals.js';
 export { formatThreadReplyCount, openThreadModal } from './modals/thread-modals.js';
+export { formatTaskProgress, openChatTasksModal } from './modals/task-modals.js';
+export {
+  formatWorkspaceCount,
+  openWorkspacesModal,
+  WORKSPACE_COLORS,
+} from './modals/workspace-modals.js';

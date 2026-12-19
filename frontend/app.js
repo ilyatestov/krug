@@ -6,6 +6,7 @@ import {
 import {
   enqueueOfflineMessage,
   filterChatsByFolder,
+  filterChatsByWorkspace,
   getAdjacentChatId,
   getFilePreviewKind,
   readChatDraft,
@@ -17,8 +18,10 @@ import { setButtonIcon } from './icons.js';
 import {
   createAvatarElement,
   openAdminModal,
+  openChatTasksModal,
   openHelpModal,
   openProfileModal,
+  openWorkspacesModal,
 } from './modals.js';
 import { createChatListRenderer } from './chat-list.js';
 import { createOfflineQueueController } from './offline.js';
@@ -159,12 +162,15 @@ const renderChatList = createChatListRenderer({
   getChats: () => state.chats,
   getActiveFolder: () => state.activeFolder,
   getShowArchived: () => state.showArchived,
+  getActiveWorkspaceId: () => state.activeWorkspaceId,
+  getWorkspaces: () => state.workspaces,
   getCurrentChatId: () => state.currentChatId,
   getCurrentUser: () => state.currentUser,
   localStorageRef: localStorage,
   renderMetrics: state.renderMetrics,
   syncDocumentTitleAndUnreadTab: () => actions.syncDocumentTitleAndUnreadTab(),
   filterChatsByFolder,
+  filterChatsByWorkspace,
   createAvatarElement,
   fetchAvatarUrl: media.fetchAvatarUrl,
   localizeChatKind,
@@ -281,7 +287,48 @@ Object.assign(actions, {
   openLightbox: lightbox.openLightbox,
   openLightboxForMessage: lightbox.openLightboxForMessage,
   clearSession: auth.clearSession,
+  renderWorkspaceSelect: () => renderWorkspaceSelect(),
+  loadWorkspaces: () => loadWorkspaces(),
 });
+
+function renderWorkspaceSelect() {
+  if (!dom.workspaceSelect) return;
+  dom.workspaceSelect.innerHTML = '';
+  const allOpt = document.createElement('option');
+  allOpt.value = '';
+  allOpt.textContent = 'Все пространства';
+  dom.workspaceSelect.appendChild(allOpt);
+  for (const ws of state.workspaces || []) {
+    const opt = document.createElement('option');
+    opt.value = String(ws.id);
+    opt.textContent = `${ws.name} (${ws.chat_count || 0})`;
+    dom.workspaceSelect.appendChild(opt);
+  }
+  dom.workspaceSelect.value = state.activeWorkspaceId ? String(state.activeWorkspaceId) : '';
+}
+
+function selectWorkspace(nextWorkspaceId) {
+  const parsed = nextWorkspaceId ? Number(nextWorkspaceId) : null;
+  state.activeWorkspaceId = Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  renderWorkspaceSelect();
+  renderChatList();
+}
+
+async function loadWorkspaces() {
+  if (!state.currentUser) return;
+  try {
+    const data = await api('/workspaces');
+    state.workspaces = Array.isArray(data?.workspaces) ? data.workspaces : [];
+    if (
+      state.activeWorkspaceId &&
+      !state.workspaces.some((w) => Number(w.id) === Number(state.activeWorkspaceId))
+    ) {
+      state.activeWorkspaceId = null;
+    }
+    renderWorkspaceSelect();
+    renderChatList();
+  } catch {}
+}
 
 auth.initThemeAndCompactMode();
 dom.modalCloseBtn.addEventListener('click', closeModal);
@@ -305,6 +352,41 @@ chatController.bindEvents();
 feed.bindEvents();
 composer.bindEvents();
 lightbox.bindEvents();
+
+if (dom.tasksBtn) {
+  dom.tasksBtn.addEventListener('click', () => {
+    if (!state.currentChatId) return;
+    void openChatTasksModal({
+      chatId: state.currentChatId,
+      state,
+      api,
+      openModal,
+      showToast,
+    });
+  });
+}
+
+if (dom.workspaceSelect) {
+  dom.workspaceSelect.addEventListener('change', () => {
+    selectWorkspace(dom.workspaceSelect.value || null);
+  });
+}
+
+if (dom.workspaceManageBtn) {
+  dom.workspaceManageBtn.addEventListener('click', () => {
+    void openWorkspacesModal({
+      state,
+      api,
+      openModal,
+      showToast,
+      onSelectWorkspace: selectWorkspace,
+      onWorkspacesChanged: () => {
+        renderWorkspaceSelect();
+        renderChatList();
+      },
+    });
+  });
+}
 
 dom.profileBtn.addEventListener('click', () => {
   const hasAndroidSettings = Boolean(
@@ -370,7 +452,10 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     chatController.openGlobalSearch();
   } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && state.currentUser) {
-    const visibleChats = state.showArchived === 0 ? filterChatsByFolder(state.chats, state.activeFolder) : state.chats;
+    const wsChats = state.showArchived === 0
+      ? filterChatsByWorkspace(state.chats, state.activeWorkspaceId, state.workspaces)
+      : state.chats;
+    const visibleChats = state.showArchived === 0 ? filterChatsByFolder(wsChats, state.activeFolder) : state.chats;
     const nextChatId = getAdjacentChatId(visibleChats, state.currentChatId, e.key === 'ArrowDown' ? 1 : -1);
     if (nextChatId !== null && nextChatId !== state.currentChatId) {
       e.preventDefault();

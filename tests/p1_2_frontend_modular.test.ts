@@ -45,7 +45,7 @@ test('P1-2: every frontend JS module stays within max 580/600 lines and SW cache
   assert.ok(files.length >= 25, `Expected modular frontend layout (>= 25 JS files), got ${files.length}`);
 
   const swSource = fs.readFileSync(path.join(FRONTEND_DIR, 'sw.js'), 'utf8');
-  assert.match(swSource, /const CACHE_NAME = 'krug-shell-v1[3-9]'/);
+  assert.match(swSource, /const CACHE_NAME = 'krug-shell-v(1[3-9]|[2-9]\d)'/);
 
   for (const file of files) {
     const rel = '/' + path.relative(FRONTEND_DIR, file).replace(/\\/g, '/');

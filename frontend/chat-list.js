@@ -5,12 +5,15 @@ export function createChatListRenderer({
   getChats,
   getActiveFolder,
   getShowArchived,
+  getActiveWorkspaceId = () => null,
+  getWorkspaces = () => [],
   getCurrentChatId,
   getCurrentUser,
   localStorageRef,
   renderMetrics,
   syncDocumentTitleAndUnreadTab,
   filterChatsByFolder,
+  filterChatsByWorkspace = (items) => items,
   createAvatarElement,
   fetchAvatarUrl,
   localizeChatKind,
@@ -28,18 +31,24 @@ export function createChatListRenderer({
     const chats = getChats();
     const showArchived = getShowArchived();
     const activeFolder = getActiveFolder();
-    const visibleChats = showArchived === 0 ? filterChatsByFolder(chats, activeFolder) : chats;
+    const activeWorkspaceId = getActiveWorkspaceId();
+    const wsScopedChats = showArchived === 0
+      ? filterChatsByWorkspace(chats, activeWorkspaceId, getWorkspaces())
+      : chats;
+    const visibleChats = showArchived === 0 ? filterChatsByFolder(wsScopedChats, activeFolder) : chats;
     if (visibleChats.length === 0) {
       const empty = documentRef.createElement('div');
       empty.className = 'card-item muted-text';
       empty.style.margin = '0.6rem';
       empty.textContent = showArchived
         ? 'Архив пуст'
-        : activeFolder === 'unread'
-          ? 'Все чаты прочитаны'
-          : activeFolder !== 'all'
-            ? 'В этой папке пока нет чатов'
-            : 'Нет чатов. Нажмите «+ Чат», чтобы создать первый.';
+        : activeWorkspaceId
+          ? 'В этом пространстве пока нет подходящих чатов'
+          : activeFolder === 'unread'
+            ? 'Все чаты прочитаны'
+            : activeFolder !== 'all'
+              ? 'В этой папке пока нет чатов'
+              : 'Нет чатов. Нажмите «+ Чат», чтобы создать первый.';
       listElement.appendChild(empty);
       return;
     }
