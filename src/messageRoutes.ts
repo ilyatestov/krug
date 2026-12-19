@@ -17,13 +17,16 @@ import {
 import { extractFirstHttpUrl, getCachedLinkPreview } from './linkPreview.ts';
 import { logAction } from './logging.ts';
 import { createPollRouter } from './polls.ts';
+import { canModerateMessages } from './rbac.ts';
 import { scheduledMessageRouter } from './scheduledMessages.ts';
 import {
   db,
   getChatMember,
   getChatMembers,
   getChatMessages,
+  getThreadReplies,
   nowIso,
+  resolveThreadRootId,
   type ChatRecord,
   type MessageRecord,
 } from './store.ts';
@@ -137,22 +140,48 @@ messageRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRe
 messageRouter.get('/:chat_id/messages/search', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
-  const query = String(req.query.query || req.query.q || '').toLowerCase();
-  const cacheKey = `chat:${chatId}:search:${makeKey(query)}`;
+  const query = String(req.query.query || req.query.q || '').trim().toLowerCase();
+  const typeFilter = String(req.query.type || req.query.msg_type || 'all').trim().toLowerCase();
+  const senderIdRaw = req.query.sender_id !== undefined && req.query.sender_id !== '' ? Number(req.query.sender_id) : null;
+  const senderId = senderIdRaw !== null && Number.isInteger(senderIdRaw) && senderIdRaw > 0 ? senderIdRaw : null;
+  const dateFromRaw = String(req.query.date_from || '').trim();
+  const dateToRaw = String(req.query.date_to || '').trim();
+  const dateFrom = dateFromRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
+  const dateTo = dateToRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
+  const hasFilters = typeFilter !== 'all' && typeFilter !== '' || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
+
+  const cacheKey = `chat:${chatId}:search:${makeKey(`${query}|${typeFilter}|${senderId ?? ''}|${dateFrom ?? ''}|${dateTo ?? ''}`)}`;
   const cached = cacheGet<{ messages: unknown[] }>(cacheKey);
   if (cached) {
     res.json(cached);
     return;
   }
 
+  const matchesFilters = (m: MessageRecord): boolean => {
+    if (m.is_deleted) return false;
+    if (query && !m.body.toLowerCase().includes(query)) return false;
+    if (senderId !== null && m.sender_id !== senderId) return false;
+    if (dateFrom && m.created_at < dateFrom) return false;
+    if (dateTo && m.created_at > dateTo) return false;
+    if (typeFilter === 'media') {
+      const f = m.file_id ? db.files.get(m.file_id) : null;
+      return m.msg_type === 'media' || Boolean(f && f.mime_type.startsWith('image/'));
+    }
+    if (typeFilter === 'file') return Boolean(m.file_id) && m.msg_type !== 'voice';
+    if (typeFilter === 'voice') return m.msg_type === 'voice';
+    if (typeFilter === 'poll') return m.msg_type === 'poll';
+    if (typeFilter === 'links') return Boolean(m.link_preview) || /https?:\/\/\S+/i.test(m.body);
+    return true;
+  };
+
   let matched: MessageRecord[] = [];
-  if (query && isDbPersistenceActive()) {
+  if (query && !hasFilters && isDbPersistenceActive()) {
     try {
       const ftsIds = await searchMessagesRussianFts(chatId, query);
       if (ftsIds.length > 0) {
         matched = ftsIds
           .map((id) => db.messages.get(id))
-          .filter((m): m is MessageRecord => Boolean(m && !m.is_deleted));
+          .filter((m): m is MessageRecord => Boolean(m && matchesFilters(m)));
       }
     } catch {
       // Fallback to in-memory filter
@@ -161,7 +190,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
 
   if (matched.length === 0) {
     matched = getChatMessages(chatId)
-      .filter((m) => !m.is_deleted && m.body.toLowerCase().includes(query))
+      .filter(matchesFilters)
       .reverse()
       .slice(0, 1000);
   }
@@ -399,7 +428,7 @@ messageRouter.delete('/:chat_id/messages/:message_id', requireUser, async (req: 
     msg = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
   }
   const role = getChatRole(chatId, userId);
-  const canForce = role === 'owner' || role === 'admin' || isSystemAdmin(userId);
+  const canForce = role === 'owner' || role === 'admin' || isSystemAdmin(userId) || canModerateMessages(userId);
   if (!msg || msg.chat_id !== chatId || (!canForce && msg.sender_id !== userId)) {
     res.status(404).json({ detail: 'Сообщение не найдено или нет прав на удаление' });
     return;
@@ -439,6 +468,22 @@ messageRouter.delete('/:chat_id/messages/:message_id', requireUser, async (req: 
     }
     invalidateChatCache(chatId);
     broadcastChat(chatId, { event: 'message_deleted', chat_id: chatId, message_id: messageId }, 0);
+    const deletedThreadRootId = resolveThreadRootId(msg);
+    if (deletedThreadRootId !== null) {
+      const remainingReplies = getThreadReplies(deletedThreadRootId);
+      broadcastChat(
+        chatId,
+        {
+          event: 'thread_updated',
+          chat_id: chatId,
+          root_message_id: deletedThreadRootId,
+          thread_reply_count: remainingReplies.length,
+          thread_last_reply_at:
+            remainingReplies.length > 0 ? remainingReplies[remainingReplies.length - 1].created_at : null,
+        },
+        0
+      );
+    }
     schedulePersistenceFlush();
     logAction(userId, 'message_deleted', `chat_id=${chatId} message_id=${messageId}`, getClientIp(req));
     res.json({ message: 'Сообщение удалено' });
@@ -484,6 +529,82 @@ messageRouter.get('/:chat_id/messages/:message_id/readers', requireUser, async (
     readers,
     total_members: members.length,
   });
+});
+
+messageRouter.get('/:chat_id/messages/:message_id/thread', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const messageId = Number(req.params.message_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  let target = db.messages.get(messageId);
+  if (!target && isDbPersistenceActive()) {
+    target = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
+  }
+  if (!target || target.chat_id !== chatId || target.is_deleted) {
+    res.status(404).json({ detail: 'Сообщение не найдено' });
+    return;
+  }
+
+  const rootId = resolveThreadRootId(target) ?? target.id;
+  const rootMsg = db.messages.get(rootId) ?? target;
+  if (rootMsg.is_deleted) {
+    res.status(404).json({ detail: 'Исходное сообщение треда удалено' });
+    return;
+  }
+
+  const replies = getThreadReplies(rootId);
+  res.json({
+    root_message_id: rootId,
+    root: enrichMessage(rootMsg, userId),
+    replies: replies.map((r) => enrichMessage(r, userId)),
+    reply_count: replies.length,
+  });
+});
+
+messageRouter.post('/:chat_id/messages/:message_id/thread', requireUser, async (req: AuthenticatedRequest, res: Response) => {
+  const chatId = Number(req.params.chat_id);
+  const messageId = Number(req.params.message_id);
+  const userId = req.userId!;
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+
+  let target = db.messages.get(messageId);
+  if (!target && isDbPersistenceActive()) {
+    target = (await fetchMessageByIdFromDb(messageId)) ?? undefined;
+  }
+  if (!target || target.chat_id !== chatId || target.is_deleted) {
+    res.status(404).json({ detail: 'Сообщение не найдено' });
+    return;
+  }
+
+  const rootId = resolveThreadRootId(target) ?? target.id;
+  try {
+    const payload = await createChatMessage({
+      chatId,
+      userId,
+      body: req.body?.body,
+      msgType: req.body?.msg_type,
+      fileId: req.body?.file_id ? Number(req.body.file_id) : null,
+      replyTo: rootId,
+      voiceDurationSec: req.body?.voice_duration_sec,
+    });
+    const replies = getThreadReplies(rootId);
+    res.json({
+      root_message_id: rootId,
+      reply: payload,
+      reply_count: replies.length,
+    });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    if (err instanceof ChatActionError) {
+      res.status(err.status).json({ detail: err.message });
+      return;
+    }
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка отправки ответа в тред' });
+  }
 });
 
 messageRouter.post('/:chat_id/messages/read', requireUser, async (req: AuthenticatedRequest, res: Response) => {

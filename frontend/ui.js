@@ -6,6 +6,85 @@ export function showToast(text) {
   setTimeout(() => t.remove(), 2500);
 }
 
+export function syncSearchSenderOptions(selectEl, members) {
+  if (!selectEl) return;
+  const prev = selectEl.value;
+  selectEl.innerHTML = '';
+  const allOpt = document.createElement('option');
+  allOpt.value = '';
+  allOpt.textContent = 'Все авторы';
+  selectEl.appendChild(allOpt);
+  for (const m of Array.isArray(members) ? members : []) {
+    if (!m || !m.user_id) continue;
+    const opt = document.createElement('option');
+    opt.value = String(m.user_id);
+    opt.textContent = m.display_name || (m.username ? `@${m.username}` : `#${m.user_id}`);
+    selectEl.appendChild(opt);
+  }
+  if (prev && Array.from(selectEl.options).some((o) => o.value === prev)) selectEl.value = prev;
+}
+
+export function buildChatSearchParams(dom) {
+  const params = new URLSearchParams();
+  const q = dom.msgSearchInput?.value.trim() || '';
+  const type = dom.msgSearchType?.value || 'all';
+  const senderId = dom.msgSearchSender?.value || '';
+  const dateFrom = dom.msgSearchDateFrom?.value || '';
+  const dateTo = dom.msgSearchDateTo?.value || '';
+  if (q) params.set('q', q);
+  if (type && type !== 'all') params.set('type', type);
+  if (senderId) params.set('sender_id', senderId);
+  if (dateFrom) params.set('date_from', dateFrom);
+  if (dateTo) params.set('date_to', dateTo);
+  return { params, hasQueryOrFilters: Boolean(q || (type && type !== 'all') || senderId || dateFrom || dateTo) };
+}
+
+export function resetSearchFilterInputs(dom) {
+  if (dom.msgSearchInput) dom.msgSearchInput.value = '';
+  if (dom.msgSearchType) dom.msgSearchType.value = 'all';
+  if (dom.msgSearchSender) dom.msgSearchSender.value = '';
+  if (dom.msgSearchDateFrom) dom.msgSearchDateFrom.value = '';
+  if (dom.msgSearchDateTo) dom.msgSearchDateTo.value = '';
+}
+
+export function bindChatSearchEvents({ state, dom, api, actions, showToast }) {
+  const runSearch = async () => {
+    if (!state.currentChatId) return;
+    const { params, hasQueryOrFilters } = buildChatSearchParams(dom);
+    if (!hasQueryOrFilters) return actions.loadMessages(state.currentChatId);
+    try {
+      state.isSearchView = true;
+      const res = await api(`/chats/${state.currentChatId}/messages/search?${params.toString()}`);
+      dom.messagesEl.innerHTML = '';
+      const found = res.messages || [];
+      if (found.length === 0) actions.renderEmptyState('search');
+      else for (const m of found) actions.appendMessage(m);
+    } catch (err) {
+      showToast(err?.message || 'Не удалось выполнить поиск');
+    }
+  };
+  dom.searchToggleBtn.addEventListener('click', () => {
+    const visible = dom.searchBar.style.display === 'flex';
+    dom.searchBar.style.display = visible ? 'none' : 'flex';
+    if (!visible) {
+      syncSearchSenderOptions(dom.msgSearchSender, state.currentChatInfo?.members);
+      dom.msgSearchInput.focus();
+    }
+  });
+  dom.msgSearchBtn.addEventListener('click', runSearch);
+  dom.msgSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); void runSearch(); }
+  });
+  [dom.msgSearchType, dom.msgSearchSender, dom.msgSearchDateFrom, dom.msgSearchDateTo].forEach((el) => {
+    if (el) el.addEventListener('change', () => { if (dom.searchBar.style.display === 'flex') void runSearch(); });
+  });
+  dom.msgSearchClearBtn.addEventListener('click', () => {
+    resetSearchFilterInputs(dom);
+    dom.searchBar.style.display = 'none';
+    if (state.currentChatId) actions.loadMessages(state.currentChatId);
+  });
+}
+
 const FOCUSABLE_SELECTOR =
   'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 

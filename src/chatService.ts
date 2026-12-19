@@ -26,9 +26,11 @@ import {
   getChatMessages,
   getMessageReactions,
   getPollByMessageId,
+  getThreadReplies,
   getUserChatIds,
   isChatMember,
   nowIso,
+  resolveThreadRootId,
   type ChatMemberRecord,
   type ChatRecord,
   type MessageRecord,
@@ -165,6 +167,8 @@ export function enrichMessage(m: MessageRecord, viewerUserId?: number) {
     reactionCounts[r.emoji] = (reactionCounts[r.emoji] || 0) + 1;
   }
   const poll = m.msg_type === 'poll' ? getPollByMessageId(m.id) : undefined;
+  const threadReplies = getThreadReplies(m.id);
+  const threadRootId = resolveThreadRootId(m);
   return {
     ...m,
     sender_username: sender ? sender.display_name || sender.username : null,
@@ -177,6 +181,9 @@ export function enrichMessage(m: MessageRecord, viewerUserId?: number) {
       : null,
     reactions: reactionCounts,
     poll: poll ? buildPollView(poll, viewerUserId) : null,
+    thread_root_id: threadRootId,
+    thread_reply_count: threadReplies.length,
+    thread_last_reply_at: threadReplies.length > 0 ? threadReplies[threadReplies.length - 1].created_at : null,
   };
 }
 
@@ -350,6 +357,22 @@ export async function createChatMessage(input: CreateChatMessageInput) {
   invalidateChatCache(chatId);
   const payload = enrichMessage(msg, userId);
   notifyNewMessage(chatId, payload, userId);
+  const threadRootId = resolveThreadRootId(msg);
+  if (threadRootId !== null) {
+    const replies = getThreadReplies(threadRootId);
+    broadcastChat(
+      chatId,
+      {
+        event: 'thread_updated',
+        chat_id: chatId,
+        root_message_id: threadRootId,
+        thread_reply_count: replies.length,
+        thread_last_reply_at: replies.length > 0 ? replies[replies.length - 1].created_at : null,
+        reply: payload,
+      },
+      0
+    );
+  }
   dispatchWebhook('new_message', payload);
   schedulePersistenceFlush(true);
   return payload;

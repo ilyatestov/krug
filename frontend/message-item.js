@@ -8,8 +8,10 @@ import {
 import { setButtonIcon } from './icons.js';
 import {
   createAvatarElement,
+  formatThreadReplyCount,
   openForwardMessageModal,
   openReadersModal,
+  openThreadModal,
 } from './modals.js';
 import { createPollCardRenderer } from './polls.js';
 import { buildVoicePlayerElement } from './voice.js';
@@ -229,6 +231,47 @@ export function createMessageItemBuilder({
       div.appendChild(reactRow);
     }
 
+    const openMsgThread = (targetMsg) =>
+      openThreadModal({
+        chatId: state.currentChatId,
+        messageId: targetMsg.thread_root_id || targetMsg.id,
+        state,
+        api,
+        formatTime,
+        canWrite: canWriteInCurrentChat(),
+        fetchAvatarUrl: media.fetchAvatarUrl,
+        openModal,
+        showToast,
+        onOpenUserProfile: actions.showUserProfile,
+        onThreadUpdated: (rootId, count, lastAt) => {
+          const lm = state.loadedMessages.find((item) => item.id === rootId);
+          if (lm) {
+            lm.thread_reply_count = count;
+            if (lastAt !== null) lm.thread_last_reply_at = lastAt;
+          }
+          const existingRow = document.querySelector(`[data-msg-id="${rootId}"]`)?.closest('.msg-row');
+          if (existingRow && existingRow.parentNode && lm) {
+            const preservedRole = existingRow.dataset.groupRole || 'single';
+            existingRow.replaceWith(buildMessageElement(lm, preservedRole));
+          }
+        },
+      });
+
+    if (Number(m.thread_reply_count || 0) > 0) {
+      const threadBtn = document.createElement('button');
+      threadBtn.type = 'button';
+      threadBtn.className = 'msg-thread-btn tabular-nums';
+      threadBtn.dataset.threadRootId = String(m.id);
+      const lastLabel = m.thread_last_reply_at ? ` · ${formatTime(m.thread_last_reply_at)}` : '';
+      setButtonIcon(threadBtn, 'messageSquare', `${formatThreadReplyCount(m.thread_reply_count)}${lastLabel}`, 13);
+      threadBtn.setAttribute('aria-label', `Открыть тред: ${formatThreadReplyCount(m.thread_reply_count)}`);
+      threadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        void openMsgThread(m);
+      });
+      div.appendChild(threadBtn);
+    }
+
     const meta = document.createElement('div');
     meta.className = 'meta tabular-nums';
     const edited = m.edited_at ? ' (изм.)' : '';
@@ -287,6 +330,12 @@ export function createMessageItemBuilder({
         })
       );
     }
+
+    msgActions.appendChild(
+      mkIconAction('messageSquare', 'Обсудить в треде', () => {
+        void openMsgThread(m);
+      })
+    );
 
     const thumbBtn = document.createElement('button');
     thumbBtn.type = 'button';

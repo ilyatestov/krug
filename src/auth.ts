@@ -784,6 +784,23 @@ export async function destroyUserSessionsAsync(userId: number, skipDbDelete = fa
   return count;
 }
 
+export async function revokeSessionRecordByIdAsync(sessionId: number): Promise<{ userId: number; sessionId: number } | null> {
+  const session = db.sessions.get(sessionId);
+  if (!session) return null;
+  await deleteSessionInDbAsync(session.token_hash);
+  cacheDelete(getSessionCacheKey(session.token_hash));
+  db.sessions.delete(sessionId);
+  db.sessionsByTokenHash.delete(session.token_hash);
+  await redis.del(getSessionCacheKey(session.token_hash));
+  disconnectRealtimeSessions({
+    userId: session.user_id,
+    tokenHash: session.token_hash,
+    reason: 'session_revoked',
+    broadcast: true,
+  });
+  return { userId: session.user_id, sessionId };
+}
+
 export function verifyCsrfToken(userId: number, token: string): boolean {
   const stored = cacheGet<string>(makeKey('csrf', String(userId)));
   if (typeof stored !== 'string') return false;

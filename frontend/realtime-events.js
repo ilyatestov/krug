@@ -156,6 +156,29 @@ export function createRealtimeEventHandler({
       if (updatedAny && !state.isSearchView) {
         actions.renderMessageWindow({ scrollTo: null });
       }
+    } else if (msg.event === 'thread_updated' && msg.chat_id === state.currentChatId && msg.root_message_id) {
+      const rootId = Number(msg.root_message_id);
+      const nextCount = Math.max(0, Number(msg.thread_reply_count || 0));
+      const lm = state.loadedMessages.find((item) => item.id === rootId);
+      if (lm) {
+        lm.thread_reply_count = nextCount;
+        lm.thread_last_reply_at = msg.thread_last_reply_at || null;
+        const existingRow = document.querySelector(`[data-msg-id="${rootId}"]`)?.closest('.msg-row');
+        if (existingRow && existingRow.parentNode && !state.isSearchView) {
+          const preservedRole = existingRow.dataset.groupRole || 'single';
+          existingRow.replaceWith(actions.buildMessageElement(lm, preservedRole));
+        }
+      }
+      if (
+        state.activeThread &&
+        state.activeThread.chatId === msg.chat_id &&
+        state.activeThread.rootId === rootId &&
+        typeof state.activeThread.isOpen === 'function' &&
+        state.activeThread.isOpen()
+      ) {
+        if (msg.reply) state.activeThread.appendReply(msg.reply);
+        state.activeThread.updateCount(nextCount);
+      }
     } else if (
       (msg.event === 'message_deleted' ||
         msg.event === 'messages_deleted' ||

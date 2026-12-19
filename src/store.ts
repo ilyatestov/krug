@@ -243,6 +243,7 @@ export const db = {
   chatsByUser: new Map<number, Set<number>>(),
   messages: new Map<number, MessageRecord>(),
   messagesByChat: new Map<number, MessageRecord[]>(),
+  threadRepliesByRoot: new Map<number, MessageRecord[]>(),
   messageChatIdsByFileId: new Map<number, Set<number>>(),
   messageEdits: [] as MessageEditRecord[],
   reactions: [] as ReactionRecord[],
@@ -362,6 +363,15 @@ export function addMessage(msg: MessageRecord): void {
   }
   if (!prev) {
     list.push(msg);
+    const rootId = resolveThreadRootId(msg);
+    if (rootId !== null) {
+      let threadList = db.threadRepliesByRoot.get(rootId);
+      if (!threadList) {
+        threadList = [];
+        db.threadRepliesByRoot.set(rootId, threadList);
+      }
+      threadList.push(msg);
+    }
   }
   if (msg.file_id && !msg.is_deleted) {
     let chatIds = db.messageChatIdsByFileId.get(msg.file_id);
@@ -371,6 +381,30 @@ export function addMessage(msg: MessageRecord): void {
     }
     chatIds.add(msg.chat_id);
   }
+}
+
+export function resolveThreadRootId(msg: MessageRecord | undefined): number | null {
+  if (!msg || !msg.reply_to) return null;
+  let currentId: number | null = msg.reply_to;
+  let rootId: number | null = null;
+  const visited = new Set<number>([msg.id]);
+  let hops = 0;
+  while (currentId !== null && hops < 50) {
+    if (visited.has(currentId)) break;
+    visited.add(currentId);
+    const parent = db.messages.get(currentId);
+    if (!parent || parent.chat_id !== msg.chat_id) break;
+    rootId = parent.id;
+    currentId = parent.reply_to ?? null;
+    hops += 1;
+  }
+  return rootId;
+}
+
+export function getThreadReplies(rootMessageId: number): MessageRecord[] {
+  const list = db.threadRepliesByRoot.get(rootMessageId);
+  if (!list || list.length === 0) return [];
+  return list.filter((m) => !m.is_deleted);
 }
 
 export function setMessageDeletedFlag(msg: MessageRecord, isDeleted: number): void {
@@ -744,6 +778,7 @@ export function rebuildIndexes(): void {
   }
 
   db.messagesByChat.clear();
+  db.threadRepliesByRoot.clear();
   db.messageChatIdsByFileId.clear();
   db.activeMessagesCount = 0;
   for (const msg of db.messages.values()) {
@@ -764,6 +799,20 @@ export function rebuildIndexes(): void {
       }
       chatIds.add(msg.chat_id);
     }
+  }
+  for (const msg of db.messages.values()) {
+    const rootId = resolveThreadRootId(msg);
+    if (rootId !== null) {
+      let threadList = db.threadRepliesByRoot.get(rootId);
+      if (!threadList) {
+        threadList = [];
+        db.threadRepliesByRoot.set(rootId, threadList);
+      }
+      threadList.push(msg);
+    }
+  }
+  for (const threadList of db.threadRepliesByRoot.values()) {
+    threadList.sort((a, b) => a.id - b.id);
   }
 
   db.reactionsByMessage.clear();
@@ -887,6 +936,7 @@ export function resetStore(): void {
   db.chatsByUser.clear();
   db.messages.clear();
   db.messagesByChat.clear();
+  db.threadRepliesByRoot.clear();
   db.messageChatIdsByFileId.clear();
   db.activeMessagesCount = 0;
   db.messageEdits.length = 0;

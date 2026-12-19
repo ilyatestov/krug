@@ -1,5 +1,5 @@
-import { formatVoiceDuration } from '/format.js';
-import { setButtonIcon } from '/icons.js';
+import { formatVoiceDuration } from './format.js';
+import { setButtonIcon } from './icons.js';
 
 const MAX_VOICE_SECONDS = 120;
 
@@ -183,6 +183,21 @@ export function createVoiceRecorder({ onTick, onFinish, onCancel, onError }) {
   return { start, stop, cancel, isRecording };
 }
 
+const VOICE_SPEEDS = [1, 1.5, 2];
+
+export function buildVoiceWaveformBars(seed, count = 22) {
+  const numSeed = Number(seed) || 1;
+  const bars = [];
+  let h = (numSeed * 2654435761) >>> 0;
+  for (let i = 0; i < count; i++) {
+    h = ((h ^ (h >>> 15)) * 2246822519) >>> 0;
+    const raw = (h % 1000) / 1000;
+    const envelope = 0.55 + 0.45 * Math.sin((i / Math.max(1, count - 1)) * Math.PI);
+    bars.push(Math.round(22 + raw * 74 * envelope));
+  }
+  return bars;
+}
+
 export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thumbUrlCache, showToast }) {
   const wrap = document.createElement('div');
   wrap.className = 'voice-player';
@@ -197,24 +212,56 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
   const trackWrap = document.createElement('div');
   trackWrap.className = 'voice-track-wrap';
 
+  const waveWrap = document.createElement('div');
+  waveWrap.className = 'voice-waveform';
+  const heights = buildVoiceWaveformBars(file?.id || durationSec || 7, 22);
+  const barEls = heights.map((pct) => {
+    const bar = document.createElement('span');
+    bar.className = 'voice-wave-bar';
+    bar.style.height = `${pct}%`;
+    bar.setAttribute('aria-hidden', 'true');
+    waveWrap.appendChild(bar);
+    return bar;
+  });
+
   const seekInput = document.createElement('input');
   seekInput.type = 'range';
-  seekInput.className = 'voice-seek';
+  seekInput.className = 'voice-seek voice-seek-overlay';
   seekInput.min = '0';
   seekInput.max = '100';
   seekInput.value = '0';
   seekInput.setAttribute('aria-label', 'Позиция воспроизведения');
+  waveWrap.appendChild(seekInput);
+
+  const metaRow = document.createElement('div');
+  metaRow.className = 'voice-meta-row';
 
   const timeEl = document.createElement('div');
   timeEl.className = 'voice-time tabular-nums';
   const knownDuration = Number.isFinite(Number(durationSec)) && Number(durationSec) > 0 ? Number(durationSec) : 0;
   timeEl.textContent = knownDuration > 0 ? formatVoiceDuration(knownDuration) : '0:00';
 
-  trackWrap.append(seekInput, timeEl);
+  const speedBtn = document.createElement('button');
+  speedBtn.type = 'button';
+  speedBtn.className = 'voice-speed-btn tabular-nums';
+  speedBtn.textContent = '1x';
+  speedBtn.title = 'Переключить скорость воспроизведения';
+  speedBtn.setAttribute('aria-label', 'Скорость воспроизведения: 1x');
+
+  metaRow.append(timeEl, speedBtn);
+  trackWrap.append(waveWrap, metaRow);
   wrap.append(playBtn, trackWrap);
 
   let audio = null;
   let loading = false;
+  let speedIdx = 0;
+
+  const updateBars = (pct) => {
+    const activeCount = Math.round((pct / 100) * barEls.length);
+    for (let i = 0; i < barEls.length; i++) {
+      barEls[i].classList.toggle('active', i < activeCount);
+    }
+  };
 
   const syncUi = () => {
     const isPlaying = Boolean(audio && !audio.paused && !audio.ended);
@@ -223,8 +270,10 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
     if (audio && Number.isFinite(audio.duration) && audio.duration > 0) {
       const pct = Math.min(100, Math.max(0, Math.round((audio.currentTime / audio.duration) * 100)));
       seekInput.value = String(pct);
+      updateBars(pct);
       timeEl.textContent = `${formatVoiceDuration(audio.currentTime)} / ${formatVoiceDuration(audio.duration)}`;
     } else if (knownDuration > 0) {
+      updateBars(Number(seekInput.value) || 0);
       timeEl.textContent = formatVoiceDuration(knownDuration);
     }
   };
@@ -240,11 +289,13 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
     }
     audio = new Audio(blobUrl);
     audio.preload = 'metadata';
+    audio.playbackRate = VOICE_SPEEDS[speedIdx];
     audio.addEventListener('loadedmetadata', syncUi);
     audio.addEventListener('timeupdate', syncUi);
     audio.addEventListener('ended', () => {
       if (audio) audio.currentTime = 0;
       seekInput.value = '0';
+      updateBars(0);
       syncUi();
       if (activeVoiceAudio === audio) {
         activeVoiceAudio = null;
@@ -256,11 +307,21 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
     return audio;
   };
 
+  speedBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    speedIdx = (speedIdx + 1) % VOICE_SPEEDS.length;
+    const rate = VOICE_SPEEDS[speedIdx];
+    speedBtn.textContent = `${rate}x`;
+    speedBtn.setAttribute('aria-label', `Скорость воспроизведения: ${rate}x`);
+    if (audio) audio.playbackRate = rate;
+  });
+
   playBtn.addEventListener('click', async () => {
     if (loading) return;
     try {
       loading = true;
       const el = await ensureAudio();
+      el.playbackRate = VOICE_SPEEDS[speedIdx];
       if (!el.paused) {
         el.pause();
         return;
@@ -285,6 +346,7 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
   });
 
   seekInput.addEventListener('input', async () => {
+    updateBars(Number(seekInput.value) || 0);
     try {
       const el = await ensureAudio();
       if (Number.isFinite(el.duration) && el.duration > 0) {

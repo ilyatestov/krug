@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v16';
+const CACHE_NAME = 'krug-shell-v19';
 const SHELL_ASSETS = [
   '/',
   '/ui',
@@ -27,6 +27,7 @@ const SHELL_ASSETS = [
   '/modals/media-modals.js',
   '/modals/scheduled-modals.js',
   '/modals/search-help.js',
+  '/modals/thread-modals.js',
   '/modals/user-modals.js',
   '/offline.js',
   '/polls.js',

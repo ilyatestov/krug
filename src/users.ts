@@ -4,10 +4,18 @@ import {
   getClientIp,
   requireAdmin,
   requireUser,
+  revokeSessionRecordByIdAsync,
   sanitizeText,
+  tokenHash,
   validateEmail,
   type AuthenticatedRequest,
 } from './auth.ts';
+import {
+  countActiveAdmins,
+  getRbacMatrixPayload,
+  isValidRole,
+  requirePermission,
+} from './rbac.ts';
 import {
   encryptBackupEnvelope,
   exportStoreSnapshotAsync,
@@ -519,13 +527,17 @@ usersRouter.get('/admin/users', requireAdmin, (req: AuthenticatedRequest, res: R
 usersRouter.put('/admin/users/:user_id/role', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   const targetId = Number(req.params.user_id);
   const role = String(req.query.role || req.body?.role || '');
-  if (!['member', 'moderator', 'admin'].includes(role)) {
+  if (!isValidRole(role)) {
     res.status(400).json({ detail: 'Роль: member, moderator или admin' });
     return;
   }
   const user = db.users.get(targetId) || (await fetchUserByIdFromDb(targetId));
   if (!user) {
     res.status(404).json({ detail: 'Пользователь не найден' });
+    return;
+  }
+  if (user.role === 'admin' && role !== 'admin' && user.is_active && countActiveAdmins() <= 1) {
+    res.status(400).json({ detail: 'Нельзя снять права у последнего активного администратора' });
     return;
   }
   const candidate = { ...user, role };
@@ -541,7 +553,7 @@ usersRouter.put('/admin/users/:user_id/role', requireAdmin, async (req: Authenti
   user.role = role;
   schedulePersistenceFlush(true);
   logAction(req.userId!, 'role_changed', `user=${targetId} role=${role}`, getClientIp(req));
-  res.json({ message: `Роль обновлена: ${role}` });
+  res.json({ message: `Роль обновлена: ${role}`, role });
 });
 
 usersRouter.post('/admin/users/:user_id/block', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
@@ -592,7 +604,61 @@ usersRouter.delete('/admin/users/:user_id/sessions', requireAdmin, async (req: A
   res.json({ revoked: count });
 });
 
-usersRouter.get('/admin/audit', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+usersRouter.get('/admin/rbac', requirePermission('audit:read'), (_req: AuthenticatedRequest, res: Response) => {
+  res.json(getRbacMatrixPayload());
+});
+
+usersRouter.get('/admin/sessions', requirePermission('sessions:read'), (req: AuthenticatedRequest, res: Response) => {
+  const now = Date.now();
+  const currentHash = req.bearerToken ? tokenHash(req.bearerToken) : '';
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
+  const sessions = Array.from(db.sessions.values())
+    .filter((s) => s.expires_at > now)
+    .sort((a, b) => b.id - a.id)
+    .slice(0, limit)
+    .map((s) => {
+      const owner = db.users.get(s.user_id);
+      return {
+        id: s.id,
+        user_id: s.user_id,
+        username: owner?.username || `#${s.user_id}`,
+        display_name: owner?.display_name || null,
+        role: owner?.role || 'member',
+        ip_address: s.ip_address,
+        user_agent: s.user_agent,
+        created_at: s.created_at,
+        expires_at: new Date(s.expires_at).toISOString(),
+        is_current: Boolean(currentHash && s.token_hash === currentHash),
+      };
+    });
+  res.json({ sessions, total: sessions.length });
+});
+
+usersRouter.delete('/admin/sessions/:session_id', requirePermission('sessions:revoke'), async (req: AuthenticatedRequest, res: Response) => {
+  const sessionId = Number(req.params.session_id);
+  if (!Number.isInteger(sessionId) || sessionId <= 0) {
+    res.status(400).json({ detail: 'Некорректный идентификатор сессии' });
+    return;
+  }
+  try {
+    const revoked = await revokeSessionRecordByIdAsync(sessionId);
+    if (!revoked) {
+      res.status(404).json({ detail: 'Сессия не найдена' });
+      return;
+    }
+    schedulePersistenceFlush();
+    logAction(req.userId!, 'session_revoked_by_admin', `user=${revoked.userId} session_id=${sessionId}`, getClientIp(req));
+    res.json({ message: 'Сессия завершена', session_id: sessionId, user_id: revoked.userId });
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    res.status(500).json({ detail: 'Ошибка завершения сессии' });
+  }
+});
+
+usersRouter.get('/admin/audit', requirePermission('audit:read'), async (req: AuthenticatedRequest, res: Response) => {
   const limit = Math.min(1000, Math.max(1, Number(req.query.limit || 100)));
   const filterUserId = req.query.user_id !== undefined ? Number(req.query.user_id) : undefined;
   if (isDbPersistenceActive()) {

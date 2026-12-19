@@ -23,3 +23,4 @@ export {
   openSharedMediaModal,
 } from './modals/media-modals.js';
 export { openScheduledMessagesModal } from './modals/scheduled-modals.js';
+export { formatThreadReplyCount, openThreadModal } from './modals/thread-modals.js';

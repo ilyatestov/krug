@@ -138,9 +138,26 @@
       </div>
     </div>
     <div id="searchBar">
-      <input id="msgSearchInput" placeholder="Поиск по сообщениям…" aria-label="Поиск по сообщениям">
-      <button id="msgSearchBtn" type="button" class="sm">Найти</button>
-      <button id="msgSearchClearBtn" type="button" class="secondary sm" aria-label="Сбросить поиск">✕</button>
+      <div class="search-bar-main">
+        <input id="msgSearchInput" placeholder="Поиск по сообщениям…" aria-label="Поиск по сообщениям">
+        <button id="msgSearchBtn" type="button" class="sm">Найти</button>
+        <button id="msgSearchClearBtn" type="button" class="secondary sm" aria-label="Сбросить поиск">✕</button>
+      </div>
+      <div class="search-bar-filters">
+        <select id="msgSearchType" aria-label="Тип сообщения">
+          <option value="all">Все типы</option>
+          <option value="media">Медиа</option>
+          <option value="file">Файлы</option>
+          <option value="voice">Голосовые</option>
+          <option value="links">Ссылки</option>
+          <option value="poll">Опросы</option>
+        </select>
+        <select id="msgSearchSender" aria-label="Автор сообщения">
+          <option value="">Все авторы</option>
+        </select>
+        <input id="msgSearchDateFrom" type="date" aria-label="Дата с">
+        <input id="msgSearchDateTo" type="date" aria-label="Дата по">
+      </div>
     </div>
     <div id="messagesWrap">
       <div id="messages" aria-live="polite"></div>

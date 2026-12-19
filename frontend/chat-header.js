@@ -21,6 +21,7 @@ import {
   openSharedMediaModal,
   openUserProfileModal,
 } from './modals.js';
+import { bindChatSearchEvents } from './ui.js';
 
 export function createChatController({
   state,
@@ -464,31 +465,7 @@ export function createChatController({
         showToast(err.message);
       }
     });
-    dom.searchToggleBtn.addEventListener('click', () => {
-      const visible = dom.searchBar.style.display === 'flex';
-      dom.searchBar.style.display = visible ? 'none' : 'flex';
-      if (!visible) dom.msgSearchInput.focus();
-    });
-    dom.msgSearchBtn.addEventListener('click', async () => {
-      if (!state.currentChatId) return;
-      const q = dom.msgSearchInput.value.trim();
-      if (!q) return actions.loadMessages(state.currentChatId);
-      try {
-        state.isSearchView = true;
-        const res = await api(`/chats/${state.currentChatId}/messages/search?q=${encodeURIComponent(q)}`);
-        dom.messagesEl.innerHTML = '';
-        const found = res.messages || [];
-        if (found.length === 0) actions.renderEmptyState('search');
-        else for (const m of found) actions.appendMessage(m);
-      } catch (err) {
-        showToast(err?.message || 'Не удалось выполнить поиск');
-      }
-    });
-    dom.msgSearchClearBtn.addEventListener('click', () => {
-      dom.msgSearchInput.value = '';
-      dom.searchBar.style.display = 'none';
-      if (state.currentChatId) actions.loadMessages(state.currentChatId);
-    });
+    bindChatSearchEvents({ state, dom, api, actions, showToast });
     dom.membersBtn.addEventListener('click', () => {
       if (!state.currentChatId) return;
       void openMembersModal({
