@@ -61,8 +61,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Regenerate lockfile for CI bootstrap
-        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-
       - name: Build container image
         run: docker build -t krug-chat:ci .
