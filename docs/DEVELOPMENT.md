@@ -2,9 +2,9 @@
 
 ## Требования
 
-- Node.js `>=22.18`, npm `>=10`.
+- Node.js `>=22.18` и npm `>=10`.
 - Git.
-- Для E2E — Playwright и Chromium.
+- Для браузерных E2E — Playwright и Chromium.
 - Для Android — JDK и Android SDK.
 
 ## Первый запуск
@@ -15,7 +15,7 @@ cp .env.example .env
 npm run dev
 ```
 
-Сервер по умолчанию доступен на http://localhost:3000. Файл `.env` необязателен для базового локального режима; описание переменных находится в `.env.example` и [руководстве по установке](INSTALL.md).
+Сервер по умолчанию доступен на http://localhost:3000. Файл `.env` не обязателен для базового локального режима; описание переменных находится в [примере окружения](../.env.example) и [руководстве по установке](INSTALL.md).
 
 ## Команды
 
@@ -23,25 +23,27 @@ npm run dev
 |---|---|
 | `npm run dev` | Запуск через tsx |
 | `npm start` | Запуск Node.js |
-| `npm run build` | Проверка TypeScript |
-| `npm run lint` | Проверяет TypeScript через `tsc --noEmit` и синтаксис всех JS-файлов в `frontend/` через `node --check`; ESLint пока не подключён |
-| `npm test` | Node.js tests по шаблону `tests/*.test.ts` |
+| `npm run build` | Проверка TypeScript через `tsc --noEmit` |
+| `npm run lint` | TypeScript-проверка, ESLint для `frontend/` и дополнительные frontend-проверки |
+| `npm test` | Node.js test runner по `tests/*.test.ts` |
 | `npm run test:coverage` | Те же тесты с покрытием |
-| `npx playwright test` | Отдельные браузерные E2E из `tests/e2e/` |
+| `npx playwright test` | Браузерные E2E из `tests/e2e/` |
 
-Docker: перед `docker compose up --build` скопируйте `.env.example` в `.env` и задайте обязательные `POSTGRES_PASSWORD`, `KRUG_ADMIN_PASSWORD` и `KRUG_FILE_ENCRYPTION_KEY` (в Compose также включён `KRUG_REQUIRE_ENCRYPTION_KEY=1`), затем настройте постоянные тома и сетевые правила.
-
-Инструменты разработки и проверки (`@types/*`, `typescript`, `tsx`, `drizzle-kit`) находятся в `devDependencies`: обычный `npm ci` устанавливает их для разработки и CI, а Docker runtime использует `npm ci --omit=dev`. Клиентский пакет `firebase` не нужен статическому frontend; серверная Firebase Auth-интеграция использует `firebase-admin`. Версия `@firebase/database-compat` зафиксирована через `overrides` на `2.1.6`, чтобы сохранить заявленную совместимость с Node.js 22; обновляйте этот pin только после проверки движка зависимостей и Firebase Admin на Node 22.
+Для Docker Compose сначала скопируйте `.env.example` в `.env` и задайте обязательные секреты: `POSTGRES_PASSWORD`, `KRUG_ADMIN_PASSWORD` и `KRUG_FILE_ENCRYPTION_KEY`.
 
 ## Рабочий цикл
 
 1. Создайте отдельную ветку от актуальной `main`.
-2. Изучите модуль, его импорты, маршруты и тесты.
+2. Изучите модуль, его импорты, маршруты, конфигурацию и тесты.
 3. Делайте небольшие логически связанные изменения.
-4. Добавляйте регрессионные тесты.
-5. Запустите build, lint и unit/integration/security tests; для UI — Playwright.
-6. Проверьте Docker build, если менялись сервер, зависимости или контейнер.
-7. Обновите документацию и создайте PR с описанием рисков и проверок.
+4. Добавляйте регрессионные тесты на исправляемое поведение.
+5. Запустите `npm run build`, `npm run lint`, `npm test` и `npm run test:coverage`.
+6. Для UI и клиентских сценариев запустите Playwright; для изменений контейнера проверьте Docker build.
+7. Обновите документацию и создайте PR с описанием рисков и фактически выполненных проверок.
+
+## Зависимости и frontend
+
+Инструменты разработки (`typescript`, `tsx`, `eslint`, `drizzle-kit`, типы) находятся в `devDependencies`. Статический frontend не использует отдельный bundler. Серверная Firebase Auth-интеграция использует `firebase-admin`; не добавляйте клиентский пакет `firebase` без реального импортирующего кода и обоснования.
 
 ## Безопасность
 
