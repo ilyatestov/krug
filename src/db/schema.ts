@@ -6,6 +6,7 @@ import {
   index,
   integer,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -381,7 +382,7 @@ export const workspaceMembers = pgTable(
   },
   (table) => [
     check('workspace_members_role_check', sql`${table.role} IN ('owner', 'admin', 'member')`),
-    uniqueIndex('workspace_members_workspace_user_uidx').on(table.workspaceId, table.userId),
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
     index('workspace_members_user_idx').on(table.userId),
   ]
 );
@@ -395,7 +396,7 @@ export const workspaceChats = pgTable(
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    uniqueIndex('workspace_chats_workspace_chat_uidx').on(table.workspaceId, table.chatId),
+    primaryKey({ columns: [table.workspaceId, table.chatId] }),
     index('workspace_chats_chat_idx').on(table.chatId),
   ]
 );
