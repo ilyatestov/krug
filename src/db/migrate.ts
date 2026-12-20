@@ -138,6 +138,43 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`ALTER TABLE public.chats ADD COLUMN IF NOT EXISTS avatar_path text`);
     },
   },
+  {
+    version: '0008_chat_tasks',
+    description: 'Persist in-chat tasks in PostgreSQL',
+    checkExists: async () =>
+      (await tableExists('chat_tasks')) &&
+      (await indexExists('chat_tasks_chat_done_id_idx')) &&
+      (await indexExists('chat_tasks_assignee_due_idx')),
+    up: async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.chat_tasks (
+          id serial PRIMARY KEY,
+          chat_id integer NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE,
+          title text NOT NULL,
+          is_done integer NOT NULL DEFAULT 0 CHECK (is_done IN (0, 1)),
+          created_by integer NOT NULL REFERENCES public.users(id),
+          assignee_id integer REFERENCES public.users(id) ON DELETE SET NULL,
+          due_date date,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now(),
+          completed_by integer REFERENCES public.users(id) ON DELETE SET NULL,
+          completed_at timestamptz
+        )
+      `);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS title text`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS is_done integer NOT NULL DEFAULT 0`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS created_by integer`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS assignee_id integer`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS due_date date`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now()`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT now()`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS completed_by integer`);
+      await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS completed_at timestamptz`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS chat_tasks_chat_done_id_idx ON public.chat_tasks (chat_id, is_done, id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS chat_tasks_assignee_due_idx ON public.chat_tasks (assignee_id, due_date)`);
+      await db.execute(sql`DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_is_done_check') THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_is_done_check CHECK (is_done IN (0, 1)); END IF; END $`);
+    },
+  },
 ];
 
 let migrationsApplied = false;
