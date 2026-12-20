@@ -411,9 +411,55 @@ workspacesRouter.get('/:workspace_id', requireUser, async (req: AuthenticatedReq
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.put('/:workspace_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.put('/:workspace_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      if (!(access.role === 'owner' || access.role === 'admin' || access.isSystemAdmin)) {
+        res.status(403).json({ detail: 'Требуются права владельца или администратора пространства' });
+        return;
+      }
+      let nextName: string | undefined;
+      let nextDescription: string | null | undefined;
+      let nextColor: string | undefined;
+      if (req.body?.name !== undefined) {
+        nextName = sanitizeText(String(req.body.name || '').trim());
+        if (!nextName) {
+          res.status(400).json({ detail: 'Название не может быть пустым' });
+          return;
+        }
+        if (nextName.length > MAX_WORKSPACE_NAME) {
+          res.status(400).json({ detail: `Максимум ${MAX_WORKSPACE_NAME} символов` });
+          return;
+        }
+      }
+      if (req.body?.description !== undefined) {
+        const value = req.body.description === null ? '' : sanitizeText(String(req.body.description).trim());
+        if (value.length > MAX_WORKSPACE_DESC) {
+          res.status(400).json({ detail: `Описание: максимум ${MAX_WORKSPACE_DESC} символов` });
+          return;
+        }
+        nextDescription = value || null;
+      }
+      if (req.body?.color !== undefined) nextColor = normalizeColor(req.body.color);
+      await updateWorkspaceInPostgres({
+        workspaceId: wsId, name: nextName, description: nextDescription, color: nextColor, now: nowIso(),
+      });
+      const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'updated' }, recipients);
+      logAction(userId, 'workspace_updated', `workspace_id=${wsId}`, getClientIp(req));
+      await respondWithWorkspaceDbDetail(wsId, userId, res);
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
