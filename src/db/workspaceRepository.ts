@@ -375,8 +375,8 @@ export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<nu
 
 export async function addWorkspaceMemberInPostgres(input: {
   workspaceId: number; userId?: number; username?: string; role: Exclude<WorkspaceRole, 'owner'>; now: string;
-}): Promise<{
-  await ensureLegacySnapshotWorkspacesImported(); userId: number; found: boolean }> {
+}): Promise<{ userId: number; found: boolean }> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const target = await client.query(
       `SELECT id FROM public.users WHERE is_active = 1 AND
