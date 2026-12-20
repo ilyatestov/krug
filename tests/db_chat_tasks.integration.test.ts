@@ -23,6 +23,7 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     for (const userId of createdUserIds) {
       await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     }
+    await pool.end();
   });
 
   it('persists concurrent creates, updates, deletes, and chat cascades', async () => {
