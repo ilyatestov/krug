@@ -111,6 +111,19 @@ describe('P3-5: In-Chat Tasks & Checklists', () => {
     });
     assert.equal(invalidUpdate.status, 400);
 
+    // A mixed patch with an invalid date must reject the whole update.
+    const rejectedMixedUpdate = await req(`/chats/${chatId}/tasks/${leapYearTask.data.task.id}`, {
+      method: 'PUT',
+      token: alice.token,
+      body: { title: 'Must not be applied', due_date: '2027-02-29' },
+    });
+    assert.equal(rejectedMixedUpdate.status, 400);
+    const unchangedTask = await req(`/chats/${chatId}/tasks`, { token: alice.token });
+    assert.equal(
+      unchangedTask.data.tasks.find((task: { id: number }) => task.id === leapYearTask.data.task.id)?.title,
+      'Leap day'
+    );
+
     // Keep the original task-count assertions isolated from this date-validation case.
     const deleteLeapYearTask = await req(`/chats/${chatId}/tasks/${leapYearTask.data.task.id}`, {
       method: 'DELETE',
