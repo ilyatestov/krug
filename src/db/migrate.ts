@@ -209,7 +209,8 @@ const MIGRATIONS: MigrationDef[] = [
       (await constraintExists('workspace_members_workspace_id_fkey', 'workspace_members')) &&
       (await constraintExists('workspace_members_user_id_fkey', 'workspace_members')) &&
       (await constraintExists('workspace_chats_workspace_id_fkey', 'workspace_chats')) &&
-      (await constraintExists('workspace_chats_chat_id_fkey', 'workspace_chats')),
+      (await constraintExists('workspace_chats_chat_id_fkey', 'workspace_chats')) &&
+      (await constraintExists('workspace_chats_added_by_fkey', 'workspace_chats')),
     up: async () => {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS public.workspaces (
