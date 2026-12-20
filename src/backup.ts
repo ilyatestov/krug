@@ -266,6 +266,10 @@ function sealSnapshotComponents(
   };
 }
 
+export function isPostgresBackupRestoreUnsupported(): boolean {
+  return isPostgresTaskPersistenceActive() || isPostgresWorkspacePersistenceActive();
+}
+
 export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
   const includeExternalFileData = options?.includeExternalFileData !== false;
   const files: Array<[number, SerializedFileRecord]> = [];
