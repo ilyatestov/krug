@@ -265,8 +265,8 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
       pool.query(
         `SELECT c.id AS chat_id,
                 CASE
-                  WHEN c.kind = 'direct' AND member_stats.member_count = 1 THEN 'Избранное'
-                  WHEN c.kind = 'direct' AND member_stats.member_count = 2
+                  WHEN c.kind = 'direct' AND member_stats.member_count = 1 AND member_stats.viewer_is_member THEN 'Избранное'
+                  WHEN c.kind = 'direct' AND member_stats.member_count = 2 AND member_stats.viewer_is_member
                     THEN COALESCE(member_stats.peer_display_name, member_stats.peer_username, c.title, 'Чат #' || c.id::text)
                   ELSE COALESCE(c.title, 'Чат #' || c.id::text)
                 END AS title,
