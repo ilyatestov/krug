@@ -1,5 +1,6 @@
 import { decryptAesGcmPayload } from './cryptoKeys.ts';
 import { markPushSubscriptionsRestored, persistPushSubscriptions } from './push.ts';
+import { getEncryptedObject } from './storage.ts';
 import {
   hasCustomBackupRestoreClientFactory,
   restorePreparedSnapshotToPostgres,
@@ -134,15 +135,23 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
   const reactions = Array.isArray(snap.reactions) ? snap.reactions.map((r) => ({ ...r })) : [];
 
   const files: FileRecord[] = [];
+  const externalStorageFileIds: number[] = [];
   if (Array.isArray(snap.files)) {
-    for (const [, f] of snap.files) {
+    for (const [fileId, f] of snap.files) {
       if (!f) continue;
-      const { iv_b64, auth_tag_b64, data_b64, external_storage: _ext, ...rest } = f;
+      const { iv_b64, auth_tag_b64, data_b64, external_storage, ...rest } = f;
+      const data = Buffer.from(data_b64 || '', 'base64');
+      if (data.length === 0) {
+        if (external_storage !== true || !Number.isInteger(fileId) || fileId <= 0 || !rest.checksum) {
+          throw new Error(`Содержимое файла ${fileId} отсутствует в резервной копии и не отмечено как внешнее хранилище`);
+        }
+        externalStorageFileIds.push(fileId);
+      }
       files.push({
         ...rest,
         iv: Buffer.from(iv_b64 || '', 'base64'),
         auth_tag: Buffer.from(auth_tag_b64 || '', 'base64'),
-        data: Buffer.from(data_b64 || '', 'base64'),
+        data,
       });
     }
   }
@@ -251,6 +260,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     messageEdits,
     reactions,
     files,
+    externalStorageFileIds,
     polls,
     pollVotes,
     notifications,
@@ -366,6 +376,21 @@ export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
   restored_backend: 'postgres' | 'memory';
 }> {
   const prepared = prepareSnapshotForRestore(raw);
+  for (const fileId of prepared.externalStorageFileIds) {
+    const file = prepared.files.find((item) => item.id === fileId);
+    if (!file) {
+      throw new Error(`Файл ${fileId} отсутствует в подготовленном состоянии восстановления`);
+    }
+    const storageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
+    try {
+      const stored = await getEncryptedObject(storageKey);
+      if (!stored || stored.length === 0) {
+        throw new Error('объект не найден');
+      }
+    } catch (error) {
+      throw new Error(`Внешнее содержимое файла ${fileId} недоступно; восстановление отменено до изменения данных: ${error instanceof Error ? error.message : 'ошибка чтения'}`, { cause: error });
+    }
+  }
   if (isPostgresBackupRestoreActive()) {
     await restorePreparedSnapshotToPostgres(prepared);
     const stats = applyPreparedSnapshotToMemDb(prepared);
