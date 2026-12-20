@@ -353,6 +353,53 @@ export const chatTasks = pgTable(
     index('chat_tasks_assignee_due_idx').on(table.assigneeId, table.dueDate),
   ]
 );
+export const workspaces = pgTable(
+  'workspaces',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    color: text('color').notNull(),
+    ownerId: integer('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    inviteCode: text('invite_code').notNull().unique(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('workspaces_invite_code_uidx').on(table.inviteCode),
+    index('workspaces_owner_idx').on(table.ownerId),
+  ]
+);
+
+export const workspaceMembers = pgTable(
+  'workspace_members',
+  {
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull().default('member'),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('workspace_members_role_check', sql`${table.role} IN ('owner', 'admin', 'member')`),
+    uniqueIndex('workspace_members_workspace_user_uidx').on(table.workspaceId, table.userId),
+    index('workspace_members_user_idx').on(table.userId),
+  ]
+);
+
+export const workspaceChats = pgTable(
+  'workspace_chats',
+  {
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    chatId: integer('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    addedBy: integer('added_by').notNull().references(() => users.id),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('workspace_chats_workspace_chat_uidx').on(table.workspaceId, table.chatId),
+    index('workspace_chats_chat_idx').on(table.chatId),
+  ]
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),
