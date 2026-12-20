@@ -3,12 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
+import { canAccessChannelPost } from '../src/scheduledMessages.ts';
 import {
   claimDueScheduledMessagesFromPostgres,
   claimScheduledMessageForSendNowFromPostgres,
   createScheduledMessageInPostgres,
   deleteScheduledMessageFromPostgres,
   exportScheduledMessagesSnapshotFromPostgres,
+  getScheduledChatPostAccessFromPostgres,
   listPendingScheduledForUserChatFromPostgres,
   restoreScheduledMessageInPostgres,
   updateScheduledMessageInPostgres,
@@ -40,11 +42,28 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
     createdUserIds.push(userId);
 
     const chatRes = await pool.query(
-      'INSERT INTO public.chats (created_by, title) VALUES ($1, $2) RETURNING id',
-      [userId, 'Scheduled persistence integration test']
+      'INSERT INTO public.chats (created_by, title, kind) VALUES ($1, $2, $3) RETURNING id',
+      [userId, 'Scheduled persistence integration test', 'channel']
     );
     const chatId = Number(chatRes.rows[0].id);
     createdChatIds.push(chatId);
+    await pool.query(
+      'INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, $3)',
+      [chatId, userId, 'owner']
+    );
+
+    const initialAccess = await getScheduledChatPostAccessFromPostgres(chatId, userId);
+    assert.equal(canAccessChannelPost(initialAccess), true);
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, userId]
+    );
+    const demotedAccess = await getScheduledChatPostAccessFromPostgres(chatId, userId);
+    assert.equal(canAccessChannelPost(demotedAccess), false);
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, userId]
+    );
 
     const now = new Date().toISOString();
     const futureA = new Date(Date.now() + 60_000).toISOString();
