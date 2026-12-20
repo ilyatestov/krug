@@ -289,7 +289,6 @@ export async function claimDueScheduledMessagesFromPostgres(
 ): Promise<ScheduledMessageRecord[]> {
   await ensureLegacySnapshotScheduledImported();
   let client: PoolClient | undefined;
-  const claimToken = randomUUID();
   try {
     client = await pool.connect();
     await client.query('BEGIN');
@@ -304,14 +303,14 @@ export async function claimDueScheduledMessagesFromPostgres(
        )
        UPDATE public.scheduled_messages sm
        SET status = 'processing',
-           claim_token = $3,
-           lease_until = $1::timestamptz + ($4::int * interval '1 millisecond'),
+           claim_token = gen_random_uuid()::text,
+           lease_until = $1::timestamptz + ($3::int * interval '1 millisecond'),
            attempts = sm.attempts + 1,
            updated_at = $1
        FROM due
        WHERE sm.id = due.id
        RETURNING sm.*`,
-      [nowIsoStr, limit, claimToken, leaseMs]
+      [nowIsoStr, limit, leaseMs]
     );
     await client.query('COMMIT');
     return claimed.rows.map(mapScheduledRow).sort((a, b) => a.send_at.localeCompare(b.send_at) || a.id - b.id);
