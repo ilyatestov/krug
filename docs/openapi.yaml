@@ -3,9 +3,11 @@ info:
   title: Круг — Chat Server API
   version: 1.0.0
   description: >
-    Командный и корпоративный чат реального времени «Круг» (Node.js / Express 5 / WebSocket / GraphQL / PWA).
-    Поддерживает локальную автономную персистентность ($0 SQLite + JSON snapshots), RFC 6238 TOTP 2FA,
-    AES-256-GCM шифрование вложений, RFC 8291 Web Push, вебхуки с ретраями и Prometheus-метрики.
+    Командный и корпоративный чат реального времени «Круг» (Node.js / Express 5 / WebSocket / SSE / GraphQL / PWA / Android).
+    Поддерживает как автономный локальный режим ($0 SQLite + шифруемые снимки), так и PostgreSQL (22 таблицы, транзакционное
+    восстановление, FOR UPDATE SKIP LOCKED) с опциональным Redis, RFC 6238 TOTP 2FA, гранулярный RBAC и консоль сессий,
+    AES-256-GCM шифрование вложений, треды, задачи, рабочие пространства, отложенные сообщения, WebRTC-звонки,
+    RFC 8291 Web Push, вебхуки с ретраями и Prometheus-метрики.
 servers:
   - url: /
     description: Текущий инстанс сервера Круг

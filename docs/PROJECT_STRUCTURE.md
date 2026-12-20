@@ -8,49 +8,48 @@ KRUG — модульный монолит на Express 5 и TypeScript с от�
 |---|---|
 | `server.ts` | Сборка Express-приложения, middleware, маршруты, HTTP/WS и graceful shutdown |
 | `src/` | Серверные маршруты, бизнес-логика, безопасность, интеграции и persistence |
-| `src/db/` | Drizzle-схема, подключение PostgreSQL, миграции и репозиторий |
-| `frontend/` | PWA: HTML, CSS, ES modules, Service Worker и manifest |
+| `src/db/` | Drizzle-схема (22 таблицы), подключение PostgreSQL, миграции, репозитории и транзакционное восстановление |
+| `frontend/` | PWA: HTML, CSS, ES2022-модули, иконки, Service Worker и manifest |
 | `android/` | Android WebView-клиент, ресурсы и Gradle-конфигурация |
-| `tests/` | Node.js unit/integration/security/performance и Playwright E2E |
-| `docs/` | Пользовательская, административная и техническая документация, OpenAPI |
-| `tasks/` | План отдельных задач и сводный журнал работ |
-| `scripts/` | Дополнительные проверки, используемые командами npm |
-| `.github/workflows/` | CI и сборка/публикация Android APK |
+| `tests/` | Node.js unit/integration/PostgreSQL/security/performance и Playwright E2E |
+| `docs/` | Пользовательская, административная и техническая документация, бенчмарки, OpenAPI 3.1 |
+| `tasks/` | Краткий сводный статус проекта |
+| `scripts/` | Дополнительные проверки frontend, используемые в `npm run lint` |
+| `.github/workflows/` | CI (verify, PostgreSQL integration, E2E, Docker) и сборка Android APK |
 | `Dockerfile`, `docker-compose.yml` | Контейнеризация |
-| `KRUG_ROADMAP.md` | Приоритеты и критерии дальнейшего развития |
-| `walkthrough.md` | Исторический отчёт security review; не является текущей спецификацией |
+| `KRUG_ROADMAP.md` | Перспективная дорожная карта развития |
 
 ## Серверные модули
 
 | Область | Основные файлы |
 |---|---|
-| Запуск и HTTP | `server.ts` |
-| Аутентификация и сессии | `src/auth.ts`, `src/validation.ts`, `src/rbac.ts` |
-| Чаты и сообщения | `src/chat.ts`, `src/chatService.ts`, `src/messageRoutes.ts`, `src/discoveryRoutes.ts` |
-| Задачи и пространства | `src/tasks.ts`, `src/workspaces.ts` |
-| Realtime | `src/ws.ts`, `src/redis.ts` |
-| Файлы и криптография | `src/files.ts`, `src/storage.ts`, `src/cryptoKeys.ts`, `src/backup.ts` |
-| База данных | `src/db/index.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/db/repository.ts` |
+| Запуск и HTTP | `server.ts`, `src/proxy.ts` |
+| Аутентификация и доступ | `src/auth.ts`, `src/validation.ts`, `src/rbac.ts`, `src/users.ts` |
+| Чаты, сообщения и поиск | `src/chat.ts`, `src/chatService.ts`, `src/messageRoutes.ts`, `src/discoveryRoutes.ts`, `src/polls.ts` |
+| Задачи, пространства, отложенные | `src/tasks.ts`, `src/workspaces.ts`, `src/scheduledMessages.ts` |
+| Realtime и звонки | `src/ws.ts`, `src/calls.ts`, `src/redis.ts` |
+| Файлы и резервное копирование | `src/files.ts`, `src/storage.ts`, `src/cryptoKeys.ts`, `src/backup.ts`, `src/store.ts` |
+| База данных (PostgreSQL) | `src/db/index.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/db/repository.ts`, `src/db/taskRepository.ts`, `src/db/workspaceRepository.ts`, `src/db/scheduledRepository.ts`, `src/db/backupRestore.ts`, `src/db/drizzle.config.ts` |
 | Интеграции и уведомления | `src/oauth.ts`, `src/push.ts`, `src/mailer.ts`, `src/webhooks.ts`, `src/lib/` |
-| Служебные функции | `src/cache.ts`, `src/logging.ts`, `src/proxy.ts`, `src/linkPreview.ts`, `src/graphql.ts`, `src/scheduledMessages.ts` |
+| Служебные функции | `src/cache.ts`, `src/logging.ts`, `src/linkPreview.ts`, `src/graphql.ts` |
 
 ## Клиентские модули
 
 Клиент загружается как нативные ES modules из `frontend/index.html`.
 
-- **Точка сборки UI:** `app.js`, `state.js`, `ui.js`, `icons.js`.
+- **Ядро и UI:** `app.js`, `state.js`, `auth-ui.js`, `ui.js`, `icons.js`.
 - **Чаты и сообщения:** `chat-header.js`, `chat-list.js`, `feed.js`, `message-window.js`, `message-item.js`, `composer.js`.
 - **Форматирование:** `format.js`, `format-chats.js`, `format-markdown.js`, `format-storage.js`.
-- **Диалоги:** `modals.js` и каталог `modals/` с предметными модулями.
+- **Диалоги:** `modals.js` и каталог `modals/` (`admin-modals.js`, `avatars.js`, `chat-actions.js`, `chat-manage.js`, `media-modals.js`, `scheduled-modals.js`, `search-help.js`, `task-modals.js`, `thread-modals.js`, `user-modals.js`, `workspace-modals.js`).
 - **Транспорт и offline:** `api.js`, `realtime.js`, `realtime-events.js`, `offline.js`.
-- **PWA и медиа:** `pwa.js`, `sw.js`, `manifest.json`, `voice.js`, `lightbox.js`, `polls.js`.
+- **PWA, медиа и звонки:** `pwa.js`, `sw.js`, `manifest.json`, `voice.js`, `lightbox.js`, `polls.js`, `calls.js`, `calls-ui.js`.
 
 ## Что не является исходниками
 
-- `node_modules/`, `coverage/`, `test-results/`, `playwright-report/`, `data/` и `logs/` — генерируемые или runtime-каталоги; они не должны попадать в Git.
+- `node_modules/`, `coverage/`, `test-results/`, `playwright-report/`, `dist/`, `data/` и `logs/` — генерируемые или runtime-каталоги (исключены в `.gitignore`).
 - `android/**/build/`, `android/.gradle/` и `android/local.properties` — локальные артефакты Android build.
-- `package-lock.json` — обязательный lockfile npm; его нельзя удалять или редактировать вручную без последующей проверки `npm ci`.
+- `package-lock.json` — обязательный lockfile npm (проект не использует `bun.lock`).
 
 ## Правило удаления и перемещения
 
-Отсутствие прямого импорта не доказывает, что файл не используется. До удаления проверьте статические и динамические импорты, регистрации маршрутов, HTML-ссылки, Service Worker precache, manifest, Android manifest/resources, Docker build context, GitHub Actions, тесты и ссылки в документации. После перемещения обновите все ссылки и запустите полный CI.
+До удаления проверяйте статические и динамические импорты, маршруты, HTML-ссылки, Service Worker precache, manifest, Android-ресурсы, Docker build context, GitHub Actions, тесты и ссылки в документации.

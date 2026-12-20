@@ -1,6 +1,6 @@
 # Круг
 
-**Круг** — командный мессенджер реального времени: веб-клиент PWA, серверное REST/GraphQL API и Android-оболочка на WebView.
+**Круг** — командный мессенджер реального времени с веб-клиентом PWA, серверным REST/GraphQL API, WebSocket/SSE, WebRTC-звонками и Android-оболочкой на WebView.
 
 [![Krug CI](https://github.com/ilyatestov/krug/actions/workflows/ci.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/ci.yml)
 [![Android APK](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml)
@@ -8,20 +8,18 @@
 ## Технологии
 
 - **Runtime:** Node.js `>=22.18`, TypeScript, Express 5.
-- **API и realtime:** REST, GraphQL, WebSocket (`ws`) и SSE fallback.
-- **Web/PWA:** Vanilla JavaScript (нативные ES modules), CSS, Service Worker; отдельная frontend-сборка не требуется.
-- **Android:** Gradle-приложение с WebView.
-- **Данные:** локальное хранилище и резервные снимки; PostgreSQL и Redis подключаются конфигурацией для соответствующих сценариев.
+- **API и realtime:** REST (OpenAPI 3.1), GraphQL (с AST-валидацией), WebSocket (`ws` с replay/backpressure), SSE fallback и WebRTC-сигналинг.
+- **Web/PWA:** Vanilla JavaScript (модульные ES2022-файлы без сборщика), CSS, Service Worker с мягким обновлением.
+- **Android:** Gradle-приложение с защищённым WebView, резервными зеркалами, загрузкой/сохранением файлов и записью голосовых.
+- **Данные:** автономный локальный режим (`node:sqlite` + шифруемые снимки `AES-256-GCM`) или **PostgreSQL** (22 таблицы, Drizzle ORM, транзакционное восстановление резервных копий и `FOR UPDATE SKIP LOCKED` для отложенных сообщений) + опциональный **Redis** (кэш, CSRF, rate limit, присутствие, Pub/Sub).
 
 ## Возможности
 
-- Учётные записи, сессии, TOTP 2FA и профили.
-- Личные и групповые чаты, каналы, папки, рабочие пространства.
-- Сообщения, ответы, реакции, пересылка, поиск, опросы и статусы прочтения.
-- Вложения, голосовые и запланированные сообщения.
-- WebSocket/SSE, PWA и офлайн-возможности.
-- Администрирование, аудит и резервное копирование.
-- Android WebView-клиент и автоматизированная сборка APK.
+- **Учётные записи и безопасность:** сессии через `HttpOnly` cookie, одноразовые realtime-тикеты, TOTP 2FA, OAuth 2.0/OIDC, гранулярный RBAC (`member`/`moderator`/`admin`) и консоль управления активными сессиями.
+- **Коммуникации:** личные и групповые чаты, каналы, папки, «Избранное», рабочие пространства (`workspaces`) с invite-ссылками, цепочки обсуждений (Threads), ответы, реакции, пересылка, мультизакрепление, опросы и статусы прочтения.
+- **Медиа и поиск:** шифруемые вложения `AES-256-GCM` с квотами, ротацией ключей и magic-byte/EICAR проверками, голосовые сообщения (волна и скорость `1x / 1.5x / 2x`), глобальный поиск и фильтры по типам/авторам/датам.
+- **Совместная работа:** задачи и чек-листы внутри чатов, отложенные (запланированные) сообщения с мгновенной отправкой, WebRTC аудио/видеозвонки с демонстрацией экрана.
+- **Эксплуатация:** зашифрованное резервное копирование и транзакционное восстановление, аудит, SMTP/Slack/Telegram/Web Push уведомления, Prometheus-метрики и автоматизированная сборка Android APK.
 
 ## Быстрый старт
 
@@ -41,7 +39,7 @@ npm run build
 npm start
 ```
 
-Перед публичным развертыванием настройте секреты, постоянное хранилище и параметры безопасности. Не используйте демонстрационные значения секретов из примеров.
+Docker Compose (PostgreSQL 16 + Redis 7): скопируйте `.env.example` в `.env`, задайте обязательные секреты и выполните `docker compose up -d --build`.
 
 ## Проверки
 
@@ -60,22 +58,20 @@ npx playwright install chromium
 npx playwright test
 ```
 
-Docker: `docker compose up --build`. Перед внешним доступом задайте секреты, настройте постоянные тома и сетевые правила.
-
 ## Структура
 
 ```text
 .
-├── android/       Android-приложение и Gradle
-├── docs/          Руководства, архитектура, OpenAPI и эксплуатация
-├── frontend/      PWA-клиент на ES modules
-├── scripts/       Вспомогательные проверки
-├── src/           Серверные модули и PostgreSQL-слой
-├── tasks/         План работ и отчёт о ходе задач
-├── tests/         Unit-, integration-, security-, performance- и E2E-тесты
-├── server.ts      Точка входа сервера
-├── package.json   Команды и зависимости
-└── KRUG_ROADMAP.md Техническая дорожная карта
+├── android/          Android-приложение и Gradle
+├── docs/             Руководства, архитектура, бенчмарки и OpenAPI 3.1
+├── frontend/         Модульный PWA-клиент на ES2022
+├── scripts/          Вспомогательные проверки frontend
+├── src/              Серверные модули, безопасность и PostgreSQL-слой (22 таблицы)
+├── tasks/            Сводный статус текущих задач
+├── tests/            Unit-, integration-, PostgreSQL-, security-, perf- и E2E-тесты
+├── server.ts         Точка входа сервера
+├── package.json      Команды и зависимости (npm)
+└── KRUG_ROADMAP.md   Перспективная дорожная карта развития
 ```
 
 Подробности: [карта проекта](docs/PROJECT_STRUCTURE.md).
@@ -90,18 +86,10 @@ Docker: `docker compose up --build`. Перед внешним доступом 
 - [Локальная разработка](docs/DEVELOPMENT.md)
 - [Архитектура и рекомендации](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md)
 - [Тестирование и производительность](docs/testing_and_performance.md)
-- [FAQ](docs/faq_and_troubleshooting.md)
+- [Бенчмарки](docs/BENCHMARKS.md)
 - [OpenAPI 3.1](docs/openapi.yaml)
-- [Дорожная карта](KRUG_ROADMAP.md)
-- [Технический журнал задач](tasks/REPORT.md)
-
-## Принципы разработки
-
-- Не удаляйте модули без проверки импортов, маршрутов, тестов, ресурсов и CI.
-- Сохраняйте совместимость API или документируйте миграцию.
-- Не коммитьте секреты, runtime-данные и результаты локальных запусков тестов.
-- Сопровождайте исправления безопасности регрессионными тестами.
-- Обновляйте документацию вместе с изменением поведения.
+- [Дорожная карта развития](KRUG_ROADMAP.md)
+- [Текущий статус задач](tasks/REPORT.md)
 
 ## Лицензия
 
