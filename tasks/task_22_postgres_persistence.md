@@ -1,11 +1,11 @@
 # PostgreSQL persistence for chat tasks and workspaces
 
-Status: in progress. The first vertical slice persists chat tasks in PostgreSQL and performs a one-time import of legacy snapshot tasks when the new table is empty; workspace persistence, DB-aware backup export, and cross-instance workspace tests remain outstanding.
+Status: in progress. Chat tasks and workspace CRUD now have PostgreSQL repositories and DB-backed routes, with one-time imports of legacy task/workspace snapshots when the corresponding tables are empty. DB-aware backup export and cross-instance integration tests remain outstanding.
 
 ## Current behavior
 
 - Before this PR, `src/tasks.ts` read and wrote `db.chatTasks` and `db.tasksByChat` in the process. The task routes now use `public.chat_tasks` as the source of truth whenever PostgreSQL persistence is enabled; the maps remain the no-DB fallback.
-- `src/workspaces.ts` reads and writes `db.workspaces`, `db.workspaceMembers`, `db.workspaceChats`, and their indexes in the process.
+- Before this stage, `src/workspaces.ts` read and wrote the workspace maps in-process. The workspace routes now use PostgreSQL as the source of truth when configured; the maps remain the no-DB fallback.
 - Snapshot persistence is a recovery/export mechanism, not a transactional multi-instance database. Two app instances can diverge and overwrite each other's in-memory state.
 
 ## Target data model
@@ -34,11 +34,11 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 ## Implementation sequence
 
 1. [x] Add the Drizzle task schema and an idempotent `0008_chat_tasks` migration. It verifies the table, indexes, and expected constraints before recording the migration.
-2. [x] Add PostgreSQL task repository operations. [ ] Add typed workspace repository operations and transactions around workspace creation + owner membership, invite joining, member/role changes, and workspace/chat linking.
+2. [x] Add PostgreSQL task repository operations. [x] Add typed workspace repository operations and transactions around workspace creation + owner membership, invite joining, member/role changes, and workspace/chat linking.
 3. [x] Refactor task routes to await PostgreSQL reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active. The task repository is the source of truth when PostgreSQL is enabled; memory remains the no-DB fallback.
-4. [ ] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Avoid relying on process-local maps for access-control decisions in DB mode.
+4. [x] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Access-control decisions in DB mode use PostgreSQL membership and user-role records.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
-6. [x] Import legacy snapshot tasks once when the new PostgreSQL task table is empty, without overwriting an existing DB task set. [ ] Extend backup export so snapshots include current DB-backed tasks; PostgreSQL remains the source of truth when enabled.
+6. [x] Import legacy task and workspace snapshot records once when the corresponding PostgreSQL tables are empty, without overwriting an existing DB dataset. [ ] Extend backup export so snapshots include current DB-backed tasks and workspaces; PostgreSQL remains the source of truth when enabled.
 7. [x] Add an opt-in PostgreSQL integration test for concurrent task creation, list/stat aggregation, updates, deletes, and chat-delete cascade. [ ] Extend it to rollback, restart recovery, and two application instances observing each other's changes.
 
 ## Acceptance criteria
