@@ -15,7 +15,8 @@ export interface WorkspaceRow {
   updated_at: string;
 }
 
-export interface WorkspaceSummary extends WorkspaceRow {
+export interface WorkspaceSummary extends Omit<WorkspaceRow, 'invite_code'> {
+  invite_code?: string;
   my_role: WorkspaceRole | null;
   member_count: number;
   chat_count: number;
@@ -151,14 +152,16 @@ function toIso(value: unknown): string {
   return value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
 }
 
-function normalizeSummary(row: Record<string, unknown>): WorkspaceSummary {
+function normalizeSummary(row: Record<string, unknown>, isSystemAdmin = false): WorkspaceSummary {
   return {
     id: Number(row['id']),
     name: String(row['name']),
     description: row['description'] === null ? null : String(row['description']),
     color: String(row['color']),
     owner_id: Number(row['owner_id']),
-    invite_code: String(row['invite_code']),
+    ...(isSystemAdmin || row['my_role'] === 'owner' || row['my_role'] === 'admin'
+      ? { invite_code: String(row['invite_code']) }
+      : {}),
     created_at: toIso(row['created_at']),
     updated_at: toIso(row['updated_at']),
     my_role: row['my_role'] === null || row['my_role'] === undefined ? null : row['my_role'] as WorkspaceRole,
@@ -178,7 +181,8 @@ export async function listWorkspaceSummariesFromPostgres(userId: number): Promis
        ORDER BY w.name ASC, w.id ASC`,
       [userId]
     );
-    return result.rows.map(normalizeSummary);
+    const isAdmin = await isSystemAdminFromPostgres(userId);
+    return result.rows.map((row) => normalizeSummary(row, isAdmin));
   } catch (error) {
     throw persistenceError(error);
   }
@@ -248,7 +252,7 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
     );
     const summaryRow = summaryResult.rows[0];
     if (!summaryRow) return null;
-    const summary = normalizeSummary(summaryRow);
+    const summary = normalizeSummary(summaryRow, await isSystemAdminFromPostgres(viewerId));
     const [membersResult, chatsResult] = await Promise.all([
       pool.query(
         `SELECT wm.user_id, u.username, u.display_name, u.avatar_path, wm.role, wm.joined_at
@@ -366,6 +370,7 @@ export async function updateWorkspaceInPostgres(input: {
 export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<number[]> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    await client.query('SELECT id FROM public.workspaces WHERE id = $1 FOR UPDATE', [workspaceId]);
     const members = await client.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     const userIds = members.rows.map((row) => Number(row.user_id));
     await client.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceId]);
