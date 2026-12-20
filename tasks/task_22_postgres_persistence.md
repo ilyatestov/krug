@@ -4,7 +4,7 @@ Status: in progress. The first vertical slice persists chat tasks in PostgreSQL;
 
 ## Current behavior
 
-- `src/tasks.ts` reads and writes `db.chatTasks` and `db.tasksByChat` in the process.
+- Before this PR, `src/tasks.ts` read and wrote `db.chatTasks` and `db.tasksByChat` in the process. The task routes now use `public.chat_tasks` as the source of truth whenever PostgreSQL persistence is enabled; the maps remain the no-DB fallback.
 - `src/workspaces.ts` reads and writes `db.workspaces`, `db.workspaceMembers`, `db.workspaceChats`, and their indexes in the process.
 - Snapshot persistence is a recovery/export mechanism, not a transactional multi-instance database. Two app instances can diverge and overwrite each other's in-memory state.
 
@@ -33,8 +33,8 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 
 ## Implementation sequence
 
-1. Add Drizzle schema definitions and idempotent migrations. Migration checks must detect partially applied tables/indexes, not only one table's existence.
-2. Add typed repository operations. Keep SQL transactions around workspace creation + owner membership, invite joining, member/role changes, and workspace/chat linking.
+1. [x] Add the Drizzle task schema and an idempotent `0008_chat_tasks` migration. It verifies the table, indexes, and expected constraints before recording the migration.
+2. [x] Add PostgreSQL task repository operations. [ ] Add typed workspace repository operations and transactions around workspace creation + owner membership, invite joining, member/role changes, and workspace/chat linking.
 3. [x] Refactor task routes to await PostgreSQL reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active. The task repository is the source of truth when PostgreSQL is enabled; memory remains the no-DB fallback.
 4. [ ] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Avoid relying on process-local maps for access-control decisions in DB mode.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
