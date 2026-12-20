@@ -335,7 +335,11 @@ export async function createWorkspaceInPostgres(input: {
   });
 }
 
-export async function joinWorkspaceByInviteInPostgres(inviteCode: string, userId: number, now: string): Promise<number | null> {
+export async function joinWorkspaceByInviteInPostgres(
+  inviteCode: string,
+  userId: number,
+  now: string
+): Promise<{ workspaceId: number; joined: boolean } | null> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const found = await client.query('SELECT id FROM public.workspaces WHERE invite_code = $1 FOR UPDATE', [inviteCode]);
@@ -349,7 +353,7 @@ export async function joinWorkspaceByInviteInPostgres(inviteCode: string, userId
       [workspaceId, userId, now]
     );
     if (joined.rowCount) await client.query('UPDATE public.workspaces SET updated_at = $2 WHERE id = $1', [workspaceId, now]);
-    return workspaceId;
+    return { workspaceId, joined: joined.rowCount === 1 };
   });
 }
 
