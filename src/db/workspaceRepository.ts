@@ -1,7 +1,8 @@
 import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, pool } from './index.ts';
+import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
-import type { WorkspaceRole } from '../store.ts';
+import { db as memDb, type WorkspaceRole } from '../store.ts';
 
 export interface WorkspaceRow {
   id: number;
@@ -43,6 +44,77 @@ export interface WorkspaceDetail extends WorkspaceSummary {
 function persistenceError(error: unknown): DatabasePersistenceError {
   if (error instanceof DatabasePersistenceError) return error;
   return new DatabasePersistenceError('Не удалось выполнить операцию с рабочим пространством', 503, { cause: error });
+}
+
+let legacyWorkspaceImportPromise: Promise<void> | null = null;
+
+async function ensureLegacySnapshotWorkspacesImported(): Promise<void> {
+  if (legacyWorkspaceImportPromise) return legacyWorkspaceImportPromise;
+  legacyWorkspaceImportPromise = (async () => {
+    await runPendingMigrations();
+    let client: PoolClient | undefined;
+    try {
+      client = await pool.connect();
+      await client.query('BEGIN');
+      await client.query('LOCK TABLE public.workspaces IN SHARE ROW EXCLUSIVE MODE');
+      const marker = await client.query(
+        "SELECT 1 FROM public.schema_migrations WHERE version = 'legacy_workspaces_snapshot_import_v1' LIMIT 1"
+      );
+      if (marker.rowCount === 0) {
+        const existing = await client.query('SELECT COUNT(*)::int AS count FROM public.workspaces');
+        if (Number(existing.rows[0]?.count || 0) === 0 && memDb.workspaces.size > 0) {
+          for (const workspace of memDb.workspaces.values()) {
+            await client.query(
+              `INSERT INTO public.workspaces
+               (id, name, description, color, owner_id, invite_code, created_at, updated_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+               ON CONFLICT (id) DO NOTHING`,
+              [workspace.id, workspace.name, workspace.description, workspace.color, workspace.owner_id,
+               workspace.invite_code, workspace.created_at, workspace.updated_at]
+            );
+          }
+          for (const [workspaceId, members] of memDb.workspaceMembers) {
+            for (const member of members.values()) {
+              await client.query(
+                `INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+                [workspaceId, member.user_id, member.role, member.joined_at]
+              );
+            }
+          }
+          for (const [workspaceId, chats] of memDb.workspaceChats) {
+            for (const linkedChat of chats.values()) {
+              await client.query(
+                `INSERT INTO public.workspace_chats (workspace_id, chat_id, added_by, added_at)
+                 VALUES ($1, $2, $3, $4) ON CONFLICT (workspace_id, chat_id) DO NOTHING`,
+                [workspaceId, linkedChat.chat_id, linkedChat.added_by, linkedChat.added_at]
+              );
+            }
+          }
+          await client.query(
+            `SELECT setval(pg_get_serial_sequence('public.workspaces', 'id'),
+              GREATEST(COALESCE((SELECT MAX(id) FROM public.workspaces), 0), 1),
+              EXISTS (SELECT 1 FROM public.workspaces))`
+          );
+        }
+        await client.query(
+          "INSERT INTO public.schema_migrations (version, description) VALUES ('legacy_workspaces_snapshot_import_v1', 'One-time import of legacy snapshot workspaces') ON CONFLICT DO NOTHING"
+        );
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      if (client) await client.query('ROLLBACK').catch(() => undefined);
+      throw persistenceError(error);
+    } finally {
+      client?.release();
+    }
+  })();
+  try {
+    await legacyWorkspaceImportPromise;
+  } catch (error) {
+    legacyWorkspaceImportPromise = null;
+    throw error;
+  }
 }
 
 export function isPostgresWorkspacePersistenceActive(): boolean {
@@ -97,6 +169,7 @@ function normalizeSummary(row: Record<string, unknown>): WorkspaceSummary {
 }
 
 export async function listWorkspaceSummariesFromPostgres(userId: number): Promise<WorkspaceSummary[]> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query(
       `${SUMMARY_SELECT}
@@ -112,6 +185,7 @@ export async function listWorkspaceSummariesFromPostgres(userId: number): Promis
 }
 
 export async function getWorkspaceFromPostgres(workspaceId: number): Promise<WorkspaceRow | null> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query(
       'SELECT id, name, description, color, owner_id, invite_code, created_at, updated_at FROM public.workspaces WHERE id = $1 LIMIT 1',
@@ -130,6 +204,7 @@ export async function getWorkspaceFromPostgres(workspaceId: number): Promise<Wor
 }
 
 export async function isSystemAdminFromPostgres(userId: number): Promise<boolean> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query("SELECT 1 FROM public.users WHERE id = $1 AND role = 'admin' AND is_active = 1 LIMIT 1", [userId]);
     return result.rowCount === 1;
@@ -139,6 +214,7 @@ export async function isSystemAdminFromPostgres(userId: number): Promise<boolean
 }
 
 export async function getWorkspaceRoleFromPostgres(workspaceId: number, userId: number): Promise<WorkspaceRole | null> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query(
       'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1',
@@ -151,6 +227,7 @@ export async function getWorkspaceRoleFromPostgres(workspaceId: number, userId: 
 }
 
 export async function getWorkspaceMemberIdsFromPostgres(workspaceId: number): Promise<number[]> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     return result.rows.map((row) => Number(row.user_id));
@@ -160,6 +237,7 @@ export async function getWorkspaceMemberIdsFromPostgres(workspaceId: number): Pr
 }
 
 export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewerId: number): Promise<WorkspaceDetail | null> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const summaryResult = await pool.query(
       `${SUMMARY_SELECT}
@@ -230,6 +308,7 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
 export async function createWorkspaceInPostgres(input: {
   name: string; description: string | null; color: string; ownerId: number; inviteCode: string; now: string;
 }): Promise<number> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const created = await client.query(
       `INSERT INTO public.workspaces (name, description, color, owner_id, invite_code, created_at, updated_at)
@@ -247,6 +326,7 @@ export async function createWorkspaceInPostgres(input: {
 }
 
 export async function joinWorkspaceByInviteInPostgres(inviteCode: string, userId: number, now: string): Promise<number | null> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const found = await client.query('SELECT id FROM public.workspaces WHERE invite_code = $1 FOR UPDATE', [inviteCode]);
     if (!found.rows[0]) return null;
@@ -266,6 +346,7 @@ export async function joinWorkspaceByInviteInPostgres(inviteCode: string, userId
 export async function updateWorkspaceInPostgres(input: {
   workspaceId: number; name?: string; description?: string | null; color?: string; now: string;
 }): Promise<boolean> {
+  await ensureLegacySnapshotWorkspacesImported();
   try {
     const result = await pool.query(
       `UPDATE public.workspaces SET
@@ -283,6 +364,7 @@ export async function updateWorkspaceInPostgres(input: {
 }
 
 export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<number[]> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const members = await client.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     const userIds = members.rows.map((row) => Number(row.user_id));
@@ -293,7 +375,8 @@ export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<nu
 
 export async function addWorkspaceMemberInPostgres(input: {
   workspaceId: number; userId?: number; username?: string; role: Exclude<WorkspaceRole, 'owner'>; now: string;
-}): Promise<{ userId: number; found: boolean }> {
+}): Promise<{
+  await ensureLegacySnapshotWorkspacesImported(); userId: number; found: boolean }> {
   return transaction(async (client) => {
     const target = await client.query(
       `SELECT id FROM public.users WHERE is_active = 1 AND
@@ -316,6 +399,7 @@ export async function addWorkspaceMemberInPostgres(input: {
 }
 
 export async function removeWorkspaceMemberInPostgres(workspaceId: number, userId: number, now: string): Promise<WorkspaceRole | null> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const member = await client.query(
       'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE',
@@ -331,6 +415,7 @@ export async function removeWorkspaceMemberInPostgres(workspaceId: number, userI
 export async function linkChatToWorkspaceInPostgres(input: {
   workspaceId: number; chatId: number; userId: number; now: string; allowNonMember?: boolean;
 }): Promise<'linked' | 'workspace_missing' | 'chat_missing' | 'not_chat_member'> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 FOR UPDATE', [input.workspaceId]);
     if (!workspace.rows[0]) return 'workspace_missing';
@@ -350,6 +435,7 @@ export async function linkChatToWorkspaceInPostgres(input: {
 }
 
 export async function unlinkChatFromWorkspaceInPostgres(workspaceId: number, chatId: number, now: string): Promise<boolean> {
+  await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
     const deleted = await client.query(
       'DELETE FROM public.workspace_chats WHERE workspace_id = $1 AND chat_id = $2 RETURNING workspace_id',
