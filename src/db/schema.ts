@@ -1,6 +1,8 @@
 import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
+  date,
   index,
   integer,
   pgTable,
@@ -330,6 +332,27 @@ export const pollVotes = pgTable(
   ]
 );
 
+export const chatTasks = pgTable(
+  'chat_tasks',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    isDone: integer('is_done').notNull().default(0),
+    createdBy: integer('created_by').notNull().references(() => users.id),
+    assigneeId: integer('assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    dueDate: date('due_date', { mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    completedBy: integer('completed_by').references(() => users.id, { onDelete: 'set null' }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    check('chat_tasks_is_done_check', sql`${table.isDone} IN (0, 1)`),
+    index('chat_tasks_chat_done_id_idx').on(table.chatId, table.isDone, table.id),
+    index('chat_tasks_assignee_due_idx').on(table.assigneeId, table.dueDate),
+  ]
+);
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),
