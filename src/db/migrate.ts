@@ -245,7 +245,7 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON public.workspaces (owner_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON public.workspace_members (user_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_chats_chat_idx ON public.workspace_chats (chat_id)`);
-      await db.execute(sql`CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON public.workspaces (owner_id)`);
+
     },
   }
 ];
