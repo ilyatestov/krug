@@ -81,6 +81,14 @@ export interface DbTxContext {
     chatKind: string;
     memberRole: string | null;
   } | null>;
+  markScheduledMessageSent?(input: {
+    id: number;
+    claimToken: string;
+    chatId: number;
+    senderId: number;
+    messageId: number;
+    now: string;
+  }): Promise<boolean>;
   listChatMembers(chatId: number): Promise<ChatMemberRecord[]>;
   listUserChatIds(userId: number): Promise<number[]>;
   findFirstActiveWelcomeChat(): Promise<ChatRecord | null>;
