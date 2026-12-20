@@ -151,6 +151,7 @@ interface SnapshotPersistenceOverrides {
   workspaceMembers?: Array<[number, WorkspaceMemberRecord[]]>;
   workspaceChats?: Array<[number, WorkspaceChatRecord[]]>;
   workspaceSeq?: number;
+  taskSeq?: number;
 }
 
 function sealSnapshotComponents(
@@ -257,7 +258,11 @@ function sealSnapshotComponents(
       Array.from(map.values()),
     ]),
     auditLog: [...db.auditLog],
-    seq: { ...db.seq, ...(overrides.workspaceSeq !== undefined ? { workspace: overrides.workspaceSeq } : {}) },
+    seq: {
+      ...db.seq,
+      ...(overrides.taskSeq !== undefined ? { task: overrides.taskSeq } : {}),
+      ...(overrides.workspaceSeq !== undefined ? { workspace: overrides.workspaceSeq } : {}),
+    },
   };
 }
 
@@ -340,6 +345,7 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
   const overrides: SnapshotPersistenceOverrides = {};
   if (isPostgresTaskPersistenceActive()) {
     overrides.chatTasks = await exportChatTasksSnapshotFromPostgres();
+    overrides.taskSeq = overrides.chatTasks.reduce((maxId, [id]) => Math.max(maxId, id), db.seq.task);
   }
   if (isPostgresWorkspacePersistenceActive()) {
     const workspaceSnapshot = await exportWorkspacesSnapshotFromPostgres();
