@@ -13,7 +13,7 @@ import {
   exportScheduledMessagesSnapshotFromPostgres,
   getScheduledChatPostAccessFromPostgres,
   listPendingScheduledForUserChatFromPostgres,
-  restoreScheduledMessageInPostgres,
+  releaseScheduledMessageClaimFromPostgres,
   updateScheduledMessageInPostgres,
 } from '../src/db/scheduledRepository.ts';
 
@@ -190,24 +190,74 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
       claimDueScheduledMessagesFromPostgres(new Date().toISOString(), 10),
       claimDueScheduledMessagesFromPostgres(new Date().toISOString(), 10),
     ]);
-    const claimedIds = [...claim1, ...claim2].filter((r) => r.chat_id === chatId).map((r) => r.id);
-    assert.deepEqual(claimedIds, [a.record.id]);
+    const claimedRows = [...claim1, ...claim2].filter((r) => r.chat_id === chatId);
+    assert.deepEqual(claimedRows.map((r) => r.id), [a.record.id]);
+    const dueClaim = claimedRows[0];
+    assert.equal(dueClaim.status, 'processing');
+    assert.ok(dueClaim.claim_token);
 
-    // Restore on simulated failure preserves failed status & error text
-    await restoreScheduledMessageInPostgres({
-      ...a.record,
-      status: 'failed',
-      error: 'Simulated send failure',
-      updated_at: now,
-    });
-    const afterRestore = await pool.query('SELECT status, error FROM public.scheduled_messages WHERE id = $1', [a.record.id]);
-    assert.equal(afterRestore.rows[0]?.status, 'failed');
-    assert.equal(afterRestore.rows[0]?.error, 'Simulated send failure');
+    const previousDbTestFlag = process.env['KRUG_ENABLE_DB_TESTS'];
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    try {
+      await createMessageTx({
+        chat: undefined,
+        chatId,
+        userId,
+        body: 'Scheduled message committed with its sent marker',
+        msgType: 'text',
+        fileId: null,
+        replyTo: null,
+        forwardedFrom: null,
+        linkPreview: null,
+        voiceDurationSec: null,
+        now: new Date().toISOString(),
+        notifDrafts: [],
+        requireCurrentPostAccess: true,
+        scheduledMessageClaim: { id: dueClaim.id, token: dueClaim.claim_token! },
+      });
+    } finally {
+      if (previousDbTestFlag === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+      else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTestFlag;
+    }
+    const sentRow = await pool.query(
+      'SELECT status, sent_message_id, claim_token, lease_until FROM public.scheduled_messages WHERE id = $1',
+      [a.record.id]
+    );
+    assert.equal(sentRow.rows[0]?.status, 'sent');
+    assert.ok(Number(sentRow.rows[0]?.sent_message_id) > 0);
+    assert.equal(sentRow.rows[0]?.claim_token, null);
+    assert.equal(sentRow.rows[0]?.lease_until, null);
 
-    // Send-now claim & delete
+    // Send-now uses a lease; an expired claim is recoverable and an old token cannot release it.
     const sendNowClaimed = await claimScheduledMessageForSendNowFromPostgres(b.record.id, chatId, userId);
     assert.equal(sendNowClaimed?.id, b.record.id);
-    assert.equal(await deleteScheduledMessageFromPostgres(b.record.id, chatId, userId), false);
+    assert.equal(sendNowClaimed?.status, 'processing');
+    assert.ok(sendNowClaimed?.claim_token);
+    await pool.query('UPDATE public.scheduled_messages SET lease_until = $2 WHERE id = $1', [
+      b.record.id,
+      new Date(Date.now() - 1_000).toISOString(),
+    ]);
+    const reclaimed = await claimDueScheduledMessagesFromPostgres(new Date().toISOString(), 10);
+    const reclaimedB = reclaimed.find((r) => r.id === b.record.id);
+    assert.ok(reclaimedB?.claim_token);
+    assert.notEqual(reclaimedB?.claim_token, sendNowClaimed?.claim_token);
+    assert.equal(
+      await releaseScheduledMessageClaimFromPostgres({
+        id: b.record.id,
+        claimToken: sendNowClaimed!.claim_token!,
+        status: 'pending',
+      }),
+      false
+    );
+    assert.equal(
+      await releaseScheduledMessageClaimFromPostgres({
+        id: b.record.id,
+        claimToken: reclaimedB!.claim_token!,
+        status: 'pending',
+      }),
+      true
+    );
+    assert.equal(await deleteScheduledMessageFromPostgres(b.record.id, chatId, userId), true);
 
     // Chat delete cascade removes remaining scheduled rows
     await pool.query('DELETE FROM public.chats WHERE id = $1', [chatId]);
