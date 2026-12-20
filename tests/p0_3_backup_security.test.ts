@@ -404,7 +404,7 @@ describe('P0-3: encrypted backups, sealed secrets, pushSubscriptions snapshot & 
       assert.equal(encReads.length, 0, 'persistence flush must not synchronously read .enc object files');
 
       const asyncFullSnapshot = await exportStoreSnapshotAsync({ includeExternalFileData: true });
-      assert.equal(encReads.length, 0, 'async full snapshot export must use async fs.promises.readFile');
+      assert.equal(encReads.length, 0, 'async full snapshot export must use non-blocking external-object reads');
       const asyncFileEntry = asyncFullSnapshot.files.find(([id]) => id === fileId)?.[1];
       assert.ok(asyncFileEntry && asyncFileEntry.data_b64.length > 0);
     } finally {
