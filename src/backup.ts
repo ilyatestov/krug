@@ -346,7 +346,7 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
     overrides.workspaces = workspaceSnapshot.workspaces;
     overrides.workspaceMembers = workspaceSnapshot.workspaceMembers;
     overrides.workspaceChats = workspaceSnapshot.workspaceChats;
-    overrides.workspaceSeq = Math.max(db.seq.workspace, ...workspaceSnapshot.workspaces.map(([id]) => id), 0);
+    overrides.workspaceSeq = workspaceSnapshot.workspaces.reduce((maxId, [id]) => Math.max(maxId, id), db.seq.workspace);
   }
   return sealSnapshotComponents(files, overrides);
 }
