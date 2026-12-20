@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
-import { exportStoreSnapshotAsync, restoreStoreSnapshotAsync } from '../src/backup.ts';
+import { encryptBackupEnvelope, exportStoreSnapshotAsync, restoreLatestBackupIfEmptyAsync, restoreStoreSnapshotAsync } from '../src/backup.ts';
 import { deleteEncryptedObject, getEncryptedObject, putEncryptedObject } from '../src/storage.ts';
 import { db, resetStore, type FileRecord, type UserRecord } from '../src/store.ts';
 
@@ -18,9 +18,12 @@ describe('external file storage in backups', () => {
     'SQL_PASSWORD',
     'SQL_DB_NAME',
     'KRUG_ENABLE_DB_TESTS',
+    'KRUG_BACKUP_DIR',
+    'KRUG_AUTO_RESTORE',
   ] as const;
   const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
   const storageDir = mkdtempSync(path.join(tmpdir(), 'krug-backup-objects-'));
+  const backupDir = mkdtempSync(path.join(tmpdir(), 'krug-backup-auto-'));
 
   after(() => {
     resetStore();
@@ -30,6 +33,7 @@ describe('external file storage in backups', () => {
       else process.env[key] = value;
     }
     rmSync(storageDir, { recursive: true, force: true });
+    rmSync(backupDir, { recursive: true, force: true });
   });
 
   it('includes external objects in full backups and fails closed when an object is missing', async () => {
@@ -104,6 +108,23 @@ describe('external file storage in backups', () => {
     assert.equal(externalOnlyFile?.external_storage, true);
 
     await restoreStoreSnapshotAsync(externalOnlyBackup);
+    assert.equal(db.files.get(file.id)?.data.length, 0);
+    assert.deepEqual(await getEncryptedObject(storageKey), encryptedPayload);
+
+    // Startup auto-restore must use the async object-store preflight before changing memory.
+    process.env['KRUG_BACKUP_DIR'] = backupDir;
+    process.env['KRUG_AUTO_RESTORE'] = '1';
+    mkdirSync(backupDir, { recursive: true });
+    writeFileSync(
+      path.join(backupDir, 'krug-backup-auto-restore.json'),
+      JSON.stringify(encryptBackupEnvelope(externalOnlyBackup)),
+      'utf-8'
+    );
+    resetStore();
+    const autoRestored = await restoreLatestBackupIfEmptyAsync();
+    assert.equal(autoRestored.restored, true);
+    assert.equal(autoRestored.source, 'krug-backup-auto-restore.json');
+    assert.equal(db.users.has(user.id), true);
     assert.equal(db.files.get(file.id)?.data.length, 0);
     assert.deepEqual(await getEncryptedObject(storageKey), encryptedPayload);
 
