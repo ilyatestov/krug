@@ -96,6 +96,9 @@ async function getWorkspaceDbAccess(
   workspaceId: number,
   userId: number
 ): Promise<{ exists: boolean; role: WorkspaceRole | null; isSystemAdmin: boolean }> {
+  if (!Number.isInteger(workspaceId) || workspaceId <= 0) {
+    return { exists: false, role: null, isSystemAdmin: false };
+  }
   const [workspace, role, isAdmin] = await Promise.all([
     getWorkspaceFromPostgres(workspaceId),
     getWorkspaceRoleFromPostgres(workspaceId, userId),
@@ -634,6 +637,10 @@ workspacesRouter.delete('/:workspace_id/members/:user_id', requireUser, async (r
   const wsId = Number(req.params.workspace_id);
   const targetUserId = Number(req.params.user_id);
   const userId = req.userId!;
+  if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
+    res.status(404).json({ detail: 'Участник не найден' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const access = await getWorkspaceDbAccess(wsId, userId);
@@ -788,6 +795,10 @@ workspacesRouter.delete('/:workspace_id/chats/:chat_id', requireUser, async (req
       }
       if (!(access.role === 'owner' || access.role === 'admin' || access.isSystemAdmin)) {
         res.status(403).json({ detail: 'Требуются права владельца или администратора пространства' });
+        return;
+      }
+      if (!Number.isInteger(chatId) || chatId <= 0) {
+        await respondWithWorkspaceDbDetail(wsId, userId, res);
         return;
       }
       await unlinkChatFromWorkspaceInPostgres(wsId, chatId, nowIso());
