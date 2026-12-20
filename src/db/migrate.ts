@@ -30,6 +30,13 @@ async function tableExists(tableName: string): Promise<boolean> {
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
 
+async function constraintExists(constraintName: string): Promise<boolean> {
+  const res = await db.execute(
+    sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraintName} AND conrelid = 'public.chat_tasks'::regclass LIMIT 1`
+  );
+  return Array.isArray(res.rows) && res.rows.length > 0;
+}
+
 const MIGRATIONS: MigrationDef[] = [
   {
     version: '0001_gin_russian_fts',
@@ -144,7 +151,12 @@ const MIGRATIONS: MigrationDef[] = [
     checkExists: async () =>
       (await tableExists('chat_tasks')) &&
       (await indexExists('chat_tasks_chat_done_id_idx')) &&
-      (await indexExists('chat_tasks_assignee_due_idx')),
+      (await indexExists('chat_tasks_assignee_due_idx')) &&
+      (await constraintExists('chat_tasks_is_done_check')) &&
+      (await constraintExists('chat_tasks_chat_id_fkey')) &&
+      (await constraintExists('chat_tasks_created_by_fkey')) &&
+      (await constraintExists('chat_tasks_assignee_id_fkey')) &&
+      (await constraintExists('chat_tasks_completed_by_fkey')),
     up: async () => {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS public.chat_tasks (
