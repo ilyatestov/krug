@@ -63,7 +63,7 @@ function sendPersistenceError(error: unknown, res: Response): boolean {
 function normalizeDueDate(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const s = String(raw).trim();
-  const match = /^(\\d{4})-(\\d{2})-(\\d{2})$/.exec(s);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
   if (!match) return null;
 
   const year = Number(match[1]);
