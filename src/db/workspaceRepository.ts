@@ -2,7 +2,13 @@ import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
-import { db as memDb, type WorkspaceRole } from '../store.ts';
+import {
+  db as memDb,
+  type WorkspaceChatRecord,
+  type WorkspaceMemberRecord,
+  type WorkspaceRecord,
+  type WorkspaceRole,
+} from '../store.ts';
 
 export interface WorkspaceRow {
   id: number;
@@ -449,4 +455,56 @@ export async function unlinkChatFromWorkspaceInPostgres(workspaceId: number, cha
     if (deleted.rowCount) await client.query('UPDATE public.workspaces SET updated_at = $2 WHERE id = $1', [workspaceId, now]);
     return deleted.rowCount === 1;
   });
+}
+
+
+export async function exportWorkspacesSnapshotFromPostgres(): Promise<{
+  workspaces: Array<[number, WorkspaceRecord]>;
+  workspaceMembers: Array<[number, WorkspaceMemberRecord[]]>;
+  workspaceChats: Array<[number, WorkspaceChatRecord[]]>;
+}> {
+  await ensureLegacySnapshotWorkspacesImported();
+  try {
+    const [workspacesResult, membersResult, chatsResult] = await Promise.all([
+      pool.query('SELECT id, name, description, color, owner_id, invite_code, created_at, updated_at FROM public.workspaces ORDER BY id ASC'),
+      pool.query('SELECT workspace_id, user_id, role, joined_at FROM public.workspace_members ORDER BY workspace_id, user_id'),
+      pool.query('SELECT workspace_id, chat_id, added_by, added_at FROM public.workspace_chats ORDER BY workspace_id, chat_id'),
+    ]);
+    const workspaces: Array<[number, WorkspaceRecord]> = workspacesResult.rows.map((row) => {
+      const workspace: WorkspaceRecord = {
+        id: Number(row.id), name: String(row.name),
+        description: row.description === null ? null : String(row.description),
+        color: String(row.color), owner_id: Number(row.owner_id), invite_code: String(row.invite_code),
+        created_at: toIso(row.created_at), updated_at: toIso(row.updated_at),
+      };
+      return [workspace.id, workspace];
+    });
+    const memberMaps = new Map<number, WorkspaceMemberRecord[]>();
+    for (const row of membersResult.rows) {
+      const workspaceId = Number(row.workspace_id);
+      const members = memberMaps.get(workspaceId) || [];
+      members.push({
+        workspace_id: workspaceId, user_id: Number(row.user_id), role: row.role as WorkspaceRole,
+        joined_at: toIso(row.joined_at),
+      });
+      memberMaps.set(workspaceId, members);
+    }
+    const chatMaps = new Map<number, WorkspaceChatRecord[]>();
+    for (const row of chatsResult.rows) {
+      const workspaceId = Number(row.workspace_id);
+      const chats = chatMaps.get(workspaceId) || [];
+      chats.push({
+        workspace_id: workspaceId, chat_id: Number(row.chat_id), added_by: Number(row.added_by),
+        added_at: toIso(row.added_at),
+      });
+      chatMaps.set(workspaceId, chats);
+    }
+    return {
+      workspaces,
+      workspaceMembers: Array.from(memberMaps.entries()),
+      workspaceChats: Array.from(chatMaps.entries()),
+    };
+  } catch (error) {
+    throw persistenceError(error);
+  }
 }
