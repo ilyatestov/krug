@@ -4,6 +4,24 @@ import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } fro
 import { schedulePersistenceFlush } from './backup.ts';
 import { isSystemAdmin, resolveChatTitleForViewer } from './chatService.ts';
 import { logAction } from './logging.ts';
+import { DatabasePersistenceError } from './db/repository.ts';
+import {
+  addWorkspaceMemberInPostgres,
+  createWorkspaceInPostgres,
+  deleteWorkspaceInPostgres,
+  getWorkspaceDetailFromPostgres,
+  getWorkspaceFromPostgres,
+  getWorkspaceMemberIdsFromPostgres,
+  getWorkspaceRoleFromPostgres,
+  isPostgresWorkspacePersistenceActive,
+  isSystemAdminFromPostgres,
+  joinWorkspaceByInviteInPostgres,
+  linkChatToWorkspaceInPostgres,
+  listWorkspaceSummariesFromPostgres,
+  removeWorkspaceMemberInPostgres,
+  unlinkChatFromWorkspaceInPostgres,
+  updateWorkspaceInPostgres,
+} from './db/workspaceRepository.ts';
 import {
   db,
   getChatMembers,
@@ -63,6 +81,36 @@ function broadcastWorkspace(wsId: number, payload: unknown, extraUserIds: number
   for (const uid of recipients) {
     sendToUser(uid, payload);
   }
+}
+
+function broadcastWorkspaceToUsers(payload: unknown, userIds: number[]): void {
+  for (const userId of new Set(userIds)) sendToUser(userId, payload);
+}
+
+function sendWorkspaceDbError(error: unknown, res: Response): void {
+  const status = error instanceof DatabasePersistenceError ? error.statusCode : 503;
+  res.status(status).json({ detail: 'Сервис рабочих пространств временно недоступен' });
+}
+
+async function getWorkspaceDbAccess(
+  workspaceId: number,
+  userId: number
+): Promise<{ exists: boolean; role: WorkspaceRole | null; isSystemAdmin: boolean }> {
+  const [workspace, role, isAdmin] = await Promise.all([
+    getWorkspaceFromPostgres(workspaceId),
+    getWorkspaceRoleFromPostgres(workspaceId, userId),
+    isSystemAdminFromPostgres(userId),
+  ]);
+  return { exists: workspace !== null, role, isSystemAdmin: isAdmin };
+}
+
+async function respondWithWorkspaceDbDetail(workspaceId: number, userId: number, res: Response): Promise<void> {
+  const workspace = await getWorkspaceDetailFromPostgres(workspaceId, userId);
+  if (!workspace) {
+    res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+    return;
+  }
+  res.json({ workspace });
 }
 
 function linkMember(wsId: number, record: WorkspaceMemberRecord): void {
