@@ -16,7 +16,7 @@ import {
 } from './src/auth.ts';
 import {
   flushPersistenceSync,
-  restoreLatestBackupIfEmpty,
+  restoreLatestBackupIfEmptyAsync,
   startAutomaticBackupScheduler,
 } from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
@@ -71,17 +71,6 @@ const FRONTEND_DIR = path.join(__dirname, 'frontend');
 
 export function createApp() {
   validateProductionEncryptionConfig();
-  try {
-    const restored = restoreLatestBackupIfEmpty();
-    if (restored.restored) {
-      console.log(
-        `[krug][persistence] Restored ${restored.restored_users} users, ${restored.restored_chats} chats, ${restored.restored_messages} messages from ${restored.source}`
-      );
-    }
-  } catch (err) {
-    console.warn('[krug][persistence] Failed to auto-restore backup on startup:', err);
-  }
-
   const app = express();
   app.disable('x-powered-by');
   app.set('trust proxy', parseTrustProxySetting(process.env.KRUG_TRUST_PROXY));
@@ -482,6 +471,16 @@ if (isMainEntry()) {
     console.log(
       `[krug] Starting server on http://${HOST}:${PORT} (node=${process.version}, env=${process.env.NODE_ENV || 'development'})`
     );
+    try {
+      const restored = await restoreLatestBackupIfEmptyAsync();
+      if (restored.restored) {
+        console.log(
+          `[krug][persistence] Restored ${restored.restored_users} users, ${restored.restored_chats} chats, ${restored.restored_messages} messages from ${restored.source}`
+        );
+      }
+    } catch (err) {
+      console.warn('[krug][persistence] Failed to auto-restore backup on startup:', err);
+    }
     const app = createApp();
     const server = http.createServer(app);
     attachWebSocket(server);
