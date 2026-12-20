@@ -1,6 +1,6 @@
 # PostgreSQL persistence for chat tasks and workspaces
 
-Status: planned; implementation must be delivered in small, independently testable changes.
+Status: in progress. The first vertical slice persists chat tasks in PostgreSQL; workspace persistence and cross-instance workspace tests remain outstanding.
 
 ## Current behavior
 
@@ -35,11 +35,11 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 
 1. Add Drizzle schema definitions and idempotent migrations. Migration checks must detect partially applied tables/indexes, not only one table's existence.
 2. Add typed repository operations. Keep SQL transactions around workspace creation + owner membership, invite joining, member/role changes, and workspace/chat linking.
-3. Refactor task routes to await repository reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active.
-4. Refactor workspace routes and serialization to load membership/chat relationships from the repository. Avoid relying on process-local maps for access-control decisions in DB mode.
+3. [x] Refactor task routes to await PostgreSQL reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active. The task repository is the source of truth when PostgreSQL is enabled; memory remains the no-DB fallback.
+4. [ ] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Avoid relying on process-local maps for access-control decisions in DB mode.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
-6. Extend startup hydration and backup export/import so legacy snapshots remain restorable and DB-backed records are not silently omitted. PostgreSQL remains the source of truth when enabled.
-7. Add integration tests using a real disposable PostgreSQL instance: CRUD, FK cascades, uniqueness, rollback, concurrent invite joins, concurrent task updates, restart recovery, and two application instances observing each other's changes.
+6. [ ] Extend startup hydration and backup export/import so legacy snapshots remain restorable and DB-backed records are not silently omitted. PostgreSQL remains the source of truth when enabled.
+7. [x] Add an opt-in PostgreSQL integration test for concurrent task creation, list/stat aggregation, updates, deletes, and chat-delete cascade. [ ] Extend it to rollback, restart recovery, and two application instances observing each other's changes.
 
 ## Acceptance criteria
 
