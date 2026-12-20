@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
+import { createMessageTx, DatabasePersistenceError } from '../src/db/repository.ts';
 import { canAccessChannelPost } from '../src/scheduledMessages.ts';
 import {
   claimDueScheduledMessagesFromPostgres,
@@ -60,6 +61,62 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
     );
     const demotedAccess = await getScheduledChatPostAccessFromPostgres(chatId, userId);
     assert.equal(canAccessChannelPost(demotedAccess), false);
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, userId]
+    );
+
+    const previousDbTestFlag = process.env['KRUG_ENABLE_DB_TESTS'];
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    try {
+      const nowForMessage = new Date().toISOString();
+      await createMessageTx({
+        chat: undefined,
+        chatId,
+        userId,
+        body: 'Atomic authorization test message',
+        msgType: 'text',
+        fileId: null,
+        replyTo: null,
+        forwardedFrom: null,
+        linkPreview: null,
+        voiceDurationSec: null,
+        now: nowForMessage,
+        notifDrafts: [],
+        requireCurrentPostAccess: true,
+      });
+      await pool.query(
+        "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+        [chatId, userId]
+      );
+      await assert.rejects(
+        createMessageTx({
+          chat: undefined,
+          chatId,
+          userId,
+          body: 'This message must be rejected',
+          msgType: 'text',
+          fileId: null,
+          replyTo: null,
+          forwardedFrom: null,
+          linkPreview: null,
+          voiceDurationSec: null,
+          now: new Date().toISOString(),
+          notifDrafts: [],
+          requireCurrentPostAccess: true,
+        }),
+        (error: unknown) => error instanceof DatabasePersistenceError && error.statusCode === 403
+      );
+      const createdCount = await pool.query(
+        'SELECT COUNT(*)::int AS count FROM public.messages WHERE chat_id = $1 AND sender_id = $2',
+        [chatId, userId]
+      );
+      assert.equal(Number(createdCount.rows[0]?.count), 1);
+    } finally {
+      if (previousDbTestFlag === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+      else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTestFlag;
+    }
+
     await pool.query(
       "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
       [chatId, userId]
