@@ -133,11 +133,11 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
   const now = nowIso();
   try {
     if (isPostgresTaskPersistenceActive()) {
-      await createChatTaskInPostgres({
+      const created = await createChatTaskInPostgres({
         chatId, title, createdBy: userId, assigneeId: rawAssignee, dueDate, now,
       });
       const summary = await listChatTasksFromPostgres(chatId);
-      const task = summary.tasks[0];
+      const task = summary.tasks.find((item) => item.id === created.id)!;
       broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
       logAction(userId, 'task_created', `chat_id=${chatId} task_id=${task.id}`, getClientIp(req));
       res.json({ task, stats: summary.stats });
