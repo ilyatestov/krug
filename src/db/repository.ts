@@ -771,6 +771,7 @@ export interface CreateMessageTxInput {
   };
   notifDrafts: NotificationDraftInput[];
   requireCurrentPostAccess?: boolean;
+  scheduledMessageClaim?: { id: number; token: string };
 }
 
 export async function createMessageTx(input: CreateMessageTxInput): Promise<{
@@ -877,6 +878,19 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
       deleted_by: null,
     };
     await tx.upsertMessage(msg);
+    if (input.scheduledMessageClaim) {
+      const finalized = await tx.markScheduledMessageSent?.({
+        id: input.scheduledMessageClaim.id,
+        claimToken: input.scheduledMessageClaim.token,
+        chatId: input.chatId,
+        senderId: input.userId,
+        messageId,
+        now: input.now,
+      });
+      if (!finalized) {
+        throw new DatabasePersistenceError('Отложенное сообщение уже передано другому обработчику', 409);
+      }
+    }
 
     let pollRec: PollRecord | null = null;
     if (input.pollDraft) {
