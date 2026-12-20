@@ -770,6 +770,7 @@ export interface CreateMessageTxInput {
     allowsMultiple: boolean;
   };
   notifDrafts: NotificationDraftInput[];
+  requireCurrentPostAccess?: boolean;
 }
 
 export async function createMessageTx(input: CreateMessageTxInput): Promise<{
@@ -841,6 +842,21 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
   }
 
   const committed = await runDbTransaction(async (tx) => {
+    if (input.requireCurrentPostAccess) {
+      const access = await tx.getChatPostAccessForShare?.(input.chatId, input.userId);
+      const allowed = Boolean(
+        access &&
+          access.isActiveUser &&
+          access.chatKind &&
+          (access.isSystemAdmin ||
+            (access.isChatMember &&
+              (access.chatKind !== 'channel' || access.memberRole === 'owner' || access.memberRole === 'admin')))
+      );
+      if (!allowed) {
+        throw new DatabasePersistenceError('Нет актуальных прав на отправку сообщения в этот чат', 403);
+      }
+    }
+
     const messageId = await tx.nextId('messages');
     const msg: MessageRecord = {
       id: messageId,
