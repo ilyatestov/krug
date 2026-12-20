@@ -263,12 +263,23 @@ const MIGRATIONS: MigrationDef[] = [
   {
     version: '0011_scheduled_message_leases',
     description: 'Make scheduled message claims recoverable and finalize sends atomically',
-    checkExists: async () =>
-      (await columnExists('scheduled_messages', 'claim_token')) &&
-      (await columnExists('scheduled_messages', 'lease_until')) &&
-      (await columnExists('scheduled_messages', 'attempts')) &&
-      (await indexExists('scheduled_messages_processing_lease_idx')) &&
-      (await constraintExists('scheduled_messages_status_check', 'scheduled_messages')),
+    checkExists: async () => {
+      const statusCheck = await db.execute(
+        sql`SELECT 1 FROM pg_constraint
+            WHERE conname = 'scheduled_messages_status_check'
+              AND conrelid = 'public.scheduled_messages'::regclass
+              AND pg_get_constraintdef(oid) LIKE '%processing%'
+            LIMIT 1`
+      );
+      return (
+        (await columnExists('scheduled_messages', 'claim_token')) &&
+        (await columnExists('scheduled_messages', 'lease_until')) &&
+        (await columnExists('scheduled_messages', 'attempts')) &&
+        (await indexExists('scheduled_messages_processing_lease_idx')) &&
+        Array.isArray(statusCheck.rows) &&
+        statusCheck.rows.length > 0
+      );
+    },
     up: async () => {
       await db.execute(sql.raw('ALTER TABLE public.scheduled_messages ADD COLUMN IF NOT EXISTS claim_token text'));
       await db.execute(sql.raw('ALTER TABLE public.scheduled_messages ADD COLUMN IF NOT EXISTS lease_until timestamptz'));
