@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg';
-import { pool } from './index.ts';
-import { DatabasePersistenceError, isDbPersistenceActive } from './repository.ts';
+import { isDatabaseConfigured, pool } from './index.ts';
+import { DatabasePersistenceError } from './repository.ts';
 import type { ChatTaskRecord } from '../store.ts';
 
 export interface ChatTaskWithNames extends ChatTaskRecord {
@@ -105,7 +105,9 @@ export async function isChatTaskAssigneeMemberInPostgres(chatId: number, userId:
 }
 
 export function isPostgresTaskPersistenceActive(): boolean {
-  return isDbPersistenceActive();
+  if (!isDatabaseConfigured() || process.env['KRUG_DISABLE_DB'] === '1') return false;
+  if (process.env['KRUG_ENABLE_DB_TESTS'] === '1') return true;
+  return !process.argv.some((arg) => arg.includes('.test.'));
 }
 
 export async function listChatTasksFromPostgres(chatId: number): Promise<{
