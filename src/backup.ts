@@ -775,6 +775,9 @@ let flushInFlight: Promise<void> | null = null;
 let flushPendingAgain = false;
 
 export function flushPersistenceSync(): void {
+  // A synchronous snapshot cannot query PostgreSQL; never let stale in-memory
+  // task/workspace maps overwrite a newer DB-backed snapshot during shutdown.
+  if (isPostgresTaskPersistenceActive() || isPostgresWorkspacePersistenceActive()) return;
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;
