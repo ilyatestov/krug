@@ -6,6 +6,7 @@ import { runPendingMigrations } from '../src/db/migrate.ts';
 import {
   createChatTaskInPostgres,
   deleteChatTaskFromPostgres,
+  exportChatTasksSnapshotFromPostgres,
   listChatTasksFromPostgres,
   updateChatTaskInPostgres,
 } from '../src/db/taskRepository.ts';
@@ -57,6 +58,8 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     assert.equal(listing.stats.total, 2);
     assert.equal(listing.stats.open, 2);
     assert.equal(listing.tasks.length, 2);
+    const backupTasks = await exportChatTasksSnapshotFromPostgres();
+    assert.deepEqual(new Set(backupTasks.filter(([id]) => id === first.id || id === second.id).map(([id]) => id)), new Set([first.id, second.id]));
 
     const updated = await updateChatTaskInPostgres({
       chatId, taskId: first.id, title: 'Updated task', isDone: 1, completedBy: userId, now,
