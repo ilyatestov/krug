@@ -3,6 +3,7 @@ import { sanitizeText } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDeleteByPrefix } from './cache.ts';
 import {
+  DatabasePersistenceError,
   createDirectOrSavedChatTx,
   createMessageTx,
   fetchChatAndMembersFromDb,
@@ -202,6 +203,7 @@ export interface CreateChatMessageInput {
     options: string[];
     allowsMultiple: boolean;
   };
+  requireCurrentPostAccess?: boolean;
 }
 
 function normalizeVoiceDurationSec(raw: unknown): number | null {
@@ -322,21 +324,31 @@ export async function createChatMessage(input: CreateChatMessageInput) {
     }
   }
 
-  const { message: msg } = await createMessageTx({
-    chat: targetChat,
-    chatId,
-    userId,
-    body,
-    msgType: resolvedMsgType,
-    fileId,
-    replyTo,
-    forwardedFrom,
-    linkPreview: cachedPreview,
-    voiceDurationSec,
-    now,
-    pollDraft: input.pollDraft,
-    notifDrafts,
-  });
+  let msg: MessageRecord;
+  try {
+    const created = await createMessageTx({
+      chat: targetChat,
+      chatId,
+      userId,
+      body,
+      msgType: resolvedMsgType,
+      fileId,
+      replyTo,
+      forwardedFrom,
+      linkPreview: cachedPreview,
+      voiceDurationSec,
+      now,
+      pollDraft: input.pollDraft,
+      notifDrafts,
+      requireCurrentPostAccess: input.requireCurrentPostAccess,
+    });
+    msg = created.message;
+  } catch (error) {
+    if (error instanceof DatabasePersistenceError && error.statusCode === 403) {
+      throw new ChatActionError(403, error.message);
+    }
+    throw error;
+  }
 
   if (firstUrl && !cachedPreview) {
     scheduleLinkPreviewEnrichment(msg);
