@@ -21,7 +21,7 @@ const pgConfig = {
   password: process.env['SQL_PASSWORD'],
   database: process.env['SQL_DB_NAME'],
 };
-const instanceB = enabled ? new Pool(pgConfig) : null;
+let instanceB: Pool | null = enabled ? new Pool(pgConfig) : null;
 let restartedInstance: Pool | null = null;
 let createdUserId: number | null = null;
 let createdChatId: number | null = null;
@@ -30,7 +30,7 @@ let createdWorkspaceId: number | null = null;
 describe('PostgreSQL restart and multi-instance visibility', { skip: !enabled }, () => {
   after(async () => {
     if (restartedInstance) await restartedInstance.end();
-    if (instanceB) await instanceB.end();
+    if (instanceB) { await instanceB.end(); instanceB = null; }
     if (createdWorkspaceId !== null) {
       await pool.query('DELETE FROM public.workspaces WHERE id = $1', [createdWorkspaceId]);
     }
@@ -123,6 +123,7 @@ describe('PostgreSQL restart and multi-instance visibility', { skip: !enabled },
 
     // A fresh pool models a process restart: durable state must not depend on prior process memory.
     await instanceB.end();
+    instanceB = null;
     restartedInstance = new Pool(pgConfig);
     const afterRestart = await restartedInstance.query(
       `SELECT t.title, w.color, wm.role
