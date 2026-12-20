@@ -237,8 +237,17 @@ function serializeWorkspaceDetail(ws: WorkspaceRecord, viewerId: number) {
   };
 }
 
-workspacesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const workspaces = await listWorkspaceSummariesFromPostgres(userId);
+      res.json({ workspaces, colors: WORKSPACE_COLORS });
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const wsIds = db.workspacesByUser.get(userId);
   const list: WorkspaceRecord[] = [];
   if (wsIds) {
@@ -254,7 +263,7 @@ workspacesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response
   });
 });
 
-workspacesRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const name = sanitizeText(String(req.body?.name || '').trim());
   if (!name) {
@@ -276,6 +285,25 @@ workspacesRouter.post('/', requireUser, (req: AuthenticatedRequest, res: Respons
 
   const color = normalizeColor(req.body?.color);
   const now = nowIso();
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const inviteCode = generateInviteCode();
+      const id = await createWorkspaceInPostgres({
+        name, description: rawDesc || null, color, ownerId: userId, inviteCode, now,
+      });
+      const workspace = await getWorkspaceDetailFromPostgres(id, userId);
+      if (!workspace) {
+        res.status(503).json({ detail: 'Рабочее пространство создано, но не удалось загрузить его данные' });
+        return;
+      }
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: id, action: 'created' }, [userId]);
+      logAction(userId, 'workspace_created', `workspace_id=${id}`, getClientIp(req));
+      res.json({ workspace });
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const id = ++db.seq.workspace;
   let inviteCode = generateInviteCode();
   while (db.workspacesByInvite.has(inviteCode)) {
