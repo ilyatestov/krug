@@ -1,6 +1,6 @@
 # PostgreSQL persistence for chat tasks and workspaces
 
-Status: in progress. The first vertical slice persists chat tasks in PostgreSQL; workspace persistence and cross-instance workspace tests remain outstanding.
+Status: in progress. The first vertical slice persists chat tasks in PostgreSQL and performs a one-time import of legacy snapshot tasks when the new table is empty; workspace persistence, DB-aware backup export, and cross-instance workspace tests remain outstanding.
 
 ## Current behavior
 
@@ -38,7 +38,7 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 3. [x] Refactor task routes to await PostgreSQL reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active. The task repository is the source of truth when PostgreSQL is enabled; memory remains the no-DB fallback.
 4. [ ] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Avoid relying on process-local maps for access-control decisions in DB mode.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
-6. [ ] Extend startup hydration and backup export/import so legacy snapshots remain restorable and DB-backed records are not silently omitted. PostgreSQL remains the source of truth when enabled.
+6. [x] Import legacy snapshot tasks once when the new PostgreSQL task table is empty, without overwriting an existing DB task set. [ ] Extend backup export so snapshots include current DB-backed tasks; PostgreSQL remains the source of truth when enabled.
 7. [x] Add an opt-in PostgreSQL integration test for concurrent task creation, list/stat aggregation, updates, deletes, and chat-delete cascade. [ ] Extend it to rollback, restart recovery, and two application instances observing each other's changes.
 
 ## Acceptance criteria
