@@ -74,6 +74,13 @@ export interface DbTxContext {
   deleteSessionByHash(tokenHashStr: string): Promise<void>;
   deleteSessionsByUserId(userId: number): Promise<void>;
   findChatById(chatId: number): Promise<ChatRecord | null>;
+  getChatPostAccessForShare?(chatId: number, userId: number): Promise<{
+    isActiveUser: boolean;
+    isSystemAdmin: boolean;
+    isChatMember: boolean;
+    chatKind: string;
+    memberRole: string | null;
+  } | null>;
   listChatMembers(chatId: number): Promise<ChatMemberRecord[]>;
   listUserChatIds(userId: number): Promise<number[]>;
   findFirstActiveWelcomeChat(): Promise<ChatRecord | null>;
