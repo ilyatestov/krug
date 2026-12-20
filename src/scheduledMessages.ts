@@ -182,6 +182,7 @@ export async function processDueScheduledMessages(nowMs = Date.now()): Promise<n
           userId: item.sender_id,
           body: item.body,
           replyTo: item.reply_to,
+          requireCurrentPostAccess: true,
         });
         db.scheduledMessages.delete(item.id);
         dispatched += 1;
@@ -482,6 +483,7 @@ scheduledMessageRouter.post('/:chat_id/scheduled/:id/send-now', requireUser, asy
         userId,
         body: claimed.body,
         replyTo: claimed.reply_to,
+        requireCurrentPostAccess: true,
       });
       sendToUser(userId, {
         event: 'scheduled_updated',
