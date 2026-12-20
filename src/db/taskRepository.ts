@@ -109,16 +109,16 @@ let legacySnapshotImportPromise: Promise<void> | null = null;
 async function ensureLegacySnapshotTasksImported(): Promise<void> {
   if (legacySnapshotImportPromise) return legacySnapshotImportPromise;
   legacySnapshotImportPromise = (async () => {
-    const client = await pool.connect();
+    let client: PoolClient | undefined;
     try {
+      client = await pool.connect();
       await client.query('BEGIN');
       await client.query('LOCK TABLE public.chat_tasks IN SHARE ROW EXCLUSIVE MODE');
       const marker = await client.query(
         "SELECT 1 FROM public.schema_migrations WHERE version = 'legacy_chat_tasks_snapshot_import_v1' LIMIT 1"
       );
       if (marker.rowCount === 0) {
-        const count = await client.query('SELECT COUNT(*)::int AS count FROM public.chat_tasks');
-        if (Number(count.rows[0]?.count || 0) === 0 && memDb.chatTasks.size > 0) {
+        if (memDb.chatTasks.size > 0) {
           for (const task of memDb.chatTasks.values()) {
             await client.query(
               `INSERT INTO public.chat_tasks
@@ -146,10 +146,10 @@ async function ensureLegacySnapshotTasksImported(): Promise<void> {
       }
       await client.query('COMMIT');
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined);
+      if (client) await client.query('ROLLBACK').catch(() => undefined);
       throw persistenceError(error);
     } finally {
-      client.release();
+      client?.release();
     }
   })();
   try {
