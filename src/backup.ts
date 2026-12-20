@@ -122,7 +122,6 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
 export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
   const includeExternalFileData = options?.includeExternalFileData !== false;
   const files: Array<[number, SerializedFileRecord]> = [];
-  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
 
   let processed = 0;
   for (const [id, f] of db.files.entries()) {
