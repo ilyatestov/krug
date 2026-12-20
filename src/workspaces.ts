@@ -630,10 +630,44 @@ workspacesRouter.post('/:workspace_id/members', requireUser, async (req: Authent
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.delete('/:workspace_id/members/:user_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.delete('/:workspace_id/members/:user_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const targetUserId = Number(req.params.user_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      const targetRole = await getWorkspaceRoleFromPostgres(wsId, targetUserId);
+      if (!targetRole) {
+        res.status(404).json({ detail: 'Участник не найден' });
+        return;
+      }
+      const isSelf = targetUserId === userId;
+      if (!isSelf && !(access.role === 'owner' || access.role === 'admin' || access.isSystemAdmin)) {
+        res.status(403).json({ detail: 'Нет прав на удаление участника' });
+        return;
+      }
+      if (targetRole === 'owner' && !access.isSystemAdmin) {
+        res.status(400).json({ detail: 'Владельца нельзя удалить из пространства' });
+        return;
+      }
+      const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
+      await removeWorkspaceMemberInPostgres(wsId, targetUserId, nowIso());
+      broadcastWorkspaceToUsers(
+        { event: 'workspaces_updated', workspace_id: wsId, action: 'member_removed' },
+        [...recipients, targetUserId]
+      );
+      logAction(userId, 'workspace_member_removed', `workspace_id=${wsId} target_user=${targetUserId}`, getClientIp(req));
+      res.json({ message: 'Участник удалён' });
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
