@@ -72,6 +72,8 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
       { workspaceId, joined: false },
     ]);
     assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, memberId), 'member');
+    assert.equal((await getWorkspaceDetailFromPostgres(workspaceId, memberId))?.invite_code, undefined);
+    assert.equal((await getWorkspaceDetailFromPostgres(workspaceId, ownerId))?.invite_code, inviteCode);
 
     const added = await addWorkspaceMemberInPostgres({
       workspaceId, userId: adminId, role: 'admin', now,
