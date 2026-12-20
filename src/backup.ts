@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getEncryptedObject } from './storage.ts';
 import {
   getBackupDir,
   getDataDir,
@@ -83,14 +84,21 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
     let exportData = data;
     let externalStorage = false;
     if (!exportData || exportData.length === 0) {
-      if (includeExternalFileData && f.checksum) {
+      if (includeExternalFileData) {
+        if (!f.checksum) {
+          throw new Error(`Невозможно включить содержимое файла ${id}: отсутствует checksum`);
+        }
         const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
-        if (fs.existsSync(objPath)) {
-          try {
-            exportData = fs.readFileSync(objPath);
-          } catch {
-            // Keep empty fallback
+        try {
+          if (!fs.existsSync(objPath)) {
+            throw new Error('объект не найден в файловом хранилище');
           }
+          exportData = fs.readFileSync(objPath);
+        } catch (error) {
+          throw new Error(`Не удалось включить содержимое файла ${id} в резервную копию: ${error instanceof Error ? error.message : 'ошибка чтения'}`, { cause: error });
+        }
+        if (!exportData || exportData.length === 0) {
+          throw new Error(`Содержимое файла ${id} пустое; резервная копия не создана`);
         }
       } else {
         externalStorage = true;
@@ -114,7 +122,6 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
 export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
   const includeExternalFileData = options?.includeExternalFileData !== false;
   const files: Array<[number, SerializedFileRecord]> = [];
-  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
 
   let processed = 0;
   for (const [id, f] of db.files.entries()) {
@@ -122,12 +129,19 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
     let exportData = data;
     let externalStorage = false;
     if (!exportData || exportData.length === 0) {
-      if (includeExternalFileData && f.checksum) {
-        const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
+      if (includeExternalFileData) {
+        if (!f.checksum) {
+          throw new Error(`Невозможно включить содержимое файла ${id}: отсутствует checksum`);
+        }
+        const storageKey = `file_${id}_${f.checksum.slice(0, 12)}.enc`;
         try {
-          exportData = await fs.promises.readFile(objPath);
-        } catch {
-          // Keep empty fallback if object is not stored locally
+          const stored = await getEncryptedObject(storageKey);
+          if (!stored || stored.length === 0) {
+            throw new Error('объект не найден во внешнем хранилище');
+          }
+          exportData = stored;
+        } catch (error) {
+          throw new Error(`Не удалось включить содержимое файла ${id} в резервную копию: ${error instanceof Error ? error.message : 'ошибка чтения'}`, { cause: error });
         }
       } else {
         externalStorage = true;

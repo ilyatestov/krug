@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDataDir } from './backup.ts';
+import { getDataDir } from './cryptoKeys.ts';
 
 export type StorageDriver = 'memory' | 'fs' | 'object';
 
@@ -110,8 +110,12 @@ export async function getEncryptedObject(storageKey: string): Promise<Buffer | n
 
   if (driver === 'fs') {
     const target = safeObjectPath(storageKey);
-    if (!fs.existsSync(target)) return null;
-    return fs.readFileSync(target);
+    try {
+      return await fs.promises.readFile(target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
   }
 
   return memoryObjects.get(storageKey) || null;

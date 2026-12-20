@@ -52,6 +52,7 @@ export interface PreparedSnapshotState {
   messageEdits: MessageEditRecord[];
   reactions: ReactionRecord[];
   files: FileRecord[];
+  externalStorageFileIds: number[];
   polls: PollRecord[];
   pollVotes: PollVoteRecord[];
   notifications: NotificationRecord[];
@@ -325,6 +326,9 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
       if (!Number.isInteger(f.id) || f.id <= 0 || !validUserIds.has(f.uploader_id)) continue;
       validFileIds.add(f.id);
       const chatId = f.chat_id !== null && validChatIds.has(f.chat_id) ? f.chat_id : null;
+      const storageKey = state.externalStorageFileIds.includes(f.id)
+        ? `file_${f.id}_${f.checksum.slice(0, 12)}.enc`
+        : null;
       await client.query(
         `INSERT INTO public.files (
           id, uploader_id, chat_id, filename, mime_type, size, stored_size,
@@ -350,7 +354,7 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
           f.auth_tag.toString('base64'),
           f.checksum || '',
           f.scan_status || 'clean',
-          null,
+          storageKey,
           f.data.length > 0 ? f.data.toString('base64') : null,
           toTimestamp(f.created_at, fallbackNow),
           f.expires_at ? new Date(f.expires_at) : null,
