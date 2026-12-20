@@ -84,6 +84,40 @@ describe('P3-5: In-Chat Tasks & Checklists', () => {
     });
     assert.equal(badDate.status, 400);
 
+    // Calendar-invalid dates must be rejected, not just malformed strings.
+    for (const dueDate of ['2026-02-29', '2026-04-31', '2026-13-01', '0000-01-01']) {
+      const invalidCalendarDate = await req(`/chats/${chatId}/tasks`, {
+        method: 'POST',
+        token: alice.token,
+        body: { title: 'Invalid calendar date', due_date: dueDate },
+      });
+      assert.equal(invalidCalendarDate.status, 400, dueDate);
+    }
+
+    // Leap-year dates are valid.
+    const leapYearTask = await req(`/chats/${chatId}/tasks`, {
+      method: 'POST',
+      token: alice.token,
+      body: { title: 'Leap day', due_date: '2028-02-29' },
+    });
+    assert.equal(leapYearTask.status, 200);
+    assert.equal(leapYearTask.data.task.due_date, '2028-02-29');
+
+    // Invalid date updates must also be rejected without mutating the task.
+    const invalidUpdate = await req(`/chats/${chatId}/tasks/${leapYearTask.data.task.id}`, {
+      method: 'PUT',
+      token: alice.token,
+      body: { due_date: '2027-02-29' },
+    });
+    assert.equal(invalidUpdate.status, 400);
+
+    // Keep the original task-count assertions isolated from this date-validation case.
+    const deleteLeapYearTask = await req(`/chats/${chatId}/tasks/${leapYearTask.data.task.id}`, {
+      method: 'DELETE',
+      token: alice.token,
+    });
+    assert.equal(deleteLeapYearTask.status, 200);
+
     // Valid tasks created
     const t1 = await req(`/chats/${chatId}/tasks`, {
       method: 'POST',

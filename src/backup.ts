@@ -13,13 +13,19 @@ import {
   type EncryptedPayloadEnvelope,
 } from './cryptoKeys.ts';
 import { markPushSubscriptionsRestored, persistPushSubscriptions } from './push.ts';
+import { exportChatTasksSnapshotFromPostgres, isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
+import { exportWorkspacesSnapshotFromPostgres, isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
 import {
   db,
   nowIso,
   rebuildIndexes,
   resetStore,
+  type ChatTaskRecord,
   type FileRecord,
   type PushSubscriptionRecord,
+  type WorkspaceChatRecord,
+  type WorkspaceMemberRecord,
+  type WorkspaceRecord,
   type SessionRecord,
   type UserRecord,
   type WebhookRecord,
@@ -139,7 +145,19 @@ function unwrapBackupPayload(raw: unknown): unknown {
   return raw;
 }
 
-function sealSnapshotComponents(files: Array<[number, SerializedFileRecord]>): StoreSnapshot {
+interface SnapshotPersistenceOverrides {
+  chatTasks?: Array<[number, ChatTaskRecord]>;
+  workspaces?: Array<[number, WorkspaceRecord]>;
+  workspaceMembers?: Array<[number, WorkspaceMemberRecord[]]>;
+  workspaceChats?: Array<[number, WorkspaceChatRecord[]]>;
+  workspaceSeq?: number;
+  taskSeq?: number;
+}
+
+function sealSnapshotComponents(
+  files: Array<[number, SerializedFileRecord]>,
+  overrides: SnapshotPersistenceOverrides = {}
+): StoreSnapshot {
   const now = Date.now();
   const activeSessions: Array<[number, SessionRecord]> = [];
   for (const [sid, s] of db.sessions.entries()) {
@@ -229,19 +247,27 @@ function sealSnapshotComponents(files: Array<[number, SerializedFileRecord]>): S
     pushSubscriptions: redactedPush,
     sealed_secrets: sealedEnvelope,
     scheduledMessages: Array.from(db.scheduledMessages.entries()),
-    chatTasks: Array.from(db.chatTasks.entries()),
-    workspaces: Array.from(db.workspaces.entries()),
-    workspaceMembers: Array.from(db.workspaceMembers.entries()).map(([wsId, map]) => [
+    chatTasks: overrides.chatTasks ?? Array.from(db.chatTasks.entries()),
+    workspaces: overrides.workspaces ?? Array.from(db.workspaces.entries()),
+    workspaceMembers: overrides.workspaceMembers ?? Array.from(db.workspaceMembers.entries()).map(([wsId, map]) => [
       wsId,
       Array.from(map.values()),
     ]),
-    workspaceChats: Array.from(db.workspaceChats.entries()).map(([wsId, map]) => [
+    workspaceChats: overrides.workspaceChats ?? Array.from(db.workspaceChats.entries()).map(([wsId, map]) => [
       wsId,
       Array.from(map.values()),
     ]),
     auditLog: [...db.auditLog],
-    seq: { ...db.seq },
+    seq: {
+      ...db.seq,
+      ...(overrides.taskSeq !== undefined ? { task: overrides.taskSeq } : {}),
+      ...(overrides.workspaceSeq !== undefined ? { workspace: overrides.workspaceSeq } : {}),
+    },
   };
+}
+
+export function isPostgresBackupRestoreUnsupported(): boolean {
+  return isPostgresTaskPersistenceActive() || isPostgresWorkspacePersistenceActive();
 }
 
 export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
@@ -320,7 +346,19 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
     }
   }
 
-  return sealSnapshotComponents(files);
+  const overrides: SnapshotPersistenceOverrides = {};
+  if (isPostgresTaskPersistenceActive()) {
+    overrides.chatTasks = await exportChatTasksSnapshotFromPostgres();
+    overrides.taskSeq = overrides.chatTasks.reduce((maxId, [id]) => Math.max(maxId, id), db.seq.task);
+  }
+  if (isPostgresWorkspacePersistenceActive()) {
+    const workspaceSnapshot = await exportWorkspacesSnapshotFromPostgres();
+    overrides.workspaces = workspaceSnapshot.workspaces;
+    overrides.workspaceMembers = workspaceSnapshot.workspaceMembers;
+    overrides.workspaceChats = workspaceSnapshot.workspaceChats;
+    overrides.workspaceSeq = workspaceSnapshot.workspaces.reduce((maxId, [id]) => Math.max(maxId, id), db.seq.workspace);
+  }
+  return sealSnapshotComponents(files, overrides);
 }
 
 export function restoreStoreSnapshot(raw: unknown): {
@@ -741,6 +779,9 @@ let flushInFlight: Promise<void> | null = null;
 let flushPendingAgain = false;
 
 export function flushPersistenceSync(): void {
+  // A synchronous snapshot cannot query PostgreSQL; never let stale in-memory
+  // task/workspace maps overwrite a newer DB-backed snapshot during shutdown.
+  if (isPostgresTaskPersistenceActive() || isPostgresWorkspacePersistenceActive()) return;
   if (flushTimer) {
     clearTimeout(flushTimer);
     flushTimer = null;

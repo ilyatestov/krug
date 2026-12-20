@@ -1,9 +1,12 @@
 import { relations, sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
+  date,
   index,
   integer,
   pgTable,
+  primaryKey,
   serial,
   text,
   timestamp,
@@ -327,6 +330,74 @@ export const pollVotes = pgTable(
   (table) => [
     uniqueIndex('poll_votes_poll_user_opt_uidx').on(table.pollId, table.userId, table.optionId),
     index('poll_votes_poll_idx').on(table.pollId),
+  ]
+);
+
+export const chatTasks = pgTable(
+  'chat_tasks',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    isDone: integer('is_done').notNull().default(0),
+    createdBy: integer('created_by').notNull().references(() => users.id),
+    assigneeId: integer('assignee_id').references(() => users.id, { onDelete: 'set null' }),
+    dueDate: date('due_date', { mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    completedBy: integer('completed_by').references(() => users.id, { onDelete: 'set null' }),
+    completedAt: timestamp('completed_at', { withTimezone: true }),
+  },
+  (table) => [
+    check('chat_tasks_is_done_check', sql`${table.isDone} IN (0, 1)`),
+    index('chat_tasks_chat_done_id_idx').on(table.chatId, table.isDone, table.id),
+    index('chat_tasks_assignee_due_idx').on(table.assigneeId, table.dueDate),
+  ]
+);
+export const workspaces = pgTable(
+  'workspaces',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    description: text('description'),
+    color: text('color').notNull(),
+    ownerId: integer('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    inviteCode: text('invite_code').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('workspaces_invite_code_uidx').on(table.inviteCode),
+    index('workspaces_owner_idx').on(table.ownerId),
+  ]
+);
+
+export const workspaceMembers = pgTable(
+  'workspace_members',
+  {
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull().default('member'),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('workspace_members_role_check', sql`${table.role} IN ('owner', 'admin', 'member')`),
+    primaryKey({ columns: [table.workspaceId, table.userId] }),
+    index('workspace_members_user_idx').on(table.userId),
+  ]
+);
+
+export const workspaceChats = pgTable(
+  'workspace_chats',
+  {
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    chatId: integer('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    addedBy: integer('added_by').notNull().references(() => users.id),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.workspaceId, table.chatId] }),
+    index('workspace_chats_chat_idx').on(table.chatId),
   ]
 );
 
