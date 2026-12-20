@@ -1,6 +1,6 @@
 # PostgreSQL persistence for chat tasks and workspaces
 
-Status: in progress. Chat tasks and workspace CRUD now have PostgreSQL repositories and DB-backed routes, with one-time imports of legacy task/workspace snapshots when the corresponding tables are empty. Async backup export now reads current PostgreSQL task/workspace records; restoring a backup into PostgreSQL and cross-instance integration tests remain outstanding.
+Status: in progress. Chat tasks and workspace CRUD now have PostgreSQL repositories and DB-backed routes, with one-time imports of legacy task/workspace snapshots when the corresponding tables are empty. Async backup export now reads current PostgreSQL task/workspace records; transactional restore into an already populated PostgreSQL database and cross-instance integration tests remain outstanding. Until DB-aware restore is implemented, the admin restore endpoint explicitly returns HTTP 409 in PostgreSQL mode without changing data; no-DB restore remains available.
 
 ## Current behavior
 
@@ -49,7 +49,7 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 - DB outages return a service error; they never report a successful write to memory only.
 - With PostgreSQL disabled, current in-memory tests and local development continue to work.
 - Migrations are idempotent and safe to rerun.
-- [ ] Tests cover legacy backup restore into PostgreSQL after DB hydration; opt-in integration tests cover PostgreSQL snapshot export for tasks and workspaces.
+- [ ] Tests cover transactional restore into an already populated PostgreSQL database; opt-in integration tests cover PostgreSQL snapshot export for tasks and workspaces.
 - CI runs build, lint, unit/integration, E2E, and Docker checks successfully.
 
 ## Explicit non-goals
