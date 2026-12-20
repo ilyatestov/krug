@@ -7,6 +7,7 @@ import {
   addWorkspaceMemberInPostgres,
   createWorkspaceInPostgres,
   deleteWorkspaceInPostgres,
+  exportWorkspacesSnapshotFromPostgres,
   getWorkspaceDetailFromPostgres,
   getWorkspaceRoleFromPostgres,
   joinWorkspaceByInviteInPostgres,
@@ -95,6 +96,10 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
     assert.deepEqual(detail?.chat_ids, [chatId]);
     assert.equal(detail?.chats[0]?.is_member, true);
     assert.equal((await listWorkspaceSummariesFromPostgres(memberId)).length, 1);
+    const backup = await exportWorkspacesSnapshotFromPostgres();
+    assert.ok(backup.workspaces.some(([id]) => id === workspaceId));
+    assert.equal(backup.workspaceMembers.find(([id]) => id === workspaceId)?.[1].length, 3);
+    assert.deepEqual(backup.workspaceChats.find(([id]) => id === workspaceId)?.[1].map((item) => item.chat_id), [chatId]);
 
     assert.equal(await unlinkChatFromWorkspaceInPostgres(workspaceId, chatId, now), true);
     assert.equal(await removeWorkspaceMemberInPostgres(workspaceId, adminId, now), 'admin');
