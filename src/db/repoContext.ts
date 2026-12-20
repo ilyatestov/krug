@@ -178,6 +178,17 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         memberRole: member?.role ?? null,
       };
     },
+    async markScheduledMessageSent(input) {
+      const result = await exec.execute(sql`
+        UPDATE public.scheduled_messages
+        SET status = 'sent', sent_message_id = ${input.messageId}, error = NULL,
+            claim_token = NULL, lease_until = NULL, updated_at = ${new Date(input.now)}
+        WHERE id = ${input.id} AND chat_id = ${input.chatId} AND sender_id = ${input.senderId}
+          AND status = 'processing' AND claim_token = ${input.claimToken}
+        RETURNING id
+      `);
+      return (result.rows?.length ?? 0) === 1;
+    },
     async listUserChatIds(userId: number): Promise<number[]> {
       const rows = await exec.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.userId, userId));
       return rows.map((r) => r.chatId);
