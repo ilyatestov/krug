@@ -1,0 +1,157 @@
+import type { PoolClient } from 'pg';
+import { pool } from './index.ts';
+import { DatabasePersistenceError, isDbPersistenceActive } from './repository.ts';
+import type { ChatTaskRecord } from '../store.ts';
+
+export interface ChatTaskWithNames extends ChatTaskRecord {
+  created_by_name: string | null;
+  assignee_name: string | null;
+  completed_by_name: string | null;
+}
+
+function toIso(value: Date | string): string {
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function mapTask(row: Record<string, unknown>): ChatTaskRecord {
+  return {
+    id: Number(row.id),
+    chat_id: Number(row.chat_id),
+    title: String(row.title),
+    is_done: Number(row.is_done),
+    created_by: Number(row.created_by),
+    assignee_id: row.assignee_id === null ? null : Number(row.assignee_id),
+    due_date: row.due_date === null ? null : String(row.due_date).slice(0, 10),
+    created_at: toIso(row.created_at as Date | string),
+    updated_at: toIso(row.updated_at as Date | string),
+    completed_by: row.completed_by === null ? null : Number(row.completed_by),
+    completed_at: row.completed_at === null ? null : toIso(row.completed_at as Date | string),
+  };
+}
+
+function persistenceError(error: unknown): DatabasePersistenceError {
+  return new DatabasePersistenceError('Не удалось выполнить операцию с задачами в PostgreSQL', 503, {
+    cause: error,
+  });
+}
+
+async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined);
+    throw persistenceError(error);
+  } finally {
+    client.release();
+  }
+}
+
+export function isPostgresTaskPersistenceActive(): boolean {
+  return isDbPersistenceActive();
+}
+
+export async function listChatTasksFromPostgres(chatId: number): Promise<{
+  tasks: ChatTaskWithNames[];
+  stats: { total: number; done: number; open: number };
+}> {
+  try {
+    const result = await pool.query(
+      `SELECT t.*,
+        creator.display_name AS created_by_display_name, creator.username AS created_by_username,
+        assignee.display_name AS assignee_display_name, assignee.username AS assignee_username,
+        completer.display_name AS completed_by_display_name, completer.username AS completed_by_username
+       FROM public.chat_tasks t
+       LEFT JOIN public.users creator ON creator.id = t.created_by
+       LEFT JOIN public.users assignee ON assignee.id = t.assignee_id
+       LEFT JOIN public.users completer ON completer.id = t.completed_by
+       WHERE t.chat_id = $1
+       ORDER BY t.is_done ASC, t.id DESC`,
+      [chatId]
+    );
+    const tasks = result.rows.map((row) => ({
+      ...mapTask(row),
+      created_by_name: (row.created_by_display_name as string | null) || (row.created_by_username as string | null) || `#${row.created_by}`,
+      assignee_name: row.assignee_id === null ? null : ((row.assignee_display_name as string | null) || (row.assignee_username as string | null) || `#${row.assignee_id}`),
+      completed_by_name: row.completed_by === null ? null : ((row.completed_by_display_name as string | null) || (row.completed_by_username as string | null) || `#${row.completed_by}`),
+    }));
+    const done = tasks.reduce((count, task) => count + (task.is_done ? 1 : 0), 0);
+    return { tasks, stats: { total: tasks.length, done, open: tasks.length - done } };
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function createChatTaskInPostgres(input: {
+  chatId: number;
+  title: string;
+  createdBy: number;
+  assigneeId: number | null;
+  dueDate: string | null;
+  now: string;
+}): Promise<ChatTaskRecord> {
+  return inTransaction(async (client) => {
+    const result = await client.query(
+      `INSERT INTO public.chat_tasks
+        (chat_id, title, is_done, created_by, assignee_id, due_date, created_at, updated_at)
+       VALUES ($1, $2, 0, $3, $4, $5, $6, $6)
+       RETURNING *`,
+      [input.chatId, input.title, input.createdBy, input.assigneeId, input.dueDate, input.now]
+    );
+    return mapTask(result.rows[0]);
+  });
+}
+
+export async function updateChatTaskInPostgres(input: {
+  chatId: number;
+  taskId: number;
+  title?: string;
+  assigneeId?: number | null;
+  dueDate?: string | null;
+  isDone?: 0 | 1;
+  completedBy?: number | null;
+  now: string;
+}): Promise<ChatTaskRecord | null> {
+  const values: unknown[] = [];
+  const sets: string[] = [];
+  const add = (column: string, value: unknown) => {
+    values.push(value);
+    sets.push(`${column} = $${values.length}`);
+  };
+  if (input.title !== undefined) add('title', input.title);
+  if (input.assigneeId !== undefined) add('assignee_id', input.assigneeId);
+  if (input.dueDate !== undefined) add('due_date', input.dueDate);
+  if (input.isDone !== undefined) {
+    add('is_done', input.isDone);
+    add('completed_by', input.isDone ? (input.completedBy ?? null) : null);
+    add('completed_at', input.isDone ? input.now : null);
+  }
+  add('updated_at', input.now);
+  values.push(input.taskId, input.chatId);
+  try {
+    const result = await pool.query(
+      `UPDATE public.chat_tasks SET ${sets.join(', ')}
+       WHERE id = $${values.length - 1} AND chat_id = $${values.length}
+       RETURNING *`,
+      values
+    );
+    return result.rows[0] ? mapTask(result.rows[0]) : null;
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function deleteChatTaskFromPostgres(chatId: number, taskId: number): Promise<boolean> {
+  try {
+    const result = await pool.query(
+      'DELETE FROM public.chat_tasks WHERE id = $1 AND chat_id = $2 RETURNING id',
+      [taskId, chatId]
+    );
+    return result.rowCount === 1;
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
