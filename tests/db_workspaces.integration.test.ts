@@ -66,7 +66,10 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
       joinWorkspaceByInviteInPostgres(inviteCode, memberId, now),
       joinWorkspaceByInviteInPostgres(inviteCode, memberId, now),
     ]);
-    assert.deepEqual(joined, [workspaceId, workspaceId]);
+    assert.deepEqual(joined, [
+      { workspaceId, joined: true },
+      { workspaceId, joined: false },
+    ]);
     assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, memberId), 'member');
 
     const added = await addWorkspaceMemberInPostgres({
