@@ -8,6 +8,8 @@ import { DatabasePersistenceError } from './db/repository.ts';
 import {
   createChatTaskInPostgres,
   deleteChatTaskFromPostgres,
+  getTaskChatAccessFromPostgres,
+  isChatTaskAssigneeMemberInPostgres,
   isPostgresTaskPersistenceActive,
   listChatTasksFromPostgres,
   updateChatTaskInPostgres,
@@ -60,6 +62,56 @@ function sendPersistenceError(error: unknown, res: Response): boolean {
   return true;
 }
 
+interface TaskAccess {
+  dbMode: boolean;
+  chat: { id: number; kind: string; title: string | null } | undefined;
+  role: string | null;
+  isAdmin: boolean;
+  canModerate: boolean;
+}
+
+async function resolveTaskAccess(
+  chatId: number,
+  userId: number,
+  res: Response
+): Promise<TaskAccess | null> {
+  const dbMode = isPostgresTaskPersistenceActive();
+  if (dbMode) {
+    try {
+      const access = await getTaskChatAccessFromPostgres(chatId, userId);
+      if (!access || (!access.isMember && !access.isSystemAdmin)) {
+        res.status(403).json({ detail: 'Доступ запрещен' });
+        return null;
+      }
+      return {
+        dbMode: true,
+        chat: access.chat,
+        role: access.memberRole,
+        isAdmin: access.isSystemAdmin,
+        canModerate: access.canModerate,
+      };
+    } catch (error) {
+      if (!sendPersistenceError(error, res)) throw error;
+      return null;
+    }
+  }
+
+  if (!(await ensureChatMemberAsync(chatId, userId, res))) return null;
+  return {
+    dbMode: false,
+    chat: db.chats.get(chatId),
+    role: getChatRole(chatId, userId),
+    isAdmin: isSystemAdmin(userId),
+    canModerate: canModerateMessages(userId),
+  };
+}
+
+async function isTaskAssigneeMember(chatId: number, userId: number, dbMode: boolean): Promise<boolean> {
+  return dbMode
+    ? isChatTaskAssigneeMemberInPostgres(chatId, userId)
+    : isChatMember(chatId, userId);
+}
+
 function normalizeDueDate(raw: unknown): string | null {
   if (raw === undefined || raw === null || raw === '') return null;
   const s = String(raw).trim();
@@ -78,9 +130,10 @@ function normalizeDueDate(raw: unknown): string | null {
 
 tasksRouter.get('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!(await ensureChatMemberAsync(chatId, req.userId!, res))) return;
+  const access = await resolveTaskAccess(chatId, req.userId!, res);
+  if (!access) return;
   try {
-    if (isPostgresTaskPersistenceActive()) {
+    if (access.dbMode) {
       res.json(await listChatTasksFromPostgres(chatId));
       return;
     }
@@ -93,14 +146,18 @@ tasksRouter.get('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest
 tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const access = await resolveTaskAccess(chatId, userId, res);
+  if (!access) return;
 
-  const chat = db.chats.get(chatId);
+  const chat = access.chat;
   if (!chat) {
     res.status(404).json({ detail: 'Чат не найден' });
     return;
   }
-  if (!canPostInChat(chat, userId)) {
+  const canCreateInChat = access.dbMode
+    ? (chat.kind !== 'channel' || access.role === 'owner' || access.role === 'admin' || access.isAdmin)
+    : canPostInChat(chat as import('./store.ts').ChatRecord | undefined, userId);
+  if (!canCreateInChat) {
     res.status(403).json({ detail: 'В канале задачи могут создавать только администраторы' });
     return;
   }
@@ -118,7 +175,7 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
   const rawAssignee = req.body?.assignee_id !== undefined && req.body?.assignee_id !== '' && req.body?.assignee_id !== null
     ? Number(req.body.assignee_id)
     : null;
-  if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !isChatMember(chatId, rawAssignee))) {
+  if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !(await isTaskAssigneeMember(chatId, rawAssignee, access.dbMode)))) {
     res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
     return;
   }
@@ -132,7 +189,7 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
 
   const now = nowIso();
   try {
-    if (isPostgresTaskPersistenceActive()) {
+    if (access.dbMode) {
       const created = await createChatTaskInPostgres({
         chatId, title, createdBy: userId, assigneeId: rawAssignee, dueDate, now,
       });
@@ -171,9 +228,10 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
   const chatId = Number(req.params.chat_id);
   const taskId = Number(req.params.task_id);
   const userId = req.userId!;
-  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const access = await resolveTaskAccess(chatId, userId, res);
+  if (!access) return;
 
-  const dbMode = isPostgresTaskPersistenceActive();
+  const dbMode = access.dbMode;
   let task: ChatTaskRecord | undefined;
   if (dbMode) {
     try {
@@ -206,7 +264,7 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
   let nextAssignee: number | null | undefined;
   if (req.body?.assignee_id !== undefined) {
     nextAssignee = req.body.assignee_id !== '' && req.body.assignee_id !== null ? Number(req.body.assignee_id) : null;
-    if (nextAssignee !== null && (!Number.isInteger(nextAssignee) || nextAssignee <= 0 || !isChatMember(chatId, nextAssignee))) {
+    if (nextAssignee !== null && (!Number.isInteger(nextAssignee) || nextAssignee <= 0 || !(await isTaskAssigneeMember(chatId, nextAssignee, dbMode)))) {
       res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
       return;
     }
@@ -266,9 +324,10 @@ tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: Authenti
   const chatId = Number(req.params.chat_id);
   const taskId = Number(req.params.task_id);
   const userId = req.userId!;
-  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const access = await resolveTaskAccess(chatId, userId, res);
+  if (!access) return;
 
-  const dbMode = isPostgresTaskPersistenceActive();
+  const dbMode = access.dbMode;
   let task: ChatTaskRecord | undefined;
   if (dbMode) {
     try {
@@ -285,13 +344,12 @@ tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: Authenti
     return;
   }
 
-  const role = getChatRole(chatId, userId);
   const canDelete =
     task.created_by === userId ||
-    role === 'owner' ||
-    role === 'admin' ||
-    isSystemAdmin(userId) ||
-    canModerateMessages(userId);
+    access.role === 'owner' ||
+    access.role === 'admin' ||
+    access.isAdmin ||
+    access.canModerate;
   if (!canDelete) {
     res.status(403).json({ detail: 'Нет прав на удаление задачи' });
     return;
