@@ -117,7 +117,7 @@ const TRUNCATE_RESTORE_SQL = `TRUNCATE TABLE
   public.audit_log,
   public.sessions,
   public.users
-RESTART IDENTITY CASCADE`;
+CONTINUE IDENTITY CASCADE`;
 
 const SERIAL_SEQUENCE_TABLES: ReadonlyArray<{ table: string; seqKey?: keyof SnapshotSeqState }> = [
   { table: 'users', seqKey: 'user' },
@@ -705,8 +705,17 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
       await client.query(
         `SELECT setval(
            pg_get_serial_sequence('public.${entry.table}', 'id'),
-           GREATEST(COALESCE((SELECT MAX(id) FROM public.${entry.table}), 0), $1::int, 1),
-           (EXISTS (SELECT 1 FROM public.${entry.table}) OR $1::int > 0)
+           GREATEST(
+             COALESCE((SELECT MAX(id) FROM public.${entry.table}), 0),
+             $1::int,
+             COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.${entry.table}', 'id')::regclass), 0),
+             1
+           ),
+           (
+             EXISTS (SELECT 1 FROM public.${entry.table})
+             OR $1::int > 0
+             OR pg_sequence_last_value(pg_get_serial_sequence('public.${entry.table}', 'id')::regclass) IS NOT NULL
+           )
          )`,
         [seqFloor]
       );
