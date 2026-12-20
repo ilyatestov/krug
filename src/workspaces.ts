@@ -335,11 +335,27 @@ workspacesRouter.post('/', requireUser, async (req: AuthenticatedRequest, res: R
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.post('/join', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.post('/join', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const code = String(req.body?.invite_code || '').trim();
   if (!code || code.length < 8) {
     res.status(400).json({ detail: 'Введите корректный код приглашения' });
+    return;
+  }
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const wsId = await joinWorkspaceByInviteInPostgres(code, userId, nowIso());
+      if (!wsId) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      const members = await getWorkspaceMemberIdsFromPostgres(wsId);
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'member_joined' }, members);
+      logAction(userId, 'workspace_joined', `workspace_id=${wsId}`, getClientIp(req));
+      await respondWithWorkspaceDbDetail(wsId, userId, res);
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
     return;
   }
   const wsId = db.workspacesByInvite.get(code);
@@ -363,9 +379,26 @@ workspacesRouter.post('/join', requireUser, (req: AuthenticatedRequest, res: Res
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.get('/:workspace_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.get('/:workspace_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      if (!access.role && !access.isSystemAdmin) {
+        res.status(403).json({ detail: 'Нет доступа к этому рабочему пространству' });
+        return;
+      }
+      await respondWithWorkspaceDbDetail(wsId, userId, res);
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
