@@ -6,7 +6,7 @@ import {
   exportStoreSnapshotAsync,
   restoreStoreSnapshotAsync,
 } from '../src/backup.ts';
-import { setBackupRestoreClientFactoryForTests } from '../src/db/backupRestore.ts';
+import { setBackupRestoreClientFactoryForTests, type PgClientLike } from '../src/db/backupRestore.ts';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
 import {
@@ -154,15 +154,66 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     assert.equal(afterWs?.name, 'Snapshot Workspace');
     assert.deepEqual(afterWs?.chat_ids, [chatId]);
 
-    // Sequence must remain >= max restored ID so new inserts never collide
-    const nextTask = await createChatTaskInPostgres({
+    // Add a row after the snapshot, then force a failure at COMMIT.
+    // PostgreSQL setval() is not transactional: a failed restore must not lower
+    // the sequence beneath IDs that were present before the attempted restore.
+    const postRestoreTask = await createChatTaskInPostgres({
       chatId,
-      title: 'Created after restore',
+      title: 'Must survive failed restore',
       createdBy: userId,
       assigneeId: null,
       dueDate: null,
       now,
     });
-    assert.ok(nextTask.id > task.id);
+    assert.ok(postRestoreTask.id > task.id);
+
+    setBackupRestoreClientFactoryForTests(async () => {
+      const client = await pool.connect();
+      const wrapped: PgClientLike = {
+        query: async (sql, values) => {
+          if (sql.trim().toUpperCase() === 'COMMIT') {
+            throw new Error('injected commit failure');
+          }
+          const result = await client.query(sql, values as unknown[]);
+          return { rows: result.rows, rowCount: result.rowCount };
+        },
+        release: () => client.release(),
+      };
+      return wrapped;
+    });
+    try {
+      await assert.rejects(
+        restoreStoreSnapshotAsync(envelope),
+        (error: unknown) =>
+          error instanceof Error &&
+          error.message.includes('транзакционного восстановления')
+      );
+    } finally {
+      setBackupRestoreClientFactoryForTests(null);
+    }
+
+    const afterRollback = await listChatTasksFromPostgres(chatId);
+    assert.deepEqual(
+      afterRollback.tasks.map((item) => item.id),
+      [task.id, postRestoreTask.id]
+    );
+    assert.equal(
+      afterRollback.tasks.find((item) => item.id === postRestoreTask.id)?.title,
+      'Must survive failed restore'
+    );
+
+    const workspaceAfterRollback = await getWorkspaceDetailFromPostgres(wsId, userId);
+    assert.equal(workspaceAfterRollback?.name, 'Snapshot Workspace');
+
+    // The failed restore must not lower the sequence and cause a duplicate ID.
+    const nextTask = await createChatTaskInPostgres({
+      chatId,
+      title: 'Created after failed restore',
+      createdBy: userId,
+      assigneeId: null,
+      dueDate: null,
+      now,
+    });
+    assert.ok(nextTask.id > postRestoreTask.id);
   });
 });
