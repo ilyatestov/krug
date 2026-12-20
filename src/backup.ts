@@ -16,6 +16,7 @@ import {
 import { exportChatTasksSnapshotFromPostgres, isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { exportWorkspacesSnapshotFromPostgres, isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
 import { db } from './store.ts';
+import { isDbPersistenceActive } from './db/repository.ts';
 import {
   AUTO_BACKUP_FILENAME,
   decryptBackupEnvelope,
@@ -402,6 +403,73 @@ export function restoreLatestBackupIfEmpty(): {
   }
 
   return { restored: false, source: null, restored_users: 0, restored_chats: 0, restored_messages: 0 };
+}
+
+export async function restoreLatestBackupIfEmptyAsync(): Promise<{
+  restored: boolean;
+  source: string | null;
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+}> {
+  const emptyResult = {
+    restored: false,
+    source: null,
+    restored_users: 0,
+    restored_chats: 0,
+    restored_messages: 0,
+  } as const;
+
+  if (!isAutoRestoreEnabled() || isDbPersistenceActive() || isPostgresBackupRestoreActive()) {
+    return emptyResult;
+  }
+  if (db.users.size > 0 || db.chats.size > 0) {
+    return emptyResult;
+  }
+
+  const candidates: Array<{ source: string; createdAtMs: number; snapshot: StoreSnapshot }> = [];
+  const sqliteSnap = loadLatestSnapshotFromSqlite();
+  if (sqliteSnap && Array.isArray(sqliteSnap.users) && sqliteSnap.users.length > 0) {
+    candidates.push({
+      source: 'sqlite',
+      createdAtMs: Date.parse(sqliteSnap.created_at || '') || 0,
+      snapshot: sqliteSnap,
+    });
+  }
+
+  for (const item of listBackupSnapshots()) {
+    try {
+      const snapshot = loadBackupSnapshotFromDisk(item.filename);
+      if (snapshot && Array.isArray(snapshot.users) && snapshot.users.length > 0) {
+        candidates.push({
+          source: item.filename,
+          createdAtMs: Date.parse(snapshot.created_at || '') || Date.parse(item.modified_at) || 0,
+          snapshot,
+        });
+      }
+    } catch {
+      // Ignore malformed candidates and continue with older backups.
+    }
+  }
+
+  candidates.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  for (const candidate of candidates) {
+    // The async restore preflights every external object before mutating live state.
+    try {
+      const stats = await restoreStoreSnapshotAsync(candidate.snapshot);
+      return {
+        restored: true,
+        source: candidate.source,
+        restored_users: stats.restored_users,
+        restored_chats: stats.restored_chats,
+        restored_messages: stats.restored_messages,
+      };
+    } catch {
+      // An unavailable object or invalid snapshot must not block trying an older backup.
+    }
+  }
+
+  return emptyResult;
 }
 
 let schedulerTimer: NodeJS.Timeout | null = null;
