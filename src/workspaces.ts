@@ -554,9 +554,42 @@ workspacesRouter.delete('/:workspace_id', requireUser, async (req: Authenticated
   res.json({ message: 'Рабочее пространство удалено' });
 });
 
-workspacesRouter.post('/:workspace_id/members', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.post('/:workspace_id/members', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      if (!(access.role === 'owner' || access.role === 'admin' || access.isSystemAdmin)) {
+        res.status(403).json({ detail: 'Требуются права владельца или администратора пространства' });
+        return;
+      }
+      const rawUserId = Number(req.body?.user_id || 0);
+      const targetId = Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : undefined;
+      const username = !targetId && req.body?.username
+        ? String(req.body.username).trim().replace(/^@/, '').toLowerCase()
+        : undefined;
+      const nextRole: Exclude<WorkspaceRole, 'owner'> = req.body?.role === 'admin' ? 'admin' : 'member';
+      const added = await addWorkspaceMemberInPostgres({
+        workspaceId: wsId, userId: targetId, username, role: nextRole, now: nowIso(),
+      });
+      if (!added.found) {
+        res.status(404).json({ detail: 'Пользователь не найден' });
+        return;
+      }
+      const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'member_added' }, recipients);
+      logAction(userId, 'workspace_member_added', `workspace_id=${wsId} target_user=${added.userId}`, getClientIp(req));
+      await respondWithWorkspaceDbDetail(wsId, userId, res);
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
