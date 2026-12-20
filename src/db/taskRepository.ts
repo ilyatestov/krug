@@ -51,6 +51,59 @@ async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promi
   }
 }
 
+export interface PostgresTaskChatAccess {
+  chat: { id: number; kind: string; title: string | null };
+  memberRole: string | null;
+  userRole: string;
+  isMember: boolean;
+  isSystemAdmin: boolean;
+  canModerate: boolean;
+}
+
+export async function getTaskChatAccessFromPostgres(
+  chatId: number,
+  userId: number
+): Promise<PostgresTaskChatAccess | null> {
+  try {
+    const result = await pool.query(
+      `SELECT c.id, c.kind, c.title, cm.role AS member_role,
+              u.role AS user_role, u.is_active
+       FROM public.chats c
+       JOIN public.users u ON u.id = $2
+       LEFT JOIN public.chat_members cm ON cm.chat_id = c.id AND cm.user_id = u.id
+       WHERE c.id = $1
+       LIMIT 1`,
+      [chatId, userId]
+    );
+    const row = result.rows[0];
+    if (!row || Number(row.is_active) === 0) return null;
+    const userRole = String(row.user_role);
+    const memberRole = row.member_role === null ? null : String(row.member_role);
+    return {
+      chat: { id: Number(row.id), kind: String(row.kind), title: row.title as string | null },
+      memberRole,
+      userRole,
+      isMember: memberRole !== null,
+      isSystemAdmin: userRole === 'admin',
+      canModerate: userRole === 'moderator' || userRole === 'admin',
+    };
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function isChatTaskAssigneeMemberInPostgres(chatId: number, userId: number): Promise<boolean> {
+  try {
+    const result = await pool.query(
+      'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 LIMIT 1',
+      [chatId, userId]
+    );
+    return result.rowCount === 1;
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
 export function isPostgresTaskPersistenceActive(): boolean {
   return isDbPersistenceActive();
 }
