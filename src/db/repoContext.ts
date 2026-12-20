@@ -150,6 +150,34 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       const rows = await exec.select().from(chatMembers).where(eq(chatMembers.chatId, chatId)).orderBy(asc(chatMembers.id));
       return rows.map(mapChatMemberRow);
     },
+    async getChatPostAccessForShare(chatId: number, userId: number) {
+      const userChatResult = await exec.execute(sql`
+        SELECT u.is_active, u.role AS user_role, c.kind AS chat_kind
+        FROM public.users u
+        INNER JOIN public.chats c ON c.id = ${chatId}
+        WHERE u.id = ${userId}
+        FOR SHARE OF u, c
+      `);
+      const userChat = userChatResult.rows?.[0] as
+        | { is_active: number | boolean; user_role: string; chat_kind: string }
+        | undefined;
+      if (!userChat) return null;
+
+      const memberResult = await exec.execute(sql`
+        SELECT role
+        FROM public.chat_members
+        WHERE chat_id = ${chatId} AND user_id = ${userId}
+        FOR SHARE
+      `);
+      const member = memberResult.rows?.[0] as { role: string } | undefined;
+      return {
+        isActiveUser: Number(userChat.is_active) === 1,
+        isSystemAdmin: userChat.user_role === 'admin',
+        isChatMember: Boolean(member),
+        chatKind: userChat.chat_kind,
+        memberRole: member?.role ?? null,
+      };
+    },
     async listUserChatIds(userId: number): Promise<number[]> {
       const rows = await exec.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.userId, userId));
       return rows.map((r) => r.chatId);
