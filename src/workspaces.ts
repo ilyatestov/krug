@@ -775,10 +775,31 @@ workspacesRouter.post('/:workspace_id/chats', requireUser, async (req: Authentic
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.delete('/:workspace_id/chats/:chat_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.delete('/:workspace_id/chats/:chat_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      if (!(access.role === 'owner' || access.role === 'admin' || access.isSystemAdmin)) {
+        res.status(403).json({ detail: 'Требуются права владельца или администратора пространства' });
+        return;
+      }
+      await unlinkChatFromWorkspaceInPostgres(wsId, chatId, nowIso());
+      const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'chat_unlinked' }, recipients);
+      logAction(userId, 'workspace_chat_unlinked', `workspace_id=${wsId} chat_id=${chatId}`, getClientIp(req));
+      await respondWithWorkspaceDbDetail(wsId, userId, res);
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
