@@ -19,6 +19,7 @@ import {
 import {
   encryptBackupEnvelope,
   exportStoreSnapshotAsync,
+  isPostgresBackupRestoreUnsupported,
   listBackupSnapshots,
   loadBackupSnapshotFromDisk,
   restoreStoreSnapshot,
@@ -733,6 +734,12 @@ usersRouter.post('/admin/backup', requireAdmin, async (req: AuthenticatedRequest
 });
 
 usersRouter.post('/admin/backup/restore', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  if (isPostgresBackupRestoreUnsupported()) {
+    res.status(409).json({
+      detail: 'Восстановление резервной копии при включённом PostgreSQL временно недоступно: операция пока не синхронизирует транзакционно задачи и рабочие пространства. Данные не изменены.',
+    });
+    return;
+  }
   try {
     let payload: unknown = req.body?.snapshot;
     if (!payload && req.body?.filename) {
