@@ -205,7 +205,11 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
         chatId, title, createdBy: userId, assigneeId: rawAssignee, dueDate, now,
       });
       const summary = await listChatTasksFromPostgres(chatId);
-      const task = summary.tasks.find((item) => item.id === created.id)!;
+      const task = summary.tasks.find((item) => item.id === created.id);
+      if (!task) {
+        res.status(404).json({ detail: 'Задача не найдена' });
+        return;
+      }
       broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
       logAction(userId, 'task_created', `chat_id=${chatId} task_id=${task.id}`, getClientIp(req));
       res.json({ task, stats: summary.stats });
@@ -318,7 +322,11 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
         return;
       }
       const summary = await listChatTasksFromPostgres(chatId);
-      const enriched = summary.tasks.find((item) => item.id === taskId)!;
+      const enriched = summary.tasks.find((item) => item.id === taskId);
+      if (!enriched) {
+        res.status(404).json({ detail: 'Задача не найдена' });
+        return;
+      }
       broadcastChat(chatId, { event: 'tasks_updated', chat_id: chatId, stats: summary.stats }, 0);
       res.json({ task: enriched, stats: summary.stats });
       return;
