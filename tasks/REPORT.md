@@ -83,3 +83,19 @@
    - На бэкенде и в БД (`src/store.ts`, `src/db/schema.ts`, `src/db/migrate.ts` `0007_channels_multipin_avatars`, `src/db/repository.ts`, `src/chat.ts`, `src/files.ts`, `src/users.ts`, `src/ws.ts`) реализованы каналы только для чтения (`kind: 'channel'` с публикацией/закреплением/опросами только для админов и возможностью реакций/голосования/пересылки для подписчиков), мультизакрепление (`pinned_message_ids`), раздел общих медиа (`GET /chats/:chat_id/media`), массовая пересылка (`POST /chats/:chat_id/messages/bulk-forward`), загрузка и удаление аватарок (`POST|DELETE /users/me/avatar`, `POST|DELETE /chats/:chat_id/avatar`, до 5 МБ с проверкой magic bytes и защищённым доступом через `/files/:id?preview=1`), подробный список прочитавших (`GET /chats/:chat_id/messages/:message_id/readers`) и живая трансляция статуса `recording_voice`.
    - На фронтенде (`frontend/index.html`, `frontend/icons.js`, `frontend/format.js`, `frontend/modals.js`, `frontend/app.js`, `frontend/styles.css`, `frontend/sw.js` `krug-shell-v10`) добавлены папки чатов (**Все**, **Личные**, **Группы**, **Каналы**, **Новые**, **Архив**), переключение закреплённых сообщений и модальное окно «Все закреплённые», окно «Общие медиа», пикер эмодзи, предпросмотр файлов с подписью и полноэкранный Lightbox с клавиатурной навигацией, режим выделения сообщений, управление аватарками с защищённым кэшем `blob:` URL, просмотр прочитавших по клику на `✓✓` и отображение «записывает голосовое…» в `#typingBar` (`tests/block14.test.ts`).
    - Актуализированы `docs/openapi.yaml`, `docs/for_users/README.md` и `docs/ARCHITECTURE_AND_RECOMMENDATIONS.md`.
+
+---
+
+## Актуализация статуса на 2026-12-19
+
+Исторические пункты выше описывают завершённые блоки на момент их выполнения. Они не означают, что каждая сущность проекта уже использует PostgreSQL.
+
+**Задача 21 остаётся в работе:** маршруты `src/tasks.ts` и `src/workspaces.ts` по-прежнему читают и изменяют оперативные структуры `db.*` из `src/store.ts`. В текущих `src/db/schema.ts` и `src/db/migrate.ts` ещё нет таблиц и миграций для задач и рабочих пространств. Вызов `schedulePersistenceFlush()` сохраняет локальный snapshot, но не обеспечивает PostgreSQL CRUD и межинстансную консистентность. См. актуальный план в [task 21](task_21_database_persistence.md).
+
+**Проверка репозитория выявила также:**
+- `test-results/.last-run.json` — локальный Playwright runtime-артефакт, не исходник; каталог исключён из Git и файл удалён.
+- `package-lock.json` был рассинхронизирован с `package.json`: в lockfile отсутствовали ESLint и его зависимости. Lockfile пересоздан npm на CI; отдельный recovery-шаг удалён из workflow после синхронизации. Полный CI (verify, E2E и Docker) прошёл на проверочном коммите.
+- Документы разработки и тестирования ранее утверждали, что ESLint не подключён, хотя `npm run lint` уже запускает ESLint для `frontend/`; инструкции синхронизированы с `package.json`.
+- Список клиентских модулей в карте проекта был неполным после декомпозиции frontend; карта обновлена по фактическому дереву файлов.
+
+Статусы последующих задач должны обновляться только после проверки кода, тестов и CI, а не по наличию плана или схемы.

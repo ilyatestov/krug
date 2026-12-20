@@ -1,30 +1,27 @@
 # Круг
 
-**Круг** — командный мессенджер реального времени с веб-клиентом PWA и Android-оболочкой.
+**Круг** — командный мессенджер реального времени: веб-клиент PWA, серверное REST/GraphQL API и Android-оболочка на WebView.
 
 [![Krug CI](https://github.com/ilyatestov/krug/actions/workflows/ci.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/ci.yml)
 [![Android APK](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml/badge.svg)](https://github.com/ilyatestov/krug/actions/workflows/release-apk.yml)
 
 ## Технологии
 
-- Сервер: Node.js `>=22.18`, TypeScript, Express 5.
-- Реальное время: WebSocket (`ws`) и резервный SSE.
-- API: REST и GraphQL.
-- Веб-клиент: Vanilla JavaScript (ES modules), CSS и PWA; отдельная frontend-сборка не требуется.
-- Android: Gradle-приложение с WebView-клиентом.
-- Хранение: автономный локальный режим; PostgreSQL и Redis подключаются опционально.
+- **Runtime:** Node.js `>=22.18`, TypeScript, Express 5.
+- **API и realtime:** REST, GraphQL, WebSocket (`ws`) и SSE fallback.
+- **Web/PWA:** Vanilla JavaScript (нативные ES modules), CSS, Service Worker; отдельная frontend-сборка не требуется.
+- **Android:** Gradle-приложение с WebView.
+- **Данные:** локальное хранилище и резервные снимки; PostgreSQL и Redis подключаются конфигурацией для соответствующих сценариев.
 
 ## Возможности
 
-- Регистрация, вход, сессии, TOTP 2FA и профиль.
-- Личные и групповые чаты, каналы, папки, избранное и приглашения.
+- Учётные записи, сессии, TOTP 2FA и профили.
+- Личные и групповые чаты, каналы, папки, рабочие пространства.
 - Сообщения, ответы, реакции, пересылка, поиск, опросы и статусы прочтения.
-- Вложения и голосовые сообщения.
-- WebSocket с SSE fallback, PWA и офлайн-возможности клиента.
-- Административные инструменты, аудит и резервное копирование.
-- Android WebView-приложение и автоматизированная сборка APK.
-
-Это краткий обзор, а не исчерпывающая спецификация. Контракты API описаны в `docs/openapi.yaml`.
+- Вложения, голосовые и запланированные сообщения.
+- WebSocket/SSE, PWA и офлайн-возможности.
+- Администрирование, аудит и резервное копирование.
+- Android WebView-клиент и автоматизированная сборка APK.
 
 ## Быстрый старт
 
@@ -37,7 +34,7 @@ npm run dev
 
 Откройте http://localhost:3000.
 
-Production-запуск:
+Для production-проверки и запуска:
 
 ```bash
 npm run build
@@ -63,7 +60,7 @@ npx playwright install chromium
 npx playwright test
 ```
 
-Docker: `docker compose up --build`. Перед внешним доступом замените пароли и секреты, настройте тома и сетевые правила.
+Docker: `docker compose up --build`. Перед внешним доступом задайте секреты, настройте постоянные тома и сетевые правила.
 
 ## Структура
 
@@ -71,13 +68,14 @@ Docker: `docker compose up --build`. Перед внешним доступом 
 .
 ├── android/       Android-приложение и Gradle
 ├── docs/          Руководства, архитектура, OpenAPI и эксплуатация
-├── frontend/      PWA-клиент
-├── src/           Серверные модули
-├── tasks/         Рабочие материалы
+├── frontend/      PWA-клиент на ES modules
+├── scripts/       Вспомогательные проверки
+├── src/           Серверные модули и PostgreSQL-слой
+├── tasks/         План работ и отчёт о ходе задач
 ├── tests/         Unit-, integration-, security-, performance- и E2E-тесты
 ├── server.ts      Точка входа сервера
 ├── package.json   Команды и зависимости
-└── KRUG_ROADMAP.md Технический аудит и план работ
+└── KRUG_ROADMAP.md Техническая дорожная карта
 ```
 
 Подробности: [карта проекта](docs/PROJECT_STRUCTURE.md).
@@ -95,12 +93,13 @@ Docker: `docker compose up --build`. Перед внешним доступом 
 - [FAQ](docs/faq_and_troubleshooting.md)
 - [OpenAPI 3.1](docs/openapi.yaml)
 - [Дорожная карта](KRUG_ROADMAP.md)
+- [Технический журнал задач](tasks/REPORT.md)
 
 ## Принципы разработки
 
 - Не удаляйте модули без проверки импортов, маршрутов, тестов, ресурсов и CI.
 - Сохраняйте совместимость API или документируйте миграцию.
-- Не коммитьте секреты и runtime-данные.
+- Не коммитьте секреты, runtime-данные и результаты локальных запусков тестов.
 - Сопровождайте исправления безопасности регрессионными тестами.
 - Обновляйте документацию вместе с изменением поведения.
 
