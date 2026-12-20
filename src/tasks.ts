@@ -154,8 +154,11 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
     return;
   }
 
+  // Validate the entire patch before mutating the task. A rejected request must
+  // never leave title/assignee changes partially applied.
+  let nextTitle = task.title;
   if (req.body?.title !== undefined) {
-    const nextTitle = sanitizeText(String(req.body.title || '').trim());
+    nextTitle = sanitizeText(String(req.body.title || '').trim());
     if (!nextTitle) {
       res.status(400).json({ detail: 'Название задачи не может быть пустым' });
       return;
@@ -164,26 +167,29 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
       res.status(400).json({ detail: `Максимум ${MAX_TASK_TITLE_LENGTH} символов` });
       return;
     }
-    task.title = nextTitle;
   }
 
+  let nextAssignee = task.assignee_id;
   if (req.body?.assignee_id !== undefined) {
-    const rawAssignee = req.body.assignee_id !== '' && req.body.assignee_id !== null ? Number(req.body.assignee_id) : null;
-    if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !isChatMember(chatId, rawAssignee))) {
+    nextAssignee = req.body.assignee_id !== '' && req.body.assignee_id !== null ? Number(req.body.assignee_id) : null;
+    if (nextAssignee !== null && (!Number.isInteger(nextAssignee) || nextAssignee <= 0 || !isChatMember(chatId, nextAssignee))) {
       res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
       return;
     }
-    task.assignee_id = rawAssignee;
   }
 
+  let nextDueDate = task.due_date;
   if (req.body?.due_date !== undefined) {
-    const dueDate = normalizeDueDate(req.body.due_date);
-    if (req.body.due_date !== null && req.body.due_date !== '' && dueDate === null) {
+    nextDueDate = normalizeDueDate(req.body.due_date);
+    if (req.body.due_date !== null && req.body.due_date !== '' && nextDueDate === null) {
       res.status(400).json({ detail: 'Формат даты: YYYY-MM-DD' });
       return;
     }
-    task.due_date = dueDate;
   }
+
+  task.title = nextTitle;
+  task.assignee_id = nextAssignee;
+  task.due_date = nextDueDate;
 
   const now = nowIso();
   if (req.body?.is_done !== undefined) {
