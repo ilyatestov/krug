@@ -190,7 +190,7 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_assignee_id_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
       await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_completed_by_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_completed_by_fkey FOREIGN KEY (completed_by) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
     },
-  },,
+  },
   {
     version: '0009_workspaces',
     description: 'Persist workspaces, members, and linked chats in PostgreSQL',
