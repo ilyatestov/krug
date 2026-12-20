@@ -19,10 +19,9 @@ import {
 import {
   encryptBackupEnvelope,
   exportStoreSnapshotAsync,
-  isPostgresBackupRestoreUnsupported,
   listBackupSnapshots,
   loadBackupSnapshotFromDisk,
-  restoreStoreSnapshot,
+  restoreStoreSnapshotAsync,
   saveBackupSnapshotToDiskAsync,
   schedulePersistenceFlush,
 } from './backup.ts';
@@ -733,22 +732,26 @@ usersRouter.post('/admin/backup', requireAdmin, async (req: AuthenticatedRequest
   }
 });
 
-usersRouter.post('/admin/backup/restore', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-  if (isPostgresBackupRestoreUnsupported()) {
-    res.status(409).json({
-      detail: 'Восстановление резервной копии при включённом PostgreSQL временно недоступно: операция пока не синхронизирует транзакционно задачи и рабочие пространства. Данные не изменены.',
-    });
-    return;
-  }
+usersRouter.post('/admin/backup/restore', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
   try {
     let payload: unknown = req.body?.snapshot;
     if (!payload && req.body?.filename) {
       payload = loadBackupSnapshotFromDisk(String(req.body.filename));
     }
-    const result = restoreStoreSnapshot(payload);
-    logAction(req.userId!, 'backup_restored', `users=${result.restored_users} chats=${result.restored_chats}`, getClientIp(req));
+    const result = await restoreStoreSnapshotAsync(payload);
+    cacheClear();
+    logAction(
+      req.userId!,
+      'backup_restored',
+      `backend=${result.restored_backend} users=${result.restored_users} chats=${result.restored_chats}`,
+      getClientIp(req)
+    );
     res.json({ message: 'Состояние восстановлено', ...result });
   } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Ошибка восстановления' });
   }
 });

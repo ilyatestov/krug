@@ -237,6 +237,25 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_chats_added_by_fkey' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id); END IF; END $krug$"));
     },
   },
+  {
+    version: '0010_scheduled_messages',
+    description: 'Persist scheduled messages in PostgreSQL',
+    checkExists: async () =>
+      (await tableExists('scheduled_messages')) &&
+      (await indexExists('scheduled_messages_status_send_at_idx')) &&
+      (await indexExists('scheduled_messages_chat_sender_status_idx')) &&
+      (await constraintExists('scheduled_messages_status_check', 'scheduled_messages')) &&
+      (await constraintExists('scheduled_messages_chat_id_fkey', 'scheduled_messages')) &&
+      (await constraintExists('scheduled_messages_sender_id_fkey', 'scheduled_messages')),
+    up: async () => {
+      await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.scheduled_messages (id serial PRIMARY KEY, chat_id integer NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE, sender_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, body text NOT NULL, reply_to integer, send_at timestamptz NOT NULL, status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')), error text, sent_message_id integer, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS scheduled_messages_status_send_at_idx ON public.scheduled_messages (status, send_at)'));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS scheduled_messages_chat_sender_status_idx ON public.scheduled_messages (chat_id, sender_id, status, send_at)'));
+      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scheduled_messages_status_check' AND conrelid = 'public.scheduled_messages'::regclass) THEN ALTER TABLE public.scheduled_messages ADD CONSTRAINT scheduled_messages_status_check CHECK (status IN ('pending', 'sent', 'failed')); END IF; END $krug$"));
+      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scheduled_messages_chat_id_fkey' AND conrelid = 'public.scheduled_messages'::regclass) THEN ALTER TABLE public.scheduled_messages ADD CONSTRAINT scheduled_messages_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.chats(id) ON DELETE CASCADE; END IF; END $krug$"));
+      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'scheduled_messages_sender_id_fkey' AND conrelid = 'public.scheduled_messages'::regclass) THEN ALTER TABLE public.scheduled_messages ADD CONSTRAINT scheduled_messages_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE; END IF; END $krug$"));
+    },
+  },
 ];
 
 let migrationsApplied = false;

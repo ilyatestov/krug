@@ -90,7 +90,7 @@
 
 Исторические пункты выше описывают завершённые блоки на момент их выполнения. Они не означают, что каждая сущность проекта уже использует PostgreSQL.
 
-**Задача 21 остаётся в работе:** маршруты `src/tasks.ts` и `src/workspaces.ts` по-прежнему читают и изменяют оперативные структуры `db.*` из `src/store.ts`. В текущих `src/db/schema.ts` и `src/db/migrate.ts` ещё нет таблиц и миграций для задач и рабочих пространств. Вызов `schedulePersistenceFlush()` сохраняет локальный snapshot, но не обеспечивает PostgreSQL CRUD и межинстансную консистентность. См. актуальный план в [task 21](task_21_database_persistence.md).
+**Актуализация по задачам 21–22 и OpenAPI:** маршруты `src/tasks.ts`, `src/workspaces.ts` и `src/scheduledMessages.ts` переведены на PostgreSQL-репозитории (`src/db/taskRepository.ts`, `src/db/workspaceRepository.ts`, `src/db/scheduledRepository.ts`) с миграциями `0008_chat_tasks`, `0009_workspaces` и `0010_scheduled_messages` (включая `FOR UPDATE SKIP LOCKED` против двойной отправки между репликами) и сохранением in-memory fallback для режима без БД. Реализовано транзакционное восстановление резервных копий в PostgreSQL (`src/db/backupRestore.ts`, `restoreStoreSnapshotAsync`) по всем 22 таблицам (с откатом при ошибке и выравниванием последовательностей); `docs/openapi.yaml` синхронизирован со всеми маршрутами P3-1…P3-7. См. [task 21](task_21_database_persistence.md) и [task 22](task_22_postgres_persistence.md).
 
 **Проверка репозитория выявила также:**
 - `test-results/.last-run.json` — локальный Playwright runtime-артефакт, не исходник; каталог исключён из Git и файл удалён.

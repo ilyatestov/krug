@@ -80,7 +80,7 @@ jobs:
           SQL_PASSWORD: krug_test_password
           SQL_DB_NAME: krug_test
           KRUG_RUN_POSTGRES_INTEGRATION_TESTS: "1"
-        run: node --test tests/db_chat_tasks.integration.test.ts && node --test tests/db_workspaces.integration.test.ts
+        run: node --test tests/db_chat_tasks.integration.test.ts && node --test tests/db_workspaces.integration.test.ts && node --test tests/db_scheduled_messages.integration.test.ts && node --test tests/db_backup_restore.integration.test.ts
 
   e2e:
     runs-on: ubuntu-latest

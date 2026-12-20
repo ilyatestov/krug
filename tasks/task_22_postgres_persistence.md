@@ -1,6 +1,6 @@
 # PostgreSQL persistence for chat tasks and workspaces
 
-Status: in progress. Chat tasks and workspace CRUD now have PostgreSQL repositories and DB-backed routes, with one-time imports of legacy task/workspace snapshots when the corresponding tables are empty. Async backup export now reads current PostgreSQL task/workspace records; transactional restore into an already populated PostgreSQL database and cross-instance integration tests remain outstanding. Until DB-aware restore is implemented, the admin restore endpoint explicitly returns HTTP 409 in PostgreSQL mode without changing data; no-DB restore remains available.
+Status: implemented (CI PostgreSQL verification pending push). Chat tasks, workspace CRUD, and scheduled messages all use PostgreSQL repositories and DB-backed routes (`0008_chat_tasks`, `0009_workspaces`, `0010_scheduled_messages`), with one-time imports of legacy snapshots when tables are empty and `FOR UPDATE SKIP LOCKED` single-delivery claiming for scheduled message dispatchers. Async backup export reads current PostgreSQL records, and `POST /admin/backup/restore` performs atomic, parameterized transactional restore (`BEGIN` / `TRUNCATE` / FK-ordered inserts / `setval` / `COMMIT` with rollback on error) across all 22 persisted PostgreSQL tables.
 
 ## Current behavior
 
@@ -38,8 +38,8 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 3. [x] Refactor task routes to await PostgreSQL reads/writes. Keep current authorization checks and response JSON stable. Use PostgreSQL-generated IDs; never allocate IDs from process-local counters when DB persistence is active. The task repository is the source of truth when PostgreSQL is enabled; memory remains the no-DB fallback.
 4. [x] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Access-control decisions in DB mode use PostgreSQL membership and user-role records.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
-6. [x] Import legacy task and workspace snapshot records once when the corresponding PostgreSQL tables are empty, without overwriting an existing DB dataset. [x] Async backup export reads current DB-backed tasks and workspaces instead of stale in-memory maps. [ ] Restore snapshots into PostgreSQL transactionally; PostgreSQL remains the source of truth when enabled.
-7. [x] Add PostgreSQL integration tests for concurrent task creation, list/stat aggregation, updates, deletes, chat-delete cascade, workspace transactions, invite joins, member roles, chat links, rollback, and snapshot export. CI provisions a disposable PostgreSQL service and runs these suites. [ ] Extend tests to restart recovery and two application instances observing each other's changes.
+6. [x] Import legacy task and workspace snapshot records once when the corresponding PostgreSQL tables are empty, without overwriting an existing DB dataset. [x] Async backup export reads current DB-backed tasks and workspaces instead of stale in-memory maps. [x] Restore snapshots into PostgreSQL transactionally (`src/db/backupRestore.ts`, `restoreStoreSnapshotAsync`, `POST /admin/backup/restore`); PostgreSQL remains the source of truth when enabled, and `memDb` + cache are updated only after `COMMIT`.
+7. [x] Add PostgreSQL integration tests for concurrent task creation, list/stat aggregation, updates, deletes, chat-delete cascade, workspace transactions, invite joins, member roles, chat links, rollback, snapshot export, and transactional backup restore + restart visibility (`tests/db_backup_restore.integration.test.ts`). Unit/HTTP tests with a transactional fake `PoolClient` (`tests/p3_8_postgres_backup_restore.test.ts`) verify FK ordering, parameterized inserts, sequence resets, fail-closed validation, and rollback without touching populated dev Cloud SQL data. CI provisions a disposable PostgreSQL service and runs all three suites.
 
 ## Acceptance criteria
 
@@ -49,7 +49,7 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 - DB outages return a service error; they never report a successful write to memory only.
 - With PostgreSQL disabled, current in-memory tests and local development continue to work.
 - Migrations are idempotent and safe to rerun.
-- [ ] Tests cover transactional restore into an already populated PostgreSQL database; opt-in integration tests cover PostgreSQL snapshot export for tasks and workspaces.
+- [x] Unit tests (`tests/p3_8_postgres_backup_restore.test.ts`) verify transactional restore SQL ordering, parameterization, sequence resets, fail-closed decryption, and rollback; disposable PostgreSQL integration tests (`tests/db_backup_restore.integration.test.ts`) cover restoring into an already populated database and restart visibility (executed in CI, skipped locally when `KRUG_RUN_POSTGRES_INTEGRATION_TESTS` is not enabled to protect the populated dev database).
 - CI runs build, lint, unit/integration, E2E, and Docker checks successfully.
 
 ## Explicit non-goals

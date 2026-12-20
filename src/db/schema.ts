@@ -401,6 +401,28 @@ export const workspaceChats = pgTable(
   ]
 );
 
+export const scheduledMessages = pgTable(
+  'scheduled_messages',
+  {
+    id: serial('id').primaryKey(),
+    chatId: integer('chat_id').notNull().references(() => chats.id, { onDelete: 'cascade' }),
+    senderId: integer('sender_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    body: text('body').notNull(),
+    replyTo: integer('reply_to'),
+    sendAt: timestamp('send_at', { withTimezone: true }).notNull(),
+    status: text('status').notNull().default('pending'),
+    error: text('error'),
+    sentMessageId: integer('sent_message_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('scheduled_messages_status_check', sql`${table.status} IN ('pending', 'sent', 'failed')`),
+    index('scheduled_messages_status_send_at_idx').on(table.status, table.sendAt),
+    index('scheduled_messages_chat_sender_status_idx').on(table.chatId, table.senderId, table.status, table.sendAt),
+  ]
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),

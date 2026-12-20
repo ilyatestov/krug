@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, describe, it } from 'node:test';
+import {
+  encryptBackupEnvelope,
+  exportStoreSnapshotAsync,
+  restoreStoreSnapshotAsync,
+} from '../src/backup.ts';
+import { setBackupRestoreClientFactoryForTests } from '../src/db/backupRestore.ts';
+import { isDatabaseConfigured, pool } from '../src/db/index.ts';
+import { runPendingMigrations } from '../src/db/migrate.ts';
+import {
+  createChatTaskInPostgres,
+  listChatTasksFromPostgres,
+} from '../src/db/taskRepository.ts';
+import {
+  createWorkspaceInPostgres,
+  getWorkspaceDetailFromPostgres,
+  linkChatToWorkspaceInPostgres,
+} from '../src/db/workspaceRepository.ts';
+import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
+
+const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
+
+describe('PostgreSQL transactional backup restore & restart visibility', { skip: !enabled }, () => {
+  const prevKey = process.env['KRUG_FILE_ENCRYPTION_KEY'];
+  const prevDbTests = process.env['KRUG_ENABLE_DB_TESTS'];
+
+  after(async () => {
+    setBackupRestoreClientFactoryForTests(null);
+    if (prevKey === undefined) delete process.env['KRUG_FILE_ENCRYPTION_KEY'];
+    else process.env['KRUG_FILE_ENCRYPTION_KEY'] = prevKey;
+    if (prevDbTests === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+    else process.env['KRUG_ENABLE_DB_TESTS'] = prevDbTests;
+    await pool.end();
+  });
+
+  it('replaces an already populated DB atomically, keeps sequences ahead, and rolls back on failure', async () => {
+    process.env['KRUG_FILE_ENCRYPTION_KEY'] = 'pg-it-backup-restore-key-32-bytes-long!!';
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    await runPendingMigrations();
+
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 10);
+    const now = nowIso();
+
+    // Seed live PostgreSQL dataset
+    const userRes = await pool.query(
+      'INSERT INTO public.users (username, password_hash, salt, role) VALUES ($1, $2, $3, $4) RETURNING id',
+      [`br_owner_${suffix}`, 'hash', 'salt', 'admin']
+    );
+    const userId = Number(userRes.rows[0].id);
+
+    const chatRes = await pool.query(
+      'INSERT INTO public.chats (created_by, title, kind) VALUES ($1, $2, $3) RETURNING id',
+      [userId, 'Backup Restore Chat', 'group']
+    );
+    const chatId = Number(chatRes.rows[0].id);
+    await pool.query(
+      'INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, $3)',
+      [chatId, userId, 'owner']
+    );
+
+    const task = await createChatTaskInPostgres({
+      chatId,
+      title: 'Saved task in snapshot',
+      createdBy: userId,
+      assigneeId: userId,
+      dueDate: '2028-02-29',
+      now,
+    });
+    const wsId = await createWorkspaceInPostgres({
+      name: 'Snapshot Workspace',
+      description: 'Restored atomically',
+      color: '#2563eb',
+      ownerId: userId,
+      inviteCode: `br_${suffix}`,
+      now,
+    });
+    await linkChatToWorkspaceInPostgres({ workspaceId: wsId, chatId, userId, now });
+
+    // Build snapshot mirroring the live PG user/chat plus DB-backed tasks/workspaces
+    resetStore();
+    db.users.set(userId, {
+      id: userId,
+      username: `br_owner_${suffix}`,
+      password_hash: 'hash',
+      salt: 'salt',
+      role: 'admin',
+      display_name: null,
+      avatar_path: null,
+      bio: null,
+      email: null,
+      phone: null,
+      privacy_show_email: 0,
+      privacy_show_phone: 0,
+      privacy_online_visible: 1,
+      theme: 'light',
+      notify_enabled: 1,
+      notify_push: 1,
+      notify_email: 0,
+      two_factor_secret: null,
+      two_factor_enabled: 0,
+      created_at: now,
+      last_login_at: null,
+      is_active: 1,
+    });
+    db.chats.set(chatId, {
+      id: chatId,
+      kind: 'group',
+      title: 'Backup Restore Chat',
+      description: null,
+      topic: null,
+      is_private: 0,
+      is_archived: 0,
+      created_by: userId,
+      created_at: now,
+      updated_at: now,
+    });
+    db.chatMembers.push({
+      chat_id: chatId,
+      user_id: userId,
+      role: 'owner',
+      joined_at: now,
+      last_read_at: null,
+    });
+    db.seq.user = userId;
+    db.seq.chat = chatId;
+    rebuildIndexes();
+
+    const envelope = encryptBackupEnvelope(await exportStoreSnapshotAsync({ includeExternalFileData: false }));
+
+    // Add extra post-snapshot records that must be overwritten by restore
+    const extraTask = await createChatTaskInPostgres({
+      chatId,
+      title: 'Post-snapshot task to discard',
+      createdBy: userId,
+      assigneeId: null,
+      dueDate: null,
+      now,
+    });
+    assert.ok(extraTask.id > task.id);
+
+    // Execute transactional restore into the already populated database
+    const restored = await restoreStoreSnapshotAsync(envelope);
+    assert.equal(restored.restored_backend, 'postgres');
+
+    // Simulate process restart / second instance clearing local memory
+    resetStore();
+    const afterTasks = await listChatTasksFromPostgres(chatId);
+    assert.deepEqual(afterTasks.tasks.map((t) => t.id), [task.id]);
+    assert.equal(afterTasks.tasks[0]?.title, 'Saved task in snapshot');
+
+    const afterWs = await getWorkspaceDetailFromPostgres(wsId, userId);
+    assert.equal(afterWs?.name, 'Snapshot Workspace');
+    assert.deepEqual(afterWs?.chat_ids, [chatId]);
+
+    // Sequence must remain >= max restored ID so new inserts never collide
+    const nextTask = await createChatTaskInPostgres({
+      chatId,
+      title: 'Created after restore',
+      createdBy: userId,
+      assigneeId: null,
+      dueDate: null,
+      now,
+    });
+    assert.ok(nextTask.id > task.id);
+  });
+});

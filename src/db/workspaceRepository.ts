@@ -126,6 +126,7 @@ async function ensureLegacySnapshotWorkspacesImported(): Promise<void> {
 
 export function isPostgresWorkspacePersistenceActive(): boolean {
   if (!isDatabaseConfigured() || process.env['KRUG_DISABLE_DB'] === '1') return false;
+  if (process.env['KRUG_ENABLE_DB_TESTS'] === '1') return true;
   return !process.argv.some((arg) => arg.includes('.test.'));
 }
 
