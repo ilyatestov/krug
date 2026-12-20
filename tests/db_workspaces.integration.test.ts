@@ -110,7 +110,7 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
 
     const removedUsers = await deleteWorkspaceInPostgres(workspaceId);
     assert.deepEqual(new Set(removedUsers), new Set([ownerId, memberId]));
-    const remaining = await pool.query('SELECT id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
+    const remaining = await pool.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     assert.equal(remaining.rowCount, 0);
   });
 
