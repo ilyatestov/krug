@@ -503,9 +503,30 @@ workspacesRouter.put('/:workspace_id', requireUser, async (req: AuthenticatedReq
   res.json({ workspace: serializeWorkspaceDetail(ws, userId) });
 });
 
-workspacesRouter.delete('/:workspace_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
+workspacesRouter.delete('/:workspace_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const wsId = Number(req.params.workspace_id);
   const userId = req.userId!;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const access = await getWorkspaceDbAccess(wsId, userId);
+      if (!access.exists) {
+        res.status(404).json({ detail: 'Рабочее пространство не найдено' });
+        return;
+      }
+      if (access.role !== 'owner' && !access.isSystemAdmin) {
+        res.status(403).json({ detail: 'Удалить пространство может только владелец' });
+        return;
+      }
+      const affectedUsers = await getWorkspaceMemberIdsFromPostgres(wsId);
+      await deleteWorkspaceInPostgres(wsId);
+      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'deleted' }, affectedUsers);
+      logAction(userId, 'workspace_deleted', `workspace_id=${wsId}`, getClientIp(req));
+      res.json({ message: 'Рабочее пространство удалено' });
+    } catch (error) {
+      sendWorkspaceDbError(error, res);
+    }
+    return;
+  }
   const ws = db.workspaces.get(wsId);
   if (!ws) {
     res.status(404).json({ detail: 'Рабочее пространство не найдено' });
