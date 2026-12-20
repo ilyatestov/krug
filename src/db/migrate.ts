@@ -199,10 +199,11 @@ const MIGRATIONS: MigrationDef[] = [
       (await tableExists('workspace_members')) &&
       (await tableExists('workspace_chats')) &&
       (await indexExists('workspaces_invite_code_uidx')) &&
-      (await indexExists('workspace_members_workspace_user_uidx')) &&
+      (await indexExists('workspaces_owner_idx')) &&
       (await indexExists('workspace_members_user_idx')) &&
-      (await indexExists('workspace_chats_workspace_chat_uidx')) &&
       (await indexExists('workspace_chats_chat_idx')) &&
+      (await constraintExists('workspace_members_pkey', 'workspace_members')) &&
+      (await constraintExists('workspace_chats_pkey', 'workspace_chats')) &&
       (await constraintExists('workspace_members_role_check', 'workspace_members')) &&
       (await constraintExists('workspaces_owner_id_fkey', 'workspaces')) &&
       (await constraintExists('workspace_members_workspace_id_fkey', 'workspace_members')) &&
@@ -242,10 +243,9 @@ const MIGRATIONS: MigrationDef[] = [
       `);
       await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspaces_invite_code_uidx ON public.workspaces (invite_code)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON public.workspaces (owner_id)`);
-      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspace_members_workspace_user_uidx ON public.workspace_members (workspace_id, user_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON public.workspace_members (user_id)`);
-      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspace_chats_workspace_chat_uidx ON public.workspace_chats (workspace_id, chat_id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_chats_chat_idx ON public.workspace_chats (chat_id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON public.workspaces (owner_id)`);
     },
   }
 ];
