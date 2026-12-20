@@ -37,6 +37,13 @@ async function constraintExists(constraintName: string, tableName = 'chat_tasks'
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
 
+async function primaryKeyExists(tableName: string): Promise<boolean> {
+  const res = await db.execute(
+    sql`SELECT 1 FROM pg_constraint WHERE contype = 'p' AND conrelid = to_regclass('public.' || ${tableName}) LIMIT 1`
+  );
+  return Array.isArray(res.rows) && res.rows.length > 0;
+}
+
 const MIGRATIONS: MigrationDef[] = [
   {
     version: '0001_gin_russian_fts',
@@ -202,8 +209,8 @@ const MIGRATIONS: MigrationDef[] = [
       (await indexExists('workspaces_owner_idx')) &&
       (await indexExists('workspace_members_user_idx')) &&
       (await indexExists('workspace_chats_chat_idx')) &&
-      (await constraintExists('workspace_members_pkey', 'workspace_members')) &&
-      (await constraintExists('workspace_chats_pkey', 'workspace_chats')) &&
+      (await primaryKeyExists('workspace_members')) &&
+      (await primaryKeyExists('workspace_chats')) &&
       (await constraintExists('workspace_members_role_check', 'workspace_members')) &&
       (await constraintExists('workspaces_owner_id_fkey', 'workspaces')) &&
       (await constraintExists('workspace_members_workspace_id_fkey', 'workspace_members')) &&
@@ -220,11 +227,11 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON public.workspace_members (user_id)"));
       await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS workspace_chats_chat_idx ON public.workspace_chats (chat_id)"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspaces_owner_id_fkey' AND conrelid = 'public.workspaces'::regclass) THEN ALTER TABLE public.workspaces ADD CONSTRAINT workspaces_owner_id_fkey FOREIGN KEY (owner_id) REFERENCES public.users(id) ON DELETE CASCADE; END IF; END $krug$"));
-      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_members_pkey' AND conrelid = 'public.workspace_members'::regclass) THEN ALTER TABLE public.workspace_members ADD CONSTRAINT workspace_members_pkey PRIMARY KEY (workspace_id, user_id); END IF; END $krug$"));
+      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'p' AND conrelid = 'public.workspace_members'::regclass) THEN ALTER TABLE public.workspace_members ADD CONSTRAINT workspace_members_pkey PRIMARY KEY (workspace_id, user_id); END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_members_workspace_id_fkey' AND conrelid = 'public.workspace_members'::regclass) THEN ALTER TABLE public.workspace_members ADD CONSTRAINT workspace_members_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES public.workspaces(id) ON DELETE CASCADE; END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_members_user_id_fkey' AND conrelid = 'public.workspace_members'::regclass) THEN ALTER TABLE public.workspace_members ADD CONSTRAINT workspace_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE; END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_members_role_check' AND conrelid = 'public.workspace_members'::regclass) THEN ALTER TABLE public.workspace_members ADD CONSTRAINT workspace_members_role_check CHECK (role IN ('owner', 'admin', 'member')); END IF; END $krug$"));
-      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_chats_pkey' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_pkey PRIMARY KEY (workspace_id, chat_id); END IF; END $krug$"));
+      await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE contype = 'p' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_pkey PRIMARY KEY (workspace_id, chat_id); END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_chats_workspace_id_fkey' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES public.workspaces(id) ON DELETE CASCADE; END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_chats_chat_id_fkey' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.chats(id) ON DELETE CASCADE; END IF; END $krug$"));
       await db.execute(sql.raw("DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'workspace_chats_added_by_fkey' AND conrelid = 'public.workspace_chats'::regclass) THEN ALTER TABLE public.workspace_chats ADD CONSTRAINT workspace_chats_added_by_fkey FOREIGN KEY (added_by) REFERENCES public.users(id); END IF; END $krug$"));
