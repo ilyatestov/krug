@@ -75,6 +75,10 @@ const SUMMARY_SELECT = `
   FROM public.workspaces w
 `;
 
+function toIso(value: unknown): string {
+  return value instanceof Date ? value.toISOString() : new Date(String(value)).toISOString();
+}
+
 function normalizeSummary(row: Record<string, unknown>): WorkspaceSummary {
   return {
     id: Number(row['id']),
@@ -83,8 +87,8 @@ function normalizeSummary(row: Record<string, unknown>): WorkspaceSummary {
     color: String(row['color']),
     owner_id: Number(row['owner_id']),
     invite_code: String(row['invite_code']),
-    created_at: new Date(row['created_at'] as string | Date).toISOString(),
-    updated_at: new Date(row['updated_at'] as string | Date).toISOString(),
+    created_at: toIso(row['created_at']),
+    updated_at: toIso(row['updated_at']),
     my_role: row['my_role'] === null || row['my_role'] === undefined ? null : row['my_role'] as WorkspaceRole,
     member_count: Number(row['member_count'] || 0),
     chat_count: Number(row['chat_count'] || 0),
@@ -118,8 +122,17 @@ export async function getWorkspaceFromPostgres(workspaceId: number): Promise<Wor
     return {
       id: Number(row.id), name: String(row.name), description: row.description === null ? null : String(row.description),
       color: String(row.color), owner_id: Number(row.owner_id), invite_code: String(row.invite_code),
-      created_at: new Date(row.created_at).toISOString(), updated_at: new Date(row.updated_at).toISOString(),
+      created_at: toIso(row.created_at), updated_at: toIso(row.updated_at),
     };
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function isSystemAdminFromPostgres(userId: number): Promise<boolean> {
+  try {
+    const result = await pool.query("SELECT 1 FROM public.users WHERE id = $1 AND role = 'admin' AND is_active = 1 LIMIT 1", [userId]);
+    return result.rowCount === 1;
   } catch (error) {
     throw persistenceError(error);
   }
@@ -316,7 +329,7 @@ export async function removeWorkspaceMemberInPostgres(workspaceId: number, userI
 }
 
 export async function linkChatToWorkspaceInPostgres(input: {
-  workspaceId: number; chatId: number; userId: number; now: string;
+  workspaceId: number; chatId: number; userId: number; now: string; allowNonMember?: boolean;
 }): Promise<'linked' | 'workspace_missing' | 'chat_missing' | 'not_chat_member'> {
   return transaction(async (client) => {
     const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 FOR UPDATE', [input.workspaceId]);
@@ -324,7 +337,7 @@ export async function linkChatToWorkspaceInPostgres(input: {
     const chat = await client.query('SELECT 1 FROM public.chats WHERE id = $1', [input.chatId]);
     if (!chat.rows[0]) return 'chat_missing';
     const member = await client.query('SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [input.chatId, input.userId]);
-    if (!member.rows[0]) return 'not_chat_member';
+    if (!member.rows[0] && !input.allowNonMember) return 'not_chat_member';
     await client.query(
       `INSERT INTO public.workspace_chats (workspace_id, chat_id, added_by, added_at)
        VALUES ($1, $2, $3, $4)
