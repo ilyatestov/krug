@@ -55,6 +55,47 @@ export function normalizeRoutePath(pathStr: string, statusCode = 200): string {
   return clean.replace(/\/\d+(?=\/|$)/g, '/:id');
 }
 
+export interface PrometheusExtraMetrics {
+  smtp?: { depth: number; failed: number; sent: number };
+  webhooks?: { in_flight: number; delivered_ok: number; delivered_failed: number };
+  scheduled?: { depth: number; failed: number };
+  realtime?: {
+    replayGaps: number;
+    droppedTypingWs: number;
+    droppedTypingSse: number;
+    slowClosedWs: number;
+    slowClosedSse: number;
+    pubsubPublishErrors: number;
+  };
+  telemetry?: {
+    spans_exported: number;
+    spans_dropped: number;
+    export_errors: number;
+    queue_depth: number;
+  };
+}
+
+function escapePromLabel(val: string): string {
+  return String(val).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, ' ');
+}
+
+function computeGlobalLatency(responseTimes: Map<string, number[]>): { avg: number; p50: number; p95: number; p99: number } {
+  const all: number[] = [];
+  for (const values of responseTimes.values()) {
+    for (const v of values) all.push(v);
+  }
+  if (all.length === 0) return { avg: 0, p50: 0, p95: 0, p99: 0 };
+  all.sort((a, b) => a - b);
+  const n = all.length;
+  const sum = all.reduce((acc, v) => acc + v, 0);
+  return {
+    avg: Math.round((sum / n) * 100) / 100,
+    p50: Math.round(all[Math.floor(n / 2)] * 100) / 100,
+    p95: Math.round(all[Math.min(n - 1, Math.floor(n * 0.95))] * 100) / 100,
+    p99: Math.round(all[Math.min(n - 1, Math.floor(n * 0.99))] * 100) / 100,
+  };
+}
+
 export class MetricsCollector {
   private counters = new Map<string, number>();
   private responseTimes = new Map<string, number[]>();
@@ -119,9 +160,11 @@ export class MetricsCollector {
   toPrometheus(
     wsConnections: number,
     cacheStatsSnapshot: { hits: number; misses: number; size?: number; memory_entries?: number },
-    sseConnections = 0
+    sseConnections = 0,
+    extra?: PrometheusExtraMetrics
   ): string {
     const snap = this.snapshot();
+    const globalLatency = computeGlobalLatency(this.responseTimes);
     const mem = process.memoryUsage();
     const entriesCount = cacheStatsSnapshot.size ?? cacheStatsSnapshot.memory_entries ?? 0;
     const lines = [
@@ -137,6 +180,18 @@ export class MetricsCollector {
       '# HELP krug_http_errors_5xx_total Total 5xx responses',
       '# TYPE krug_http_errors_5xx_total counter',
       `krug_http_errors_5xx_total ${snap.counters.errors_5xx || 0}`,
+      '# HELP krug_http_request_duration_ms_avg Rolling average HTTP request duration in ms',
+      '# TYPE krug_http_request_duration_ms_avg gauge',
+      `krug_http_request_duration_ms_avg ${globalLatency.avg}`,
+      '# HELP krug_http_request_duration_ms_p50 Rolling p50 HTTP request duration in ms',
+      '# TYPE krug_http_request_duration_ms_p50 gauge',
+      `krug_http_request_duration_ms_p50 ${globalLatency.p50}`,
+      '# HELP krug_http_request_duration_ms_p95 Rolling p95 HTTP request duration in ms',
+      '# TYPE krug_http_request_duration_ms_p95 gauge',
+      `krug_http_request_duration_ms_p95 ${globalLatency.p95}`,
+      '# HELP krug_http_request_duration_ms_p99 Rolling p99 HTTP request duration in ms',
+      '# TYPE krug_http_request_duration_ms_p99 gauge',
+      `krug_http_request_duration_ms_p99 ${globalLatency.p99}`,
       '# HELP krug_ws_connections Active WebSocket connections',
       '# TYPE krug_ws_connections gauge',
       `krug_ws_connections ${wsConnections}`,
@@ -159,6 +214,82 @@ export class MetricsCollector {
       '# TYPE krug_cache_entries gauge',
       `krug_cache_entries ${entriesCount}`,
     ];
+
+    const routeEntries = Object.entries(snap.latency).slice(0, 40);
+    if (routeEntries.length > 0) {
+      lines.push('# HELP krug_http_route_duration_p95_ms Rolling p95 latency per normalized route');
+      lines.push('# TYPE krug_http_route_duration_p95_ms gauge');
+      for (const [route, stats] of routeEntries) {
+        lines.push(`krug_http_route_duration_p95_ms{route="${escapePromLabel(route)}"} ${stats.p95_ms}`);
+      }
+    }
+
+    if (extra?.smtp) {
+      lines.push('# HELP krug_smtp_queue_depth Pending and retrying SMTP email deliveries');
+      lines.push('# TYPE krug_smtp_queue_depth gauge');
+      lines.push(`krug_smtp_queue_depth ${extra.smtp.depth}`);
+      lines.push('# HELP krug_smtp_deliveries_sent_total Total SMTP emails delivered');
+      lines.push('# TYPE krug_smtp_deliveries_sent_total counter');
+      lines.push(`krug_smtp_deliveries_sent_total ${extra.smtp.sent}`);
+      lines.push('# HELP krug_smtp_deliveries_failed_total Total failed SMTP email deliveries');
+      lines.push('# TYPE krug_smtp_deliveries_failed_total counter');
+      lines.push(`krug_smtp_deliveries_failed_total ${extra.smtp.failed}`);
+    }
+
+    if (extra?.webhooks) {
+      lines.push('# HELP krug_webhooks_in_flight In-flight outbound webhook deliveries');
+      lines.push('# TYPE krug_webhooks_in_flight gauge');
+      lines.push(`krug_webhooks_in_flight ${extra.webhooks.in_flight}`);
+      lines.push('# HELP krug_webhooks_deliveries_ok_total Successful outbound webhook deliveries');
+      lines.push('# TYPE krug_webhooks_deliveries_ok_total counter');
+      lines.push(`krug_webhooks_deliveries_ok_total ${extra.webhooks.delivered_ok}`);
+      lines.push('# HELP krug_webhooks_deliveries_failed_total Failed outbound webhook deliveries');
+      lines.push('# TYPE krug_webhooks_deliveries_failed_total counter');
+      lines.push(`krug_webhooks_deliveries_failed_total ${extra.webhooks.delivered_failed}`);
+    }
+
+    if (extra?.scheduled) {
+      lines.push('# HELP krug_scheduled_queue_depth Pending and sending scheduled messages');
+      lines.push('# TYPE krug_scheduled_queue_depth gauge');
+      lines.push(`krug_scheduled_queue_depth ${extra.scheduled.depth}`);
+      lines.push('# HELP krug_scheduled_failed_total Failed scheduled messages');
+      lines.push('# TYPE krug_scheduled_failed_total gauge');
+      lines.push(`krug_scheduled_failed_total ${extra.scheduled.failed}`);
+    }
+
+    if (extra?.realtime) {
+      lines.push('# HELP krug_ws_replay_gaps_total Realtime replay gap occurrences');
+      lines.push('# TYPE krug_ws_replay_gaps_total counter');
+      lines.push(`krug_ws_replay_gaps_total ${extra.realtime.replayGaps}`);
+      lines.push('# HELP krug_ws_slow_closed_total WebSocket connections closed due to backpressure');
+      lines.push('# TYPE krug_ws_slow_closed_total counter');
+      lines.push(`krug_ws_slow_closed_total ${extra.realtime.slowClosedWs}`);
+      lines.push('# HELP krug_sse_slow_closed_total SSE connections closed due to backpressure');
+      lines.push('# TYPE krug_sse_slow_closed_total counter');
+      lines.push(`krug_sse_slow_closed_total ${extra.realtime.slowClosedSse}`);
+      lines.push('# HELP krug_ws_dropped_typing_total Dropped typing events due to backpressure');
+      lines.push('# TYPE krug_ws_dropped_typing_total counter');
+      lines.push(`krug_ws_dropped_typing_total ${extra.realtime.droppedTypingWs + extra.realtime.droppedTypingSse}`);
+      lines.push('# HELP krug_pubsub_publish_errors_total Redis Pub/Sub publish errors');
+      lines.push('# TYPE krug_pubsub_publish_errors_total counter');
+      lines.push(`krug_pubsub_publish_errors_total ${extra.realtime.pubsubPublishErrors}`);
+    }
+
+    if (extra?.telemetry) {
+      lines.push('# HELP krug_otel_queue_depth Pending OpenTelemetry spans awaiting OTLP export');
+      lines.push('# TYPE krug_otel_queue_depth gauge');
+      lines.push(`krug_otel_queue_depth ${extra.telemetry.queue_depth}`);
+      lines.push('# HELP krug_otel_spans_exported_total Total OpenTelemetry spans exported via OTLP');
+      lines.push('# TYPE krug_otel_spans_exported_total counter');
+      lines.push(`krug_otel_spans_exported_total ${extra.telemetry.spans_exported}`);
+      lines.push('# HELP krug_otel_spans_dropped_total Total OpenTelemetry spans dropped');
+      lines.push('# TYPE krug_otel_spans_dropped_total counter');
+      lines.push(`krug_otel_spans_dropped_total ${extra.telemetry.spans_dropped}`);
+      lines.push('# HELP krug_otel_export_errors_total Total OTLP exporter errors');
+      lines.push('# TYPE krug_otel_export_errors_total counter');
+      lines.push(`krug_otel_export_errors_total ${extra.telemetry.export_errors}`);
+    }
+
     return `${lines.join('\n')}\n`;
   }
 }

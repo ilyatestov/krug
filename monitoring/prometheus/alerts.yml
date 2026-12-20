@@ -1,0 +1,141 @@
+groups:
+  - name: krug_reliability_and_latency
+    interval: 30s
+    rules:
+      - alert: KrugHighErrorRate5xx
+        expr: |
+          (
+            rate(krug_http_errors_5xx_total[5m])
+            /
+            clamp_min(rate(krug_http_requests_total[5m]), 0.01)
+          ) > 0.02
+        for: 5m
+        labels:
+          severity: critical
+          service: krug-chat
+        annotations:
+          summary: "Высокая доля HTTP 5xx ошибок (> 2%)"
+          description: "Доля ответов 5xx на {{ $labels.instance }} превышает 2% в течение 5 минут."
+
+      - alert: KrugHighLatencyP95
+        expr: krug_http_request_duration_ms_p95 > 500
+        for: 5m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Высокая задержка HTTP p95 (> 500 мс)"
+          description: "Текущий p95 ответа на {{ $labels.instance }} составляет {{ $value }} мс."
+
+      - alert: KrugHighMemoryUsage
+        expr: krug_process_resident_memory_bytes > 1073741824
+        for: 10m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Повышенное потребление памяти RSS (> 1 ГБ)"
+          description: "RSS процесса {{ $labels.instance }} превышает 1 ГБ в течение 10 минут."
+
+  - name: krug_queues_and_replication
+    interval: 30s
+    rules:
+      - alert: KrugSmtpQueueBacklog
+        expr: krug_smtp_queue_depth > 25
+        for: 5m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Накопление очереди SMTP (> 25 писем)"
+          description: "В очереди отправки SMTP {{ $value }} писем на {{ $labels.instance }}."
+
+      - alert: KrugSmtpDeliveryFailures
+        expr: increase(krug_smtp_deliveries_failed_total[10m]) >= 3
+        for: 1m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Ошибки доставки SMTP"
+          description: "За последние 10 минут зафиксировано {{ $value }} неудачных доставок писем."
+
+      - alert: KrugWebhookQueueBacklog
+        expr: krug_webhooks_in_flight > 20
+        for: 5m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Накопление исходящих вебхуков (> 20 в работе)"
+          description: "Сейчас выполняется {{ $value }} исходящих вебхуков на {{ $labels.instance }}."
+
+      - alert: KrugWebhookDeliveryFailures
+        expr: increase(krug_webhooks_deliveries_failed_total[10m]) >= 5
+        for: 2m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Сбои доставки вебхуков"
+          description: "За последние 10 минут {{ $value }} вебхуков завершились ошибкой."
+
+      - alert: KrugScheduledQueueBacklog
+        expr: krug_scheduled_queue_depth > 100
+        for: 10m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Большая очередь отложенных сообщений (> 100)"
+          description: "Ожидают отправки {{ $value }} отложенных сообщений."
+
+      - alert: KrugScheduledFailures
+        expr: krug_scheduled_failed_total > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Есть неудачные отложенные сообщения"
+          description: "Число сообщений со статусом failed: {{ $value }}."
+
+      - alert: KrugPubSubPublishErrors
+        expr: increase(krug_pubsub_publish_errors_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: krug-chat
+        annotations:
+          summary: "Сбой публикации Redis Pub/Sub (репликация realtime)"
+          description: "Ошибки публикации событий между репликами: {{ $value }} за 5 мин."
+
+      - alert: KrugWsReplayGapsSpike
+        expr: increase(krug_ws_replay_gaps_total[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Рост пропусков в replay-буфере WebSocket/SSE"
+          description: "За 5 минут произошло {{ $value }} replay gap — проверьте нагрузку и переподключения."
+
+      - alert: KrugSlowClientDisconnects
+        expr: increase(krug_ws_slow_closed_total[5m]) + increase(krug_sse_slow_closed_total[5m]) > 20
+        for: 5m
+        labels:
+          severity: info
+          service: krug-chat
+        annotations:
+          summary: "Много отключений медленных клиентов по backpressure"
+          description: "За 5 минут закрыто {{ $value }} медленных соединений WS/SSE."
+
+      - alert: KrugOtelExportErrors
+        expr: increase(krug_otel_export_errors_total[5m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Ошибки экспорта OpenTelemetry-трейсов (OTLP)"
+          description: "Коллектор OTLP отклоняет или не отвечает: {{ $value }} ошибок за 5 мин."

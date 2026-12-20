@@ -1,0 +1,377 @@
+import { decryptAesGcmPayload } from './cryptoKeys.ts';
+import { markPushSubscriptionsRestored, persistPushSubscriptions } from './push.ts';
+import {
+  hasCustomBackupRestoreClientFactory,
+  restorePreparedSnapshotToPostgres,
+  type PreparedSnapshotState,
+} from './db/backupRestore.ts';
+import { markDbHydrated } from './db/repository.ts';
+import { isPostgresScheduledPersistenceActive } from './db/scheduledRepository.ts';
+import { isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
+import { isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
+import {
+  db,
+  rebuildIndexes,
+  resetStore,
+  type FileRecord,
+  type PushSubscriptionRecord,
+  type SessionRecord,
+  type UserRecord,
+  type WebhookRecord,
+  type WorkspaceChatRecord,
+  type WorkspaceMemberRecord,
+} from './store.ts';
+import {
+  BACKUP_SECRETS_PURPOSE,
+  REDACTED_SECRET,
+  unwrapBackupPayload,
+  type SealedBackupSecrets,
+  type StoreSnapshot,
+} from './backupCrypto.ts';
+
+export function isPostgresBackupRestoreActive(): boolean {
+  return (
+    hasCustomBackupRestoreClientFactory() ||
+    isPostgresScheduledPersistenceActive() ||
+    isPostgresTaskPersistenceActive() ||
+    isPostgresWorkspacePersistenceActive()
+  );
+}
+
+export function isPostgresBackupRestoreUnsupported(): boolean {
+  return false;
+}
+
+export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
+  const unwrapped = unwrapBackupPayload(raw);
+  if (!unwrapped || typeof unwrapped !== 'object') {
+    throw new Error('Некорректный формат резервной копии');
+  }
+  const snap = unwrapped as Partial<StoreSnapshot>;
+  if (!Array.isArray(snap.users) || !Array.isArray(snap.chats) || !Array.isArray(snap.messages) || !snap.seq) {
+    throw new Error('Отсутствуют обязательные разделы резервной копии');
+  }
+
+  // Decrypt sealed secrets BEFORE clearing live state or starting DB mutations so invalid/tampered snapshots fail closed
+  let unsealedSecrets: SealedBackupSecrets | null = null;
+  if (snap.sealed_secrets) {
+    const plain = decryptAesGcmPayload(snap.sealed_secrets, BACKUP_SECRETS_PURPOSE).toString('utf-8');
+    unsealedSecrets = JSON.parse(plain) as SealedBackupSecrets;
+  } else {
+    const hasRedactedUsers = snap.users.some(
+      ([, u]) => u && (u.password_hash === REDACTED_SECRET || u.salt === REDACTED_SECRET)
+    );
+    if (hasRedactedUsers) {
+      throw new Error('Отсутствует или повреждена защищённая секция секретов резервной копии');
+    }
+  }
+
+  const userSecretMap = new Map<
+    number,
+    { password_hash: string; salt: string; two_factor_secret: string | null }
+  >();
+  if (unsealedSecrets && Array.isArray(unsealedSecrets.user_secrets)) {
+    for (const entry of unsealedSecrets.user_secrets) {
+      userSecretMap.set(entry.user_id, {
+        password_hash: entry.password_hash,
+        salt: entry.salt,
+        two_factor_secret: entry.two_factor_secret,
+      });
+    }
+  }
+
+  const webhookSecretMap = new Map<number, string | null>();
+  if (unsealedSecrets && Array.isArray(unsealedSecrets.webhook_secrets)) {
+    for (const entry of unsealedSecrets.webhook_secrets) {
+      webhookSecretMap.set(entry.webhook_id, entry.secret);
+    }
+  }
+
+  const users: UserRecord[] = [];
+  const userIds = new Set<number>();
+  for (const [id, u] of snap.users) {
+    if (!u) continue;
+    const secret = userSecretMap.get(id);
+    const restoredUser: UserRecord = {
+      ...u,
+      password_hash: secret ? secret.password_hash : u.password_hash,
+      salt: secret ? secret.salt : u.salt,
+      two_factor_secret: secret ? secret.two_factor_secret : u.two_factor_secret,
+    };
+    users.push(restoredUser);
+    userIds.add(restoredUser.id);
+  }
+
+  const now = Date.now();
+  let maxSessionId = Number(snap.seq.session || 0);
+  const sessionsToRestore = unsealedSecrets
+    ? unsealedSecrets.sessions || []
+    : Array.isArray(snap.sessions)
+      ? snap.sessions
+      : [];
+
+  const sessions: SessionRecord[] = [];
+  const seenSessionHashes = new Set<string>();
+  for (const [sid, s] of sessionsToRestore) {
+    if (s && s.expires_at > now && userIds.has(s.user_id) && !seenSessionHashes.has(s.token_hash)) {
+      sessions.push({ ...s });
+      seenSessionHashes.add(s.token_hash);
+      if (sid > maxSessionId) maxSessionId = sid;
+    }
+  }
+  for (const [sid, s] of db.sessions.entries()) {
+    if (s.expires_at > now && userIds.has(s.user_id) && !seenSessionHashes.has(s.token_hash)) {
+      sessions.push({ ...s });
+      seenSessionHashes.add(s.token_hash);
+      if (sid > maxSessionId) maxSessionId = sid;
+    }
+  }
+
+  const chats = snap.chats.filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1])).map(([, c]) => ({ ...c }));
+  const chatMembers = Array.isArray(snap.chatMembers) ? snap.chatMembers.map((m) => ({ ...m })) : [];
+  const messages = snap.messages.filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1])).map(([, m]) => ({ ...m }));
+  const messageEdits = Array.isArray(snap.messageEdits) ? snap.messageEdits.map((e) => ({ ...e })) : [];
+  const reactions = Array.isArray(snap.reactions) ? snap.reactions.map((r) => ({ ...r })) : [];
+
+  const files: FileRecord[] = [];
+  if (Array.isArray(snap.files)) {
+    for (const [, f] of snap.files) {
+      if (!f) continue;
+      const { iv_b64, auth_tag_b64, data_b64, external_storage: _ext, ...rest } = f;
+      files.push({
+        ...rest,
+        iv: Buffer.from(iv_b64 || '', 'base64'),
+        auth_tag: Buffer.from(auth_tag_b64 || '', 'base64'),
+        data: Buffer.from(data_b64 || '', 'base64'),
+      });
+    }
+  }
+
+  const polls = Array.isArray(snap.polls)
+    ? snap.polls
+        .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
+        .map(([, p]) => ({ ...p, options: [...p.options] }))
+    : [];
+  const pollVotes = Array.isArray(snap.pollVotes) ? snap.pollVotes.map((v) => ({ ...v })) : [];
+  const notifications = Array.isArray(snap.notifications) ? snap.notifications.map((n) => ({ ...n })) : [];
+  const userGroups = Array.isArray(snap.userGroups)
+    ? snap.userGroups
+        .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
+        .map(([, g]) => ({ ...g }))
+    : [];
+  const groupMembers = Array.isArray(snap.groupMembers) ? snap.groupMembers.map((gm) => ({ ...gm })) : [];
+
+  const webhooks: WebhookRecord[] = [];
+  if (Array.isArray(snap.webhooks)) {
+    for (const [id, w] of snap.webhooks) {
+      if (!w) continue;
+      webhooks.push({
+        ...w,
+        secret: webhookSecretMap.has(id) ? (webhookSecretMap.get(id) ?? null) : w.secret,
+      });
+    }
+  }
+
+  const pushRaw = unsealedSecrets
+    ? unsealedSecrets.push_subscriptions || []
+    : Array.isArray(snap.pushSubscriptions)
+      ? snap.pushSubscriptions.filter(
+          (sub) => sub && sub.p256dh !== REDACTED_SECRET && sub.auth !== REDACTED_SECRET
+        )
+      : [];
+  const pushSubscriptions: PushSubscriptionRecord[] = pushRaw
+    .filter((sub) => sub && sub.endpoint && userIds.has(sub.user_id))
+    .map((sub) => ({ ...sub }));
+
+  const scheduledMessages = Array.isArray(snap.scheduledMessages)
+    ? snap.scheduledMessages
+        .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
+        .map(([, sm]) => ({ ...sm }))
+    : [];
+  const chatTasks = Array.isArray(snap.chatTasks)
+    ? snap.chatTasks
+        .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
+        .map(([, task]) => ({ ...task }))
+    : [];
+  const workspaces = Array.isArray(snap.workspaces)
+    ? snap.workspaces
+        .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
+        .map(([, ws]) => ({ ...ws }))
+    : [];
+
+  const workspaceMembers: WorkspaceMemberRecord[] = [];
+  if (Array.isArray(snap.workspaceMembers)) {
+    for (const [, membersList] of snap.workspaceMembers) {
+      if (!Array.isArray(membersList)) continue;
+      for (const m of membersList) {
+        if (m && Number.isInteger(m.user_id)) {
+          workspaceMembers.push({ ...m });
+        }
+      }
+    }
+  }
+
+  const workspaceChats: WorkspaceChatRecord[] = [];
+  if (Array.isArray(snap.workspaceChats)) {
+    for (const [, chatsList] of snap.workspaceChats) {
+      if (!Array.isArray(chatsList)) continue;
+      for (const wc of chatsList) {
+        if (wc && Number.isInteger(wc.chat_id)) {
+          workspaceChats.push({ ...wc });
+        }
+      }
+    }
+  }
+
+  const auditLog = Array.isArray(snap.auditLog) ? snap.auditLog.map((a) => ({ ...a })) : [];
+  const seq = {
+    user: Number(snap.seq.user || 0),
+    session: maxSessionId,
+    chat: Number(snap.seq.chat || 0),
+    message: Number(snap.seq.message || 0),
+    messageEdit: Number(snap.seq.messageEdit || 0),
+    file: Number(snap.seq.file || 0),
+    poll: Number(snap.seq.poll || 0),
+    notification: Number(snap.seq.notification || 0),
+    audit: Number(snap.seq.audit || 0),
+    group: Number(snap.seq.group || 0),
+    webhook: Number(snap.seq.webhook || 0),
+    webhookDelivery: Number(snap.seq.webhookDelivery || 0),
+    scheduledMessage: Number((snap.seq as { scheduledMessage?: number }).scheduledMessage || 0),
+    task: Number((snap.seq as { task?: number }).task || 0),
+    workspace: Number((snap.seq as { workspace?: number }).workspace || 0),
+  };
+
+  return {
+    users,
+    sessions,
+    chats,
+    chatMembers,
+    messages,
+    messageEdits,
+    reactions,
+    files,
+    polls,
+    pollVotes,
+    notifications,
+    userGroups,
+    groupMembers,
+    webhooks,
+    pushSubscriptions,
+    scheduledMessages,
+    chatTasks,
+    workspaces,
+    workspaceMembers,
+    workspaceChats,
+    auditLog,
+    seq,
+  };
+}
+
+function applyPreparedSnapshotToMemDb(prepared: PreparedSnapshotState): {
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+} {
+  resetStore();
+
+  for (const u of prepared.users) {
+    db.users.set(u.id, { ...u });
+    db.usersByUsername.set(u.username, u.id);
+  }
+  for (const s of prepared.sessions) {
+    db.sessions.set(s.id, { ...s });
+    db.sessionsByTokenHash.set(s.token_hash, s.id);
+  }
+  for (const c of prepared.chats) {
+    db.chats.set(c.id, { ...c });
+  }
+  db.chatMembers.push(...prepared.chatMembers.map((m) => ({ ...m })));
+  for (const m of prepared.messages) {
+    db.messages.set(m.id, { ...m });
+  }
+  db.messageEdits.push(...prepared.messageEdits.map((e) => ({ ...e })));
+  db.reactions.push(...prepared.reactions.map((r) => ({ ...r })));
+  for (const f of prepared.files) {
+    db.files.set(f.id, { ...f });
+  }
+  for (const p of prepared.polls) {
+    db.polls.set(p.id, { ...p, options: [...p.options] });
+  }
+  db.pollVotes.push(...prepared.pollVotes.map((v) => ({ ...v })));
+  db.notifications.push(...prepared.notifications.map((n) => ({ ...n })));
+  for (const g of prepared.userGroups) {
+    db.userGroups.set(g.id, { ...g });
+  }
+  db.groupMembers.push(...prepared.groupMembers.map((gm) => ({ ...gm })));
+  for (const w of prepared.webhooks) {
+    db.webhooks.set(w.id, { ...w });
+  }
+  for (const sub of prepared.pushSubscriptions) {
+    db.pushSubscriptions.set(sub.endpoint, { ...sub });
+  }
+  markPushSubscriptionsRestored();
+  if (prepared.pushSubscriptions.length > 0) {
+    persistPushSubscriptions();
+  }
+  for (const sm of prepared.scheduledMessages) {
+    db.scheduledMessages.set(sm.id, { ...sm });
+  }
+  for (const task of prepared.chatTasks) {
+    db.chatTasks.set(task.id, { ...task });
+  }
+  for (const ws of prepared.workspaces) {
+    db.workspaces.set(ws.id, { ...ws });
+  }
+  for (const m of prepared.workspaceMembers) {
+    let map = db.workspaceMembers.get(m.workspace_id);
+    if (!map) {
+      map = new Map<number, WorkspaceMemberRecord>();
+      db.workspaceMembers.set(m.workspace_id, map);
+    }
+    map.set(m.user_id, { ...m });
+  }
+  for (const wc of prepared.workspaceChats) {
+    let map = db.workspaceChats.get(wc.workspace_id);
+    if (!map) {
+      map = new Map<number, WorkspaceChatRecord>();
+      db.workspaceChats.set(wc.workspace_id, map);
+    }
+    map.set(wc.chat_id, { ...wc });
+  }
+  db.auditLog.push(...prepared.auditLog.map((a) => ({ ...a })));
+  db.seq = { ...prepared.seq };
+  rebuildIndexes();
+
+  return {
+    restored_users: db.users.size,
+    restored_chats: db.chats.size,
+    restored_messages: db.messages.size,
+  };
+}
+
+export function restoreStoreSnapshot(raw: unknown): {
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+} {
+  const prepared = prepareSnapshotForRestore(raw);
+  return applyPreparedSnapshotToMemDb(prepared);
+}
+
+export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
+  restored_users: number;
+  restored_chats: number;
+  restored_messages: number;
+  restored_backend: 'postgres' | 'memory';
+}> {
+  const prepared = prepareSnapshotForRestore(raw);
+  if (isPostgresBackupRestoreActive()) {
+    await restorePreparedSnapshotToPostgres(prepared);
+    const stats = applyPreparedSnapshotToMemDb(prepared);
+    markDbHydrated(true);
+    return { ...stats, restored_backend: 'postgres' };
+  }
+  const stats = applyPreparedSnapshotToMemDb(prepared);
+  return { ...stats, restored_backend: 'memory' };
+}

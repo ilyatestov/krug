@@ -158,7 +158,21 @@ export function validateWebhookUrl(rawUrl: string): URL {
   return parsed;
 }
 
+let webhookInFlight = 0;
+let webhookDeliveriesOk = 0;
+let webhookDeliveriesFailed = 0;
+
+export function getWebhookQueueStats() {
+  return {
+    in_flight: webhookInFlight,
+    delivered_ok: webhookDeliveriesOk,
+    delivered_failed: webhookDeliveriesFailed,
+  };
+}
+
 function recordDelivery(webhookId: number, event: string, statusCode: number | null, ok: boolean, error: string | null) {
+  if (ok) webhookDeliveriesOk += 1;
+  else webhookDeliveriesFailed += 1;
   const entry = {
     id: ++db.seq.webhookDelivery,
     webhook_id: webhookId,
@@ -257,9 +271,14 @@ export function dispatchWebhook(event: string, payload: unknown): void {
         .update(body)
         .digest('hex');
     }
-    void deliverWebhookWithRetry(hook, event, body, headers).catch((err) => {
-      recordDelivery(hook.id, event, null, false, err instanceof Error ? err.message : 'Network error');
-    });
+    webhookInFlight += 1;
+    void deliverWebhookWithRetry(hook, event, body, headers)
+      .catch((err) => {
+        recordDelivery(hook.id, event, null, false, err instanceof Error ? err.message : 'Network error');
+      })
+      .finally(() => {
+        webhookInFlight = Math.max(0, webhookInFlight - 1);
+      });
   }
 }
 

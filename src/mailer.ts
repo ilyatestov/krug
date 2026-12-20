@@ -216,6 +216,20 @@ export function clearSmtpDeliveryHistory(): void {
   smtpSeq = 0;
 }
 
+export function getSmtpQueueStats() {
+  let pending = 0;
+  let retrying = 0;
+  let sent = 0;
+  let failed = 0;
+  for (const r of smtpDeliveries) {
+    if (r.status === 'pending') pending += 1;
+    else if (r.status === 'retrying') retrying += 1;
+    else if (r.status === 'sent') sent += 1;
+    else if (r.status === 'failed') failed += 1;
+  }
+  return { pending, retrying, depth: pending + retrying, sent, failed };
+}
+
 export function notifyAdminsSecurityAlertEmail(event: string, details: string): void {
   if (!isSmtpConfigured()) return;
   for (const user of db.users.values()) {

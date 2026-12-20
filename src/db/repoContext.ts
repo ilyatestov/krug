@@ -1,0 +1,500 @@
+import { and, asc, eq, sql } from 'drizzle-orm';
+import { db as pgDb } from './index.ts';
+import { mapChatMemberRow, mapChatRow, mapMessageRow, mapUserRow } from './repoMappers.ts';
+import {
+  DatabasePersistenceError,
+  DuplicateUsernameError,
+  buildUserUpsertConflictSet,
+  getCustomDbBackendForTests,
+  isDbPersistenceActive,
+  type DbBackend,
+  type DbTxContext,
+  type DrizzleExecutor,
+  type SeqTableName,
+  type UserSyncExtra,
+} from './repoTypes.ts';
+import {
+  chatMembers,
+  chats,
+  files,
+  groupMembers,
+  messageEdits,
+  messages,
+  notifications,
+  polls,
+  pollVotes,
+  reactions,
+  sessions,
+  userGroups,
+  users,
+  webhooks,
+} from './schema.ts';
+import type {
+  ChatMemberRecord,
+  ChatRecord,
+  FileRecord,
+  GroupMemberRecord,
+  MessageEditRecord,
+  MessageRecord,
+  NotificationRecord,
+  PollRecord,
+  PollVoteRecord,
+  SessionRecord,
+  UserGroupRecord,
+  UserRecord,
+  WebhookRecord,
+} from '../store.ts';
+
+const NEXT_SEQ_SQL: Record<SeqTableName, ReturnType<typeof sql>> = {
+  users: sql`SELECT nextval(pg_get_serial_sequence('users', 'id'))::int AS id`,
+  sessions: sql`SELECT nextval(pg_get_serial_sequence('sessions', 'id'))::int AS id`,
+  chats: sql`SELECT nextval(pg_get_serial_sequence('chats', 'id'))::int AS id`,
+  chat_members: sql`SELECT nextval(pg_get_serial_sequence('chat_members', 'id'))::int AS id`,
+  messages: sql`SELECT nextval(pg_get_serial_sequence('messages', 'id'))::int AS id`,
+  message_edits: sql`SELECT nextval(pg_get_serial_sequence('message_edits', 'id'))::int AS id`,
+  files: sql`SELECT nextval(pg_get_serial_sequence('files', 'id'))::int AS id`,
+  polls: sql`SELECT nextval(pg_get_serial_sequence('polls', 'id'))::int AS id`,
+  notifications: sql`SELECT nextval(pg_get_serial_sequence('notifications', 'id'))::int AS id`,
+  user_groups: sql`SELECT nextval(pg_get_serial_sequence('user_groups', 'id'))::int AS id`,
+  webhooks: sql`SELECT nextval(pg_get_serial_sequence('webhooks', 'id'))::int AS id`,
+  webhook_deliveries: sql`SELECT nextval(pg_get_serial_sequence('webhook_deliveries', 'id'))::int AS id`,
+  audit_log: sql`SELECT nextval(pg_get_serial_sequence('audit_log', 'id'))::int AS id`,
+};
+
+function serializePinnedIds(chat: ChatRecord): string | null {
+  const pinnedIds = Array.isArray(chat.pinned_message_ids)
+    ? chat.pinned_message_ids
+    : (chat.pinned_message_id ? [chat.pinned_message_id] : []);
+  return pinnedIds.length > 0 ? JSON.stringify(pinnedIds) : null;
+}
+
+export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
+  return {
+    async nextId(table: SeqTableName): Promise<number> {
+      const res = await exec.execute(NEXT_SEQ_SQL[table]);
+      const row = res.rows?.[0] as { id?: number | string } | undefined;
+      const id = Number(row?.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        throw new Error(`Failed to allocate PostgreSQL sequence id for ${table}`);
+      }
+      return id;
+    },
+    async findUserByUsername(username: string): Promise<UserRecord | null> {
+      const rows = await exec.select().from(users).where(eq(users.username, username)).limit(1);
+      return rows[0] ? mapUserRow(rows[0]) : null;
+    },
+    async findUserById(userId: number): Promise<UserRecord | null> {
+      const rows = await exec.select().from(users).where(eq(users.id, userId)).limit(1);
+      return rows[0] ? mapUserRow(rows[0]) : null;
+    },
+    async upsertUser(user: UserRecord, extra?: UserSyncExtra): Promise<void> {
+      await exec
+        .insert(users)
+        .values({
+          id: user.id,
+          uid: extra?.uid || null,
+          username: user.username,
+          passwordHash: user.password_hash,
+          salt: user.salt,
+          role: user.role,
+          displayName: user.display_name,
+          avatarPath: user.avatar_path,
+          bio: user.bio,
+          email: user.email,
+          phone: user.phone,
+          privacyShowEmail: user.privacy_show_email,
+          privacyShowPhone: user.privacy_show_phone,
+          privacyOnlineVisible: user.privacy_online_visible,
+          theme: user.theme,
+          notifyEnabled: user.notify_enabled,
+          notifyPush: user.notify_push,
+          notifyEmail: user.notify_email,
+          twoFactorSecret: user.two_factor_secret,
+          twoFactorEnabled: user.two_factor_enabled,
+          oauthProvider: extra?.oauthProvider || null,
+          oauthSubject: extra?.oauthSubject || null,
+          createdAt: new Date(user.created_at),
+          lastLoginAt: user.last_login_at ? new Date(user.last_login_at) : null,
+          isActive: user.is_active,
+        })
+        .onConflictDoUpdate({
+          target: users.id,
+          set: buildUserUpsertConflictSet(user, extra),
+        });
+    },
+    async insertSession(session: SessionRecord): Promise<void> {
+      await exec
+        .insert(sessions)
+        .values({
+          id: session.id,
+          userId: session.user_id,
+          tokenHash: session.token_hash,
+          createdAt: new Date(session.created_at),
+          expiresAt: new Date(session.expires_at),
+          ipAddress: session.ip_address,
+          userAgent: session.user_agent,
+        })
+        .onConflictDoNothing();
+    },
+    async deleteSessionByHash(tokenHashStr: string): Promise<void> {
+      await exec.delete(sessions).where(eq(sessions.tokenHash, tokenHashStr));
+    },
+    async deleteSessionsByUserId(userId: number): Promise<void> {
+      await exec.delete(sessions).where(eq(sessions.userId, userId));
+    },
+    async findChatById(chatId: number): Promise<ChatRecord | null> {
+      const rows = await exec.select().from(chats).where(eq(chats.id, chatId)).limit(1);
+      return rows[0] ? mapChatRow(rows[0]) : null;
+    },
+    async listChatMembers(chatId: number): Promise<ChatMemberRecord[]> {
+      const rows = await exec.select().from(chatMembers).where(eq(chatMembers.chatId, chatId)).orderBy(asc(chatMembers.id));
+      return rows.map(mapChatMemberRow);
+    },
+    async listUserChatIds(userId: number): Promise<number[]> {
+      const rows = await exec.select({ chatId: chatMembers.chatId }).from(chatMembers).where(eq(chatMembers.userId, userId));
+      return rows.map((r) => r.chatId);
+    },
+    async findFirstActiveWelcomeChat(): Promise<ChatRecord | null> {
+      const rows = await exec
+        .select()
+        .from(chats)
+        .where(eq(chats.isArchived, 0))
+        .orderBy(asc(chats.id))
+        .limit(50);
+      const list = rows.map(mapChatRow);
+      if (list.length === 0) {
+        const anyRows = await exec.select().from(chats).orderBy(asc(chats.id)).limit(1);
+        return anyRows[0] ? mapChatRow(anyRows[0]) : null;
+      }
+      return (
+        list.find((c) => c.title === 'Общий круг') ||
+        list.find((c) => !c.is_private) ||
+        list[0]
+      );
+    },
+    async upsertChat(chat: ChatRecord): Promise<void> {
+      const pinnedJson = serializePinnedIds(chat);
+      await exec
+        .insert(chats)
+        .values({
+          id: chat.id,
+          kind: chat.kind,
+          title: chat.title,
+          description: chat.description,
+          topic: chat.topic,
+          isPrivate: chat.is_private,
+          isArchived: chat.is_archived,
+          pinnedMessageId: chat.pinned_message_id ?? null,
+          pinnedMessageIds: pinnedJson,
+          avatarPath: chat.avatar_path ?? null,
+          inviteToken: chat.invite_token ?? null,
+          createdBy: chat.created_by,
+          createdAt: new Date(chat.created_at),
+          updatedAt: chat.updated_at ? new Date(chat.updated_at) : null,
+        })
+        .onConflictDoUpdate({
+          target: chats.id,
+          set: {
+            title: chat.title,
+            description: chat.description,
+            topic: chat.topic,
+            isPrivate: chat.is_private,
+            isArchived: chat.is_archived,
+            pinnedMessageId: chat.pinned_message_id ?? null,
+            pinnedMessageIds: pinnedJson,
+            avatarPath: chat.avatar_path ?? null,
+            inviteToken: chat.invite_token ?? null,
+            updatedAt: chat.updated_at ? new Date(chat.updated_at) : new Date(),
+          },
+        });
+    },
+    async deleteChat(chatId: number): Promise<void> {
+      await exec.delete(chats).where(eq(chats.id, chatId));
+    },
+    async upsertChatMember(member: ChatMemberRecord): Promise<void> {
+      await exec
+        .insert(chatMembers)
+        .values({
+          chatId: member.chat_id,
+          userId: member.user_id,
+          role: member.role,
+          muted: member.muted ?? 0,
+          isPinned: member.is_pinned ?? 0,
+          pinnedAt: member.pinned_at ? new Date(member.pinned_at) : null,
+          joinedAt: new Date(member.joined_at),
+          lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
+        })
+        .onConflictDoUpdate({
+          target: [chatMembers.chatId, chatMembers.userId],
+          set: {
+            role: member.role,
+            muted: member.muted ?? 0,
+            isPinned: member.is_pinned ?? 0,
+            pinnedAt: member.pinned_at ? new Date(member.pinned_at) : null,
+            lastReadAt: member.last_read_at ? new Date(member.last_read_at) : null,
+          },
+        });
+    },
+    async deleteChatMember(chatId: number, userId: number): Promise<void> {
+      await exec.delete(chatMembers).where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, userId)));
+    },
+    async findMessageById(messageId: number): Promise<MessageRecord | null> {
+      const rows = await exec.select().from(messages).where(eq(messages.id, messageId)).limit(1);
+      return rows[0] ? mapMessageRow(rows[0]) : null;
+    },
+    async upsertMessage(msg: MessageRecord): Promise<void> {
+      await exec
+        .insert(messages)
+        .values({
+          id: msg.id,
+          chatId: msg.chat_id,
+          senderId: msg.sender_id,
+          body: msg.body,
+          msgType: msg.msg_type,
+          fileId: msg.file_id,
+          replyTo: msg.reply_to,
+          forwardedFrom: msg.forwarded_from ?? null,
+          linkPreviewJson: msg.link_preview ? JSON.stringify(msg.link_preview) : null,
+          voiceDurationSec: msg.voice_duration_sec ?? null,
+          createdAt: new Date(msg.created_at),
+          editedAt: msg.edited_at ? new Date(msg.edited_at) : null,
+          readAt: msg.read_at ? new Date(msg.read_at) : null,
+          deliveredAt: msg.delivered_at ? new Date(msg.delivered_at) : null,
+          isDeleted: msg.is_deleted,
+          deletedBy: msg.deleted_by,
+        })
+        .onConflictDoUpdate({
+          target: messages.id,
+          set: {
+            body: msg.body,
+            linkPreviewJson: msg.link_preview ? JSON.stringify(msg.link_preview) : null,
+            editedAt: msg.edited_at ? new Date(msg.edited_at) : null,
+            readAt: msg.read_at ? new Date(msg.read_at) : null,
+            isDeleted: msg.is_deleted,
+            deletedBy: msg.deleted_by,
+          },
+        });
+    },
+    async insertMessageEdit(edit: MessageEditRecord): Promise<void> {
+      await exec
+        .insert(messageEdits)
+        .values({
+          id: edit.id,
+          messageId: edit.message_id,
+          oldBody: edit.old_body,
+          editedAt: new Date(edit.edited_at),
+        })
+        .onConflictDoNothing();
+    },
+    async syncReaction(messageId: number, userId: number, emoji: string, added: boolean): Promise<void> {
+      if (added) {
+        await exec.insert(reactions).values({ messageId, userId, emoji }).onConflictDoNothing();
+      } else {
+        await exec
+          .delete(reactions)
+          .where(and(eq(reactions.messageId, messageId), eq(reactions.userId, userId), eq(reactions.emoji, emoji)));
+      }
+    },
+    async upsertPoll(poll: PollRecord): Promise<void> {
+      await exec
+        .insert(polls)
+        .values({
+          id: poll.id,
+          chatId: poll.chat_id,
+          messageId: poll.message_id,
+          creatorId: poll.creator_id,
+          question: poll.question,
+          optionsJson: JSON.stringify(poll.options),
+          allowsMultiple: poll.allows_multiple,
+          isClosed: poll.is_closed,
+          createdAt: new Date(poll.created_at),
+          closedAt: poll.closed_at ? new Date(poll.closed_at) : null,
+        })
+        .onConflictDoUpdate({
+          target: polls.id,
+          set: {
+            isClosed: poll.is_closed,
+            closedAt: poll.closed_at ? new Date(poll.closed_at) : null,
+          },
+        });
+    },
+    async replacePollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): Promise<void> {
+      await exec.delete(pollVotes).where(and(eq(pollVotes.pollId, pollId), eq(pollVotes.userId, userId)));
+      if (votes.length > 0) {
+        await exec
+          .insert(pollVotes)
+          .values(
+            votes.map((v) => ({
+              pollId: v.poll_id,
+              userId: v.user_id,
+              optionId: v.option_id,
+              createdAt: new Date(v.created_at),
+            }))
+          )
+          .onConflictDoNothing();
+      }
+    },
+    async upsertFile(file: FileRecord, storageKey: string | null): Promise<void> {
+      await exec
+        .insert(files)
+        .values({
+          id: file.id,
+          uploaderId: file.uploader_id,
+          chatId: file.chat_id,
+          filename: file.filename,
+          mimeType: file.mime_type,
+          size: file.size,
+          storedSize: file.stored_size,
+          compressed: file.compressed,
+          encrypted: file.encrypted,
+          keyId: file.key_id || 'v1',
+          ivB64: file.iv.toString('base64'),
+          authTagB64: file.auth_tag.toString('base64'),
+          checksum: file.checksum,
+          scanStatus: file.scan_status,
+          storageKey: storageKey || null,
+          dataB64: storageKey ? null : file.data.toString('base64'),
+          createdAt: new Date(file.created_at),
+          expiresAt: file.expires_at ? new Date(file.expires_at) : null,
+        })
+        .onConflictDoUpdate({
+          target: files.id,
+          set: {
+            storedSize: file.stored_size,
+            keyId: file.key_id || 'v1',
+            ivB64: file.iv.toString('base64'),
+            authTagB64: file.auth_tag.toString('base64'),
+            storageKey: storageKey || null,
+            dataB64: storageKey ? null : file.data.toString('base64'),
+          },
+        });
+    },
+    async deleteFile(fileId: number): Promise<void> {
+      await exec.delete(files).where(eq(files.id, fileId));
+    },
+    async insertNotifications(notifs: NotificationRecord[]): Promise<void> {
+      if (notifs.length === 0) return;
+      await exec
+        .insert(notifications)
+        .values(
+          notifs.map((n) => ({
+            id: n.id,
+            userId: n.user_id,
+            type: n.type,
+            chatId: n.chat_id,
+            messageId: n.message_id,
+            text: n.text,
+            isRead: n.is_read,
+            createdAt: new Date(n.created_at),
+          }))
+        )
+        .onConflictDoNothing();
+    },
+    async upsertNotification(n: NotificationRecord): Promise<void> {
+      await exec
+        .insert(notifications)
+        .values({
+          id: n.id,
+          userId: n.user_id,
+          type: n.type,
+          chatId: n.chat_id,
+          messageId: n.message_id,
+          text: n.text,
+          isRead: n.is_read,
+          createdAt: new Date(n.created_at),
+        })
+        .onConflictDoUpdate({
+          target: notifications.id,
+          set: { isRead: n.is_read },
+        });
+    },
+    async upsertUserGroup(group: UserGroupRecord): Promise<void> {
+      await exec
+        .insert(userGroups)
+        .values({
+          id: group.id,
+          name: group.name,
+          description: group.description,
+          createdBy: group.created_by,
+          createdAt: new Date(group.created_at),
+        })
+        .onConflictDoUpdate({
+          target: userGroups.id,
+          set: { name: group.name, description: group.description },
+        });
+    },
+    async insertGroupMember(member: GroupMemberRecord): Promise<void> {
+      await exec
+        .insert(groupMembers)
+        .values({
+          groupId: member.group_id,
+          userId: member.user_id,
+          joinedAt: new Date(member.joined_at),
+        })
+        .onConflictDoNothing();
+    },
+    async deleteGroupMember(groupId: number, userId: number): Promise<void> {
+      await exec
+        .delete(groupMembers)
+        .where(and(eq(groupMembers.groupId, groupId), eq(groupMembers.userId, userId)));
+    },
+    async upsertWebhook(w: WebhookRecord, channel?: string): Promise<void> {
+      const resolvedChannel = channel || w.channel || 'generic';
+      await exec
+        .insert(webhooks)
+        .values({
+          id: w.id,
+          url: w.url,
+          event: w.event,
+          channel: resolvedChannel,
+          secret: w.secret,
+          isActive: w.is_active,
+          createdBy: w.created_by,
+          createdAt: new Date(w.created_at),
+        })
+        .onConflictDoUpdate({
+          target: webhooks.id,
+          set: { isActive: w.is_active, channel: resolvedChannel },
+        });
+    },
+    async deleteWebhook(id: number): Promise<void> {
+      await exec.delete(webhooks).where(eq(webhooks.id, id));
+    },
+  };
+}
+
+const drizzleDbBackend: DbBackend = {
+  async transaction<T>(fn: (tx: DbTxContext) => Promise<T>): Promise<T> {
+    return pgDb.transaction(async (drizzleTx) => fn(createDrizzleTxContext(drizzleTx)));
+  },
+  async read<T>(fn: (ctx: DbTxContext) => Promise<T>): Promise<T> {
+    return fn(createDrizzleTxContext(pgDb));
+  },
+};
+
+function getActiveBackend(): DbBackend {
+  return getCustomDbBackendForTests() ?? drizzleDbBackend;
+}
+
+export async function runDbTransaction<T>(fn: (tx: DbTxContext) => Promise<T>): Promise<T> {
+  try {
+    return await getActiveBackend().transaction(fn);
+  } catch (error) {
+    if (error instanceof DuplicateUsernameError || error instanceof DatabasePersistenceError) {
+      throw error;
+    }
+    console.error('PostgreSQL transaction failed:', error);
+    throw new DatabasePersistenceError('Ошибка сохранения транзакции в PostgreSQL', 503, { cause: error });
+  }
+}
+
+export async function runDbRead<T>(fn: (ctx: DbTxContext) => Promise<T>): Promise<T> {
+  return getActiveBackend().read(fn);
+}
+
+export function runWriteBehind(label: string, op: () => Promise<void>): void {
+  if (!isDbPersistenceActive() || getCustomDbBackendForTests()) return;
+  void op().catch((err) => {
+    console.error(`PostgreSQL persistence error (${label}):`, err);
+  });
+}

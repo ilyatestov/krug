@@ -30,11 +30,15 @@ async function tableExists(tableName: string): Promise<boolean> {
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
 
-async function constraintExists(constraintName: string, tableName = 'chat_tasks'): Promise<boolean> {
-  const res = await db.execute(
-    sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraintName} AND conrelid = to_regclass('public.' || ${tableName}) LIMIT 1`
-  );
-  return Array.isArray(res.rows) && res.rows.length > 0;
+async function constraintExists(constraintName: string | string[], tableName = 'chat_tasks'): Promise<boolean> {
+  const names = Array.isArray(constraintName) ? constraintName : [constraintName];
+  for (const name of names) {
+    const res = await db.execute(
+      sql`SELECT 1 FROM pg_constraint WHERE conname = ${name} AND conrelid = to_regclass('public.' || ${tableName}) LIMIT 1`
+    );
+    if (Array.isArray(res.rows) && res.rows.length > 0) return true;
+  }
+  return false;
 }
 
 async function primaryKeyExists(tableName: string): Promise<boolean> {
@@ -160,10 +164,10 @@ const MIGRATIONS: MigrationDef[] = [
       (await indexExists('chat_tasks_chat_done_id_idx')) &&
       (await indexExists('chat_tasks_assignee_due_idx')) &&
       (await constraintExists('chat_tasks_is_done_check')) &&
-      (await constraintExists('chat_tasks_chat_id_fkey')) &&
-      (await constraintExists('chat_tasks_created_by_fkey')) &&
-      (await constraintExists('chat_tasks_assignee_id_fkey')) &&
-      (await constraintExists('chat_tasks_completed_by_fkey')),
+      (await constraintExists(['chat_tasks_chat_id_fkey', 'chat_tasks_chat_id_chats_id_fk'])) &&
+      (await constraintExists(['chat_tasks_created_by_fkey', 'chat_tasks_created_by_users_id_fk'])) &&
+      (await constraintExists(['chat_tasks_assignee_id_fkey', 'chat_tasks_assignee_id_users_id_fk'])) &&
+      (await constraintExists(['chat_tasks_completed_by_fkey', 'chat_tasks_completed_by_users_id_fk'])),
     up: async () => {
       await db.execute(sql`
         CREATE TABLE IF NOT EXISTS public.chat_tasks (
@@ -212,12 +216,12 @@ const MIGRATIONS: MigrationDef[] = [
       (await primaryKeyExists('workspace_members')) &&
       (await primaryKeyExists('workspace_chats')) &&
       (await constraintExists('workspace_members_role_check', 'workspace_members')) &&
-      (await constraintExists('workspaces_owner_id_fkey', 'workspaces')) &&
-      (await constraintExists('workspace_members_workspace_id_fkey', 'workspace_members')) &&
-      (await constraintExists('workspace_members_user_id_fkey', 'workspace_members')) &&
-      (await constraintExists('workspace_chats_workspace_id_fkey', 'workspace_chats')) &&
-      (await constraintExists('workspace_chats_chat_id_fkey', 'workspace_chats')) &&
-      (await constraintExists('workspace_chats_added_by_fkey', 'workspace_chats')),
+      (await constraintExists(['workspaces_owner_id_fkey', 'workspaces_owner_id_users_id_fk'], 'workspaces')) &&
+      (await constraintExists(['workspace_members_workspace_id_fkey', 'workspace_members_workspace_id_workspaces_id_fk'], 'workspace_members')) &&
+      (await constraintExists(['workspace_members_user_id_fkey', 'workspace_members_user_id_users_id_fk'], 'workspace_members')) &&
+      (await constraintExists(['workspace_chats_workspace_id_fkey', 'workspace_chats_workspace_id_workspaces_id_fk'], 'workspace_chats')) &&
+      (await constraintExists(['workspace_chats_chat_id_fkey', 'workspace_chats_chat_id_chats_id_fk'], 'workspace_chats')) &&
+      (await constraintExists(['workspace_chats_added_by_fkey', 'workspace_chats_added_by_users_id_fk'], 'workspace_chats')),
     up: async () => {
       await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.workspaces (id serial PRIMARY KEY, name text NOT NULL, description text, color text NOT NULL, owner_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, invite_code text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"));
       await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.workspace_members (workspace_id integer NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, role text NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')), joined_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (workspace_id, user_id))"));
@@ -245,8 +249,8 @@ const MIGRATIONS: MigrationDef[] = [
       (await indexExists('scheduled_messages_status_send_at_idx')) &&
       (await indexExists('scheduled_messages_chat_sender_status_idx')) &&
       (await constraintExists('scheduled_messages_status_check', 'scheduled_messages')) &&
-      (await constraintExists('scheduled_messages_chat_id_fkey', 'scheduled_messages')) &&
-      (await constraintExists('scheduled_messages_sender_id_fkey', 'scheduled_messages')),
+      (await constraintExists(['scheduled_messages_chat_id_fkey', 'scheduled_messages_chat_id_chats_id_fk'], 'scheduled_messages')) &&
+      (await constraintExists(['scheduled_messages_sender_id_fkey', 'scheduled_messages_sender_id_users_id_fk'], 'scheduled_messages')),
     up: async () => {
       await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.scheduled_messages (id serial PRIMARY KEY, chat_id integer NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE, sender_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, body text NOT NULL, reply_to integer, send_at timestamptz NOT NULL, status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'failed')), error text, sent_message_id integer, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"));
       await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS scheduled_messages_status_send_at_idx ON public.scheduled_messages (status, send_at)'));

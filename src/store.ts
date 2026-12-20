@@ -1,350 +1,87 @@
-export interface UserRecord {
-  id: number;
-  username: string;
-  password_hash: string;
-  salt: string;
-  role: string;
-  display_name: string | null;
-  avatar_path: string | null;
-  bio: string | null;
-  email: string | null;
-  phone: string | null;
-  privacy_show_email: number;
-  privacy_show_phone: number;
-  privacy_online_visible: number;
-  theme: string;
-  notify_enabled: number;
-  notify_push: number;
-  notify_email: number;
-  two_factor_secret: string | null;
-  two_factor_enabled: number;
-  created_at: string;
-  last_login_at: string | null;
-  is_active: number;
-}
+import { db, nowIso, resetStore } from './storeState.ts';
+import {
+  addAvatarOwnerIndex,
+  extractAvatarFileId,
+  getChatFileIds,
+  getThreadReplies,
+  getUserFileIds,
+  indexFileRecord,
+  rebuildIndexes,
+  removeAvatarOwnerIndex,
+  resolveThreadRootId,
+  unindexFileRecord,
+} from './storeIndexes.ts';
+import type {
+  AuditLogRecord,
+  ChatMemberRecord,
+  ChatRecord,
+  ChatTaskRecord,
+  FileRecord,
+  GroupMemberRecord,
+  LinkPreviewRecord,
+  MessageEditRecord,
+  MessageRecord,
+  NotificationRecord,
+  PollOptionRecord,
+  PollRecord,
+  PollVoteRecord,
+  PresenceRecord,
+  PushSubscriptionRecord,
+  ReactionRecord,
+  ScheduledMessageRecord,
+  SessionRecord,
+  UserGroupRecord,
+  UserRecord,
+  WebhookDeliveryRecord,
+  WebhookRecord,
+  WorkspaceChatRecord,
+  WorkspaceMemberRecord,
+  WorkspaceRecord,
+  WorkspaceRole,
+} from './storeTypes.ts';
 
-export interface SessionRecord {
-  id: number;
-  user_id: number;
-  token_hash: string;
-  created_at: string;
-  expires_at: number;
-  ip_address: string;
-  user_agent: string;
-}
-
-export interface ChatRecord {
-  id: number;
-  kind: string;
-  title: string | null;
-  description: string | null;
-  topic: string | null;
-  is_private: number;
-  is_archived: number;
-  created_by: number;
-  created_at: string;
-  updated_at: string | null;
-  pinned_message_id?: number | null;
-  pinned_message_ids?: number[];
-  avatar_path?: string | null;
-  invite_token?: string | null;
-}
-
-export interface ChatMemberRecord {
-  chat_id: number;
-  user_id: number;
-  role: string;
-  joined_at: string;
-  last_read_at: string | null;
-  muted?: number;
-  is_pinned?: number;
-  pinned_at?: string | null;
-}
-
-export interface LinkPreviewRecord {
-  url: string;
-  title: string;
-  description: string | null;
-  image: string | null;
-  site_name: string | null;
-  fetched_at: string;
-}
-
-export interface MessageRecord {
-  id: number;
-  chat_id: number;
-  sender_id: number;
-  body: string;
-  msg_type: string;
-  file_id: number | null;
-  reply_to: number | null;
-  forwarded_from?: number | null;
-  link_preview?: LinkPreviewRecord | null;
-  voice_duration_sec?: number | null;
-  created_at: string;
-  edited_at: string | null;
-  read_at: string | null;
-  delivered_at: string | null;
-  is_deleted: number;
-  deleted_by: number | null;
-}
-
-export interface MessageEditRecord {
-  id: number;
-  message_id: number;
-  old_body: string;
-  edited_at: string;
-}
-
-export interface ReactionRecord {
-  message_id: number;
-  user_id: number;
-  emoji: string;
-  created_at: string;
-}
-
-export interface FileRecord {
-  id: number;
-  uploader_id: number;
-  chat_id: number | null;
-  filename: string;
-  mime_type: string;
-  size: number;
-  stored_size: number;
-  compressed: boolean;
-  encrypted: boolean;
-  key_id?: string;
-  iv: Buffer;
-  auth_tag: Buffer;
-  checksum: string;
-  scan_status: string;
-  data: Buffer;
-  created_at: string;
-  expires_at: number | null;
-}
-
-export interface NotificationRecord {
-  id: number;
-  user_id: number;
-  type: string;
-  chat_id: number | null;
-  message_id: number | null;
-  text: string;
-  is_read: number;
-  created_at: string;
-}
-
-export interface PresenceRecord {
-  user_id: number;
-  is_online: number;
-  last_seen_at: string;
-}
-
-export interface PushSubscriptionRecord {
-  user_id: number;
-  endpoint: string;
-  p256dh: string;
-  auth: string;
-  user_agent: string;
-  created_at: string;
-}
-
-export interface AuditLogRecord {
-  id: number;
-  user_id: number | null;
-  action: string;
-  details: string;
-  ip_address: string;
-  created_at: string;
-}
-
-export interface UserGroupRecord {
-  id: number;
-  name: string;
-  description: string | null;
-  created_by: number;
-  created_at: string;
-}
-
-export interface GroupMemberRecord {
-  group_id: number;
-  user_id: number;
-  joined_at: string;
-}
-
-export interface WebhookRecord {
-  id: number;
-  url: string;
-  event: string;
-  channel?: string;
-  secret: string | null;
-  is_active: number;
-  created_by: number;
-  created_at: string;
-}
-
-export interface WebhookDeliveryRecord {
-  id: number;
-  webhook_id: number;
-  event: string;
-  status_code: number | null;
-  ok: boolean;
-  error: string | null;
-  created_at: string;
-}
-
-export interface PollOptionRecord {
-  id: number;
-  text: string;
-}
-
-export interface PollVoteRecord {
-  poll_id: number;
-  user_id: number;
-  option_id: number;
-  created_at: string;
-}
-
-export interface PollRecord {
-  id: number;
-  chat_id: number;
-  message_id: number;
-  creator_id: number;
-  question: string;
-  options: PollOptionRecord[];
-  allows_multiple: boolean;
-  is_closed: boolean;
-  created_at: string;
-  closed_at: string | null;
-}
-
-export interface ScheduledMessageRecord {
-  id: number;
-  chat_id: number;
-  sender_id: number;
-  body: string;
-  reply_to: number | null;
-  send_at: string;
-  status: 'pending' | 'sent' | 'failed';
-  error: string | null;
-  sent_message_id: number | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface ChatTaskRecord {
-  id: number;
-  chat_id: number;
-  title: string;
-  is_done: number;
-  created_by: number;
-  assignee_id: number | null;
-  due_date: string | null;
-  created_at: string;
-  updated_at: string;
-  completed_by: number | null;
-  completed_at: string | null;
-}
-
-export type WorkspaceRole = 'owner' | 'admin' | 'member';
-
-export interface WorkspaceRecord {
-  id: number;
-  name: string;
-  description: string | null;
-  color: string;
-  owner_id: number;
-  invite_code: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface WorkspaceMemberRecord {
-  workspace_id: number;
-  user_id: number;
-  role: WorkspaceRole;
-  joined_at: string;
-}
-
-export interface WorkspaceChatRecord {
-  workspace_id: number;
-  chat_id: number;
-  added_by: number;
-  added_at: string;
-}
-
-export const db = {
-  users: new Map<number, UserRecord>(),
-  usersByUsername: new Map<string, number>(),
-  sessions: new Map<number, SessionRecord>(),
-  sessionsByTokenHash: new Map<string, number>(),
-  chats: new Map<number, ChatRecord>(),
-  chatMembers: [] as ChatMemberRecord[],
-  membersByChat: new Map<number, Map<number, ChatMemberRecord>>(),
-  chatsByUser: new Map<number, Set<number>>(),
-  messages: new Map<number, MessageRecord>(),
-  messagesByChat: new Map<number, MessageRecord[]>(),
-  threadRepliesByRoot: new Map<number, MessageRecord[]>(),
-  messageChatIdsByFileId: new Map<number, Set<number>>(),
-  messageEdits: [] as MessageEditRecord[],
-  reactions: [] as ReactionRecord[],
-  reactionsByMessage: new Map<number, ReactionRecord[]>(),
-  files: new Map<number, FileRecord>(),
-  filesByUser: new Map<number, Set<number>>(),
-  filesByChat: new Map<number, Set<number>>(),
-  userAvatarOwnersByFileId: new Map<number, Set<number>>(),
-  chatAvatarOwnersByFileId: new Map<number, Set<number>>(),
-  polls: new Map<number, PollRecord>(),
-  pollsByMessage: new Map<number, PollRecord>(),
-  pollVotes: [] as PollVoteRecord[],
-  pollVotesByPoll: new Map<number, PollVoteRecord[]>(),
-  pollVotesByPollUser: new Map<string, PollVoteRecord[]>(),
-  notifications: [] as NotificationRecord[],
-  notificationsByUser: new Map<number, NotificationRecord[]>(),
-  unreadNotificationsByUser: new Map<number, number>(),
-  presence: new Map<number, PresenceRecord>(),
-  onlineUserIds: new Set<number>(),
-  pushSubscriptions: new Map<string, PushSubscriptionRecord>(),
-  auditLog: [] as AuditLogRecord[],
-  auditLogByUser: new Map<number, AuditLogRecord[]>(),
-  userGroups: new Map<number, UserGroupRecord>(),
-  groupMembers: [] as GroupMemberRecord[],
-  groupMembersByGroup: new Map<number, Set<number>>(),
-  groupMembersByUser: new Map<number, Set<number>>(),
-  webhooks: new Map<number, WebhookRecord>(),
-  webhookDeliveries: [] as WebhookDeliveryRecord[],
-  scheduledMessages: new Map<number, ScheduledMessageRecord>(),
-  chatTasks: new Map<number, ChatTaskRecord>(),
-  tasksByChat: new Map<number, Set<number>>(),
-  workspaces: new Map<number, WorkspaceRecord>(),
-  workspacesByInvite: new Map<string, number>(),
-  workspaceMembers: new Map<number, Map<number, WorkspaceMemberRecord>>(),
-  workspacesByUser: new Map<number, Set<number>>(),
-  workspaceChats: new Map<number, Map<number, WorkspaceChatRecord>>(),
-  workspacesByChat: new Map<number, Set<number>>(),
-  activeMessagesCount: 0,
-  seq: {
-    user: 0,
-    session: 0,
-    chat: 0,
-    message: 0,
-    messageEdit: 0,
-    file: 0,
-    poll: 0,
-    notification: 0,
-    audit: 0,
-    group: 0,
-    webhook: 0,
-    webhookDelivery: 0,
-    scheduledMessage: 0,
-    task: 0,
-    workspace: 0,
-  },
+export {
+  db,
+  nowIso,
+  resetStore,
+  extractAvatarFileId,
+  getChatFileIds,
+  getThreadReplies,
+  getUserFileIds,
+  indexFileRecord,
+  rebuildIndexes,
+  resolveThreadRootId,
+  unindexFileRecord,
 };
 
-export function nowIso(): string {
-  return new Date().toISOString();
-}
+export type {
+  AuditLogRecord,
+  ChatMemberRecord,
+  ChatRecord,
+  ChatTaskRecord,
+  FileRecord,
+  GroupMemberRecord,
+  LinkPreviewRecord,
+  MessageEditRecord,
+  MessageRecord,
+  NotificationRecord,
+  PollOptionRecord,
+  PollRecord,
+  PollVoteRecord,
+  PresenceRecord,
+  PushSubscriptionRecord,
+  ReactionRecord,
+  ScheduledMessageRecord,
+  SessionRecord,
+  UserGroupRecord,
+  UserRecord,
+  WebhookDeliveryRecord,
+  WebhookRecord,
+  WorkspaceChatRecord,
+  WorkspaceMemberRecord,
+  WorkspaceRecord,
+  WorkspaceRole,
+};
 
 export function addChatMember(record: ChatMemberRecord): void {
   let chatMap = db.membersByChat.get(record.chat_id);
@@ -434,29 +171,6 @@ export function addMessage(msg: MessageRecord): void {
   }
 }
 
-export function resolveThreadRootId(msg: MessageRecord | undefined): number | null {
-  if (!msg || !msg.reply_to) return null;
-  let currentId: number | null = msg.reply_to;
-  let rootId: number | null = null;
-  const visited = new Set<number>([msg.id]);
-  let hops = 0;
-  while (currentId !== null && hops < 50) {
-    if (visited.has(currentId)) break;
-    visited.add(currentId);
-    const parent = db.messages.get(currentId);
-    if (!parent || parent.chat_id !== msg.chat_id) break;
-    rootId = parent.id;
-    currentId = parent.reply_to ?? null;
-    hops += 1;
-  }
-  return rootId;
-}
-
-export function getThreadReplies(rootMessageId: number): MessageRecord[] {
-  const list = db.threadRepliesByRoot.get(rootMessageId);
-  if (!list || list.length === 0) return [];
-  return list.filter((m) => !m.is_deleted);
-}
 
 export function setMessageDeletedFlag(msg: MessageRecord, isDeleted: number): void {
   const wasDeleted = Boolean(msg.is_deleted);
@@ -490,31 +204,6 @@ export function getFileReferencingChatIds(fileId: number): Set<number> | undefin
   return db.messageChatIdsByFileId.get(fileId);
 }
 
-export function extractAvatarFileId(avatarPath: string | null | undefined): number | null {
-  if (!avatarPath) return null;
-  const match = /^\/files\/(\d+)(?:$|\?)/.exec(String(avatarPath));
-  if (!match) return null;
-  const id = Number(match[1]);
-  return Number.isInteger(id) && id > 0 ? id : null;
-}
-
-function addAvatarOwnerIndex(map: Map<number, Set<number>>, fileId: number, ownerId: number): void {
-  let owners = map.get(fileId);
-  if (!owners) {
-    owners = new Set<number>();
-    map.set(fileId, owners);
-  }
-  owners.add(ownerId);
-}
-
-function removeAvatarOwnerIndex(map: Map<number, Set<number>>, fileId: number, ownerId: number): void {
-  const owners = map.get(fileId);
-  if (!owners) return;
-  owners.delete(ownerId);
-  if (owners.size === 0) {
-    map.delete(fileId);
-  }
-}
 
 export function setUserAvatarPath(user: UserRecord, nextPath: string | null): void {
   const prevFileId = extractAvatarFileId(user.avatar_path);
@@ -597,38 +286,6 @@ export function deleteChatMessages(chatId: number): void {
   db.messagesByChat.delete(chatId);
 }
 
-export function indexFileRecord(f: FileRecord): void {
-  let userSet = db.filesByUser.get(f.uploader_id);
-  if (!userSet) {
-    userSet = new Set<number>();
-    db.filesByUser.set(f.uploader_id, userSet);
-  }
-  userSet.add(f.id);
-
-  if (f.chat_id !== null) {
-    let chatSet = db.filesByChat.get(f.chat_id);
-    if (!chatSet) {
-      chatSet = new Set<number>();
-      db.filesByChat.set(f.chat_id, chatSet);
-    }
-    chatSet.add(f.id);
-  }
-}
-
-export function unindexFileRecord(f: FileRecord): void {
-  db.filesByUser.get(f.uploader_id)?.delete(f.id);
-  if (f.chat_id !== null) {
-    db.filesByChat.get(f.chat_id)?.delete(f.id);
-  }
-}
-
-export function getUserFileIds(userId: number): Set<number> {
-  return db.filesByUser.get(userId) || new Set<number>();
-}
-
-export function getChatFileIds(chatId: number): Set<number> {
-  return db.filesByChat.get(chatId) || new Set<number>();
-}
 
 export function addPoll(poll: PollRecord): void {
   db.polls.set(poll.id, poll);
@@ -809,273 +466,3 @@ export function getMessageReactions(messageId: number): ReactionRecord[] {
   return db.reactionsByMessage.get(messageId) || [];
 }
 
-export function rebuildIndexes(): void {
-  db.membersByChat.clear();
-  db.chatsByUser.clear();
-  for (const m of db.chatMembers) {
-    let chatMap = db.membersByChat.get(m.chat_id);
-    if (!chatMap) {
-      chatMap = new Map();
-      db.membersByChat.set(m.chat_id, chatMap);
-    }
-    chatMap.set(m.user_id, m);
-
-    let userSet = db.chatsByUser.get(m.user_id);
-    if (!userSet) {
-      userSet = new Set();
-      db.chatsByUser.set(m.user_id, userSet);
-    }
-    userSet.add(m.chat_id);
-  }
-
-  db.messagesByChat.clear();
-  db.threadRepliesByRoot.clear();
-  db.messageChatIdsByFileId.clear();
-  db.activeMessagesCount = 0;
-  for (const msg of db.messages.values()) {
-    if (!msg.is_deleted) {
-      db.activeMessagesCount += 1;
-    }
-    let list = db.messagesByChat.get(msg.chat_id);
-    if (!list) {
-      list = [];
-      db.messagesByChat.set(msg.chat_id, list);
-    }
-    list.push(msg);
-    if (msg.file_id && !msg.is_deleted) {
-      let chatIds = db.messageChatIdsByFileId.get(msg.file_id);
-      if (!chatIds) {
-        chatIds = new Set<number>();
-        db.messageChatIdsByFileId.set(msg.file_id, chatIds);
-      }
-      chatIds.add(msg.chat_id);
-    }
-  }
-  for (const msg of db.messages.values()) {
-    const rootId = resolveThreadRootId(msg);
-    if (rootId !== null) {
-      let threadList = db.threadRepliesByRoot.get(rootId);
-      if (!threadList) {
-        threadList = [];
-        db.threadRepliesByRoot.set(rootId, threadList);
-      }
-      threadList.push(msg);
-    }
-  }
-  for (const threadList of db.threadRepliesByRoot.values()) {
-    threadList.sort((a, b) => a.id - b.id);
-  }
-
-  db.reactionsByMessage.clear();
-  for (const r of db.reactions) {
-    let list = db.reactionsByMessage.get(r.message_id);
-    if (!list) {
-      list = [];
-      db.reactionsByMessage.set(r.message_id, list);
-    }
-    list.push(r);
-  }
-
-  db.filesByUser.clear();
-  db.filesByChat.clear();
-  for (const f of db.files.values()) {
-    indexFileRecord(f);
-  }
-
-  db.userAvatarOwnersByFileId.clear();
-  for (const u of db.users.values()) {
-    const fileId = extractAvatarFileId(u.avatar_path);
-    if (fileId !== null) {
-      addAvatarOwnerIndex(db.userAvatarOwnersByFileId, fileId, u.id);
-    }
-  }
-
-  db.chatAvatarOwnersByFileId.clear();
-  for (const c of db.chats.values()) {
-    const fileId = extractAvatarFileId(c.avatar_path);
-    if (fileId !== null) {
-      addAvatarOwnerIndex(db.chatAvatarOwnersByFileId, fileId, c.id);
-    }
-  }
-
-  db.pollsByMessage.clear();
-  for (const p of db.polls.values()) {
-    db.pollsByMessage.set(p.message_id, p);
-  }
-
-  db.pollVotesByPoll.clear();
-  db.pollVotesByPollUser.clear();
-  for (const v of db.pollVotes) {
-    let list = db.pollVotesByPoll.get(v.poll_id);
-    if (!list) {
-      list = [];
-      db.pollVotesByPoll.set(v.poll_id, list);
-    }
-    list.push(v);
-    const k = `${v.poll_id}:${v.user_id}`;
-    let userList = db.pollVotesByPollUser.get(k);
-    if (!userList) {
-      userList = [];
-      db.pollVotesByPollUser.set(k, userList);
-    }
-    userList.push(v);
-  }
-
-  db.notificationsByUser.clear();
-  db.unreadNotificationsByUser.clear();
-  for (const n of db.notifications) {
-    let list = db.notificationsByUser.get(n.user_id);
-    if (!list) {
-      list = [];
-      db.notificationsByUser.set(n.user_id, list);
-    }
-    list.push(n);
-    if (!n.is_read) {
-      db.unreadNotificationsByUser.set(n.user_id, (db.unreadNotificationsByUser.get(n.user_id) || 0) + 1);
-    }
-  }
-  for (const list of db.notificationsByUser.values()) {
-    list.sort((a, b) => a.id - b.id);
-  }
-
-  db.onlineUserIds.clear();
-  for (const [uid, p] of db.presence.entries()) {
-    if (p.is_online === 1) {
-      db.onlineUserIds.add(uid);
-    }
-  }
-
-  db.groupMembersByGroup.clear();
-  db.groupMembersByUser.clear();
-  for (const gm of db.groupMembers) {
-    let gSet = db.groupMembersByGroup.get(gm.group_id);
-    if (!gSet) {
-      gSet = new Set<number>();
-      db.groupMembersByGroup.set(gm.group_id, gSet);
-    }
-    gSet.add(gm.user_id);
-    let uSet = db.groupMembersByUser.get(gm.user_id);
-    if (!uSet) {
-      uSet = new Set<number>();
-      db.groupMembersByUser.set(gm.user_id, uSet);
-    }
-    uSet.add(gm.group_id);
-  }
-
-  db.auditLog.sort((a, b) => a.id - b.id);
-  db.auditLogByUser.clear();
-  for (const entry of db.auditLog) {
-    if (entry.user_id !== null) {
-      let list = db.auditLogByUser.get(entry.user_id);
-      if (!list) {
-        list = [];
-        db.auditLogByUser.set(entry.user_id, list);
-      }
-      list.push(entry);
-    }
-  }
-  db.tasksByChat.clear();
-  for (const t of db.chatTasks.values()) {
-    let set = db.tasksByChat.get(t.chat_id);
-    if (!set) {
-      set = new Set<number>();
-      db.tasksByChat.set(t.chat_id, set);
-    }
-    set.add(t.id);
-  }
-  db.workspacesByInvite.clear();
-  for (const ws of db.workspaces.values()) {
-    if (ws.invite_code) db.workspacesByInvite.set(ws.invite_code, ws.id);
-  }
-  db.workspacesByUser.clear();
-  for (const [wsId, membersMap] of db.workspaceMembers.entries()) {
-    for (const userId of membersMap.keys()) {
-      let uSet = db.workspacesByUser.get(userId);
-      if (!uSet) {
-        uSet = new Set<number>();
-        db.workspacesByUser.set(userId, uSet);
-      }
-      uSet.add(wsId);
-    }
-  }
-  db.workspacesByChat.clear();
-  for (const [wsId, chatsMap] of db.workspaceChats.entries()) {
-    for (const chatId of chatsMap.keys()) {
-      let cSet = db.workspacesByChat.get(chatId);
-      if (!cSet) {
-        cSet = new Set<number>();
-        db.workspacesByChat.set(chatId, cSet);
-      }
-      cSet.add(wsId);
-    }
-  }
-}
-
-export function resetStore(): void {
-  db.users.clear();
-  db.usersByUsername.clear();
-  db.sessions.clear();
-  db.sessionsByTokenHash.clear();
-  db.chats.clear();
-  db.chatMembers.length = 0;
-  db.membersByChat.clear();
-  db.chatsByUser.clear();
-  db.messages.clear();
-  db.messagesByChat.clear();
-  db.threadRepliesByRoot.clear();
-  db.messageChatIdsByFileId.clear();
-  db.activeMessagesCount = 0;
-  db.messageEdits.length = 0;
-  db.reactions.length = 0;
-  db.reactionsByMessage.clear();
-  db.files.clear();
-  db.filesByUser.clear();
-  db.filesByChat.clear();
-  db.userAvatarOwnersByFileId.clear();
-  db.chatAvatarOwnersByFileId.clear();
-  db.polls.clear();
-  db.pollsByMessage.clear();
-  db.pollVotes.length = 0;
-  db.pollVotesByPoll.clear();
-  db.pollVotesByPollUser.clear();
-  db.notifications.length = 0;
-  db.notificationsByUser.clear();
-  db.unreadNotificationsByUser.clear();
-  db.presence.clear();
-  db.onlineUserIds.clear();
-  db.pushSubscriptions.clear();
-  db.auditLog.length = 0;
-  db.auditLogByUser.clear();
-  db.userGroups.clear();
-  db.groupMembers.length = 0;
-  db.groupMembersByGroup.clear();
-  db.groupMembersByUser.clear();
-  db.webhooks.clear();
-  db.webhookDeliveries.length = 0;
-  db.scheduledMessages.clear();
-  db.chatTasks.clear();
-  db.tasksByChat.clear();
-  db.workspaces.clear();
-  db.workspacesByInvite.clear();
-  db.workspaceMembers.clear();
-  db.workspacesByUser.clear();
-  db.workspaceChats.clear();
-  db.workspacesByChat.clear();
-  db.seq = {
-    user: 0,
-    session: 0,
-    chat: 0,
-    message: 0,
-    messageEdit: 0,
-    file: 0,
-    poll: 0,
-    notification: 0,
-    audit: 0,
-    group: 0,
-    webhook: 0,
-    webhookDelivery: 0,
-    scheduledMessage: 0,
-    task: 0,
-    workspace: 0,
-  };
-}

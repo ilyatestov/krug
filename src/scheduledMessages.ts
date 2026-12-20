@@ -229,6 +229,18 @@ export function stopScheduledMessageScheduler(): void {
   }
 }
 
+export function getScheduledQueueStats() {
+  let pending = 0;
+  let sent = 0;
+  let failed = 0;
+  for (const item of db.scheduledMessages.values()) {
+    if (item.status === 'pending') pending += 1;
+    else if (item.status === 'sent') sent += 1;
+    else if (item.status === 'failed') failed += 1;
+  }
+  return { pending, sent, depth: pending, failed };
+}
+
 export const scheduledMessageRouter = Router();
 
 scheduledMessageRouter.get('/:chat_id/scheduled', requireUser, async (req: AuthenticatedRequest, res: Response) => {

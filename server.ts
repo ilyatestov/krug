@@ -29,9 +29,14 @@ import {
   validateProductionEncryptionConfig,
 } from './src/files.ts';
 import { graphqlRouter } from './src/graphql.ts';
-import { logAction, metricsCollector } from './src/logging.ts';
+import { logAction, metricsCollector, normalizeRoutePath } from './src/logging.ts';
+import { getSmtpQueueStats } from './src/mailer.ts';
 import { oauthRouter } from './src/oauth.ts';
-import { startScheduledMessageScheduler, stopScheduledMessageScheduler } from './src/scheduledMessages.ts';
+import {
+  getScheduledQueueStats,
+  startScheduledMessageScheduler,
+  stopScheduledMessageScheduler,
+} from './src/scheduledMessages.ts';
 import {
   createCompressionMiddleware,
   isAllowedOrigin,
@@ -39,12 +44,23 @@ import {
   parseTrustProxySetting,
 } from './src/proxy.ts';
 import { pushRouter } from './src/push.ts';
+import {
+  flushTelemetry,
+  formatTraceparent,
+  getTelemetryStats,
+  initTelemetry,
+  parseTraceparent,
+  runWithTraceContext,
+  startSpan,
+  stopTelemetry,
+} from './src/telemetry.ts';
 import { usersRouter } from './src/users.ts';
-import { dispatchWebhook, webhooksRouter } from './src/webhooks.ts';
+import { dispatchWebhook, getWebhookQueueStats, webhooksRouter } from './src/webhooks.ts';
 import { workspacesRouter } from './src/workspaces.ts';
 import {
   attachSseRoutes,
   attachWebSocket,
+  getRealtimeStats,
   getSseConnectionCount,
   getWsConnectionCount,
 } from './src/ws.ts';
@@ -97,12 +113,32 @@ export function createApp() {
 
   app.use(createCompressionMiddleware());
 
-  // Performance metrics middleware (lightweight, runs before /health so X-Process-Time-Ms is always set)
+  // Performance metrics & OpenTelemetry HTTP span middleware (runs before /health so X-Process-Time-Ms and traceparent are set)
   app.use((req: Request, res: Response, next: NextFunction) => {
     const start = process.hrtime.bigint();
+    const parentTrace = parseTraceparent(
+      typeof req.headers['traceparent'] === 'string' ? req.headers['traceparent'] : undefined
+    );
+    const reqId = String(res.getHeader('X-Request-Id') || '');
+    const initialRoute = normalizeRoutePath(req.path, 200);
+    const httpSpan = startSpan(
+      `HTTP ${req.method} ${initialRoute}`,
+      'SERVER',
+      {
+        'http.method': req.method,
+        'http.route': initialRoute,
+        'krug.request_id': reqId || undefined,
+      },
+      parentTrace
+    );
+    res.setHeader('traceparent', formatTraceparent(httpSpan.context));
+
     res.on('finish', () => {
       const durationMs = Number(process.hrtime.bigint() - start) / 1_000_000;
       metricsCollector.recordRequest(req.method, req.path, res.statusCode, durationMs);
+      httpSpan.setAttribute('http.status_code', res.statusCode);
+      httpSpan.setAttribute('http.route', normalizeRoutePath(req.path, res.statusCode));
+      httpSpan.end(res.statusCode >= 500 ? 'ERROR' : 'OK');
     });
     const origEnd = res.end.bind(res) as (...args: unknown[]) => Response;
     (res as unknown as { end: (...args: unknown[]) => Response }).end = (...args: unknown[]) => {
@@ -112,7 +148,7 @@ export function createApp() {
       }
       return origEnd(...args);
     };
-    next();
+    runWithTraceContext(httpSpan.context, () => next());
   });
 
   app.get('/health', (_req: Request, res: Response) => {
@@ -298,6 +334,13 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
     res.json({
       metrics: metricsCollector.snapshot(),
       cache: cacheStats(),
+      queues: {
+        smtp: getSmtpQueueStats(),
+        webhooks: getWebhookQueueStats(),
+        scheduled: getScheduledQueueStats(),
+      },
+      realtime: getRealtimeStats(),
+      telemetry: getTelemetryStats(),
     });
   });
 
@@ -312,7 +355,15 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
     },
     (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
-      res.send(metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats(), getSseConnectionCount()));
+      res.send(
+        metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats(), getSseConnectionCount(), {
+          smtp: getSmtpQueueStats(),
+          webhooks: getWebhookQueueStats(),
+          scheduled: getScheduledQueueStats(),
+          realtime: getRealtimeStats(),
+          telemetry: getTelemetryStats(),
+        })
+      );
     }
   );
 
@@ -438,6 +489,7 @@ if (isMainEntry()) {
     startFileRetentionScheduler();
     startSessionCleanupScheduler();
     startScheduledMessageScheduler();
+    initTelemetry();
 
     let retriedFallbackHost = false;
     server.on('error', (err: NodeJS.ErrnoException) => {
@@ -455,6 +507,8 @@ if (isMainEntry()) {
 
     const shutdown = () => {
       stopScheduledMessageScheduler();
+      stopTelemetry();
+      void flushTelemetry();
       flushPersistenceSync();
       server.close(() => process.exit(0));
       setTimeout(() => process.exit(0), 2000).unref();
