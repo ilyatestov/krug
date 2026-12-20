@@ -19,11 +19,13 @@ describe('external file storage in backups', () => {
     'SQL_DB_NAME',
     'KRUG_ENABLE_DB_TESTS',
     'KRUG_BACKUP_DIR',
+    'KRUG_DATA_DIR',
     'KRUG_AUTO_RESTORE',
   ] as const;
   const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
   const storageDir = mkdtempSync(path.join(tmpdir(), 'krug-backup-objects-'));
   const backupDir = mkdtempSync(path.join(tmpdir(), 'krug-backup-auto-'));
+  const dataDir = mkdtempSync(path.join(tmpdir(), 'krug-backup-data-'));
 
   after(() => {
     resetStore();
@@ -34,6 +36,7 @@ describe('external file storage in backups', () => {
     }
     rmSync(storageDir, { recursive: true, force: true });
     rmSync(backupDir, { recursive: true, force: true });
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it('includes external objects in full backups and fails closed when an object is missing', async () => {
@@ -113,6 +116,7 @@ describe('external file storage in backups', () => {
 
     // Startup auto-restore must use the async object-store preflight before changing memory.
     process.env['KRUG_BACKUP_DIR'] = backupDir;
+    process.env['KRUG_DATA_DIR'] = dataDir;
     process.env['KRUG_AUTO_RESTORE'] = '1';
     mkdirSync(backupDir, { recursive: true });
     writeFileSync(
