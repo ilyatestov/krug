@@ -196,7 +196,7 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
     assert.equal(dueClaim.status, 'processing');
     assert.ok(dueClaim.claim_token);
 
-    const previousDbTestFlag = process.env['KRUG_ENABLE_DB_TESTS'];
+    const dispatchDbTestFlag = process.env['KRUG_ENABLE_DB_TESTS'];
     process.env['KRUG_ENABLE_DB_TESTS'] = '1';
     try {
       await createMessageTx({
@@ -216,8 +216,8 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
         scheduledMessageClaim: { id: dueClaim.id, token: dueClaim.claim_token! },
       });
     } finally {
-      if (previousDbTestFlag === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
-      else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTestFlag;
+      if (dispatchDbTestFlag === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+      else process.env['KRUG_ENABLE_DB_TESTS'] = dispatchDbTestFlag;
     }
     const sentRow = await pool.query(
       'SELECT status, sent_message_id, claim_token, lease_until FROM public.scheduled_messages WHERE id = $1',
@@ -241,6 +241,39 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
     const reclaimedB = reclaimed.find((r) => r.id === b.record.id);
     assert.ok(reclaimedB?.claim_token);
     assert.notEqual(reclaimedB?.claim_token, sendNowClaimed?.claim_token);
+
+    const previousDbTestFlagForStaleClaim = process.env['KRUG_ENABLE_DB_TESTS'];
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    try {
+      await assert.rejects(
+        createMessageTx({
+          chat: undefined,
+          chatId,
+          userId,
+          body: 'A stale claim must not create a duplicate message',
+          msgType: 'text',
+          fileId: null,
+          replyTo: null,
+          forwardedFrom: null,
+          linkPreview: null,
+          voiceDurationSec: null,
+          now: new Date().toISOString(),
+          notifDrafts: [],
+          requireCurrentPostAccess: true,
+          scheduledMessageClaim: { id: b.record.id, token: sendNowClaimed!.claim_token! },
+        }),
+        (error: unknown) => error instanceof DatabasePersistenceError && error.statusCode === 409
+      );
+      const messageCount = await pool.query(
+        'SELECT COUNT(*)::int AS count FROM public.messages WHERE chat_id = $1 AND sender_id = $2',
+        [chatId, userId]
+      );
+      assert.equal(Number(messageCount.rows[0]?.count), 2);
+    } finally {
+      if (previousDbTestFlagForStaleClaim === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+      else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTestFlagForStaleClaim;
+    }
+
     assert.equal(
       await releaseScheduledMessageClaimFromPostgres({
         id: b.record.id,
