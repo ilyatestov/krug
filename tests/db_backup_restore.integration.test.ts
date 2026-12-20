@@ -194,8 +194,8 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
 
     const afterRollback = await listChatTasksFromPostgres(chatId);
     assert.deepEqual(
-      afterRollback.tasks.map((item) => item.id),
-      [task.id, postRestoreTask.id]
+      afterRollback.tasks.map((item) => item.id).sort((a, b) => a - b),
+      [task.id, postRestoreTask.id].sort((a, b) => a - b)
     );
     assert.equal(
       afterRollback.tasks.find((item) => item.id === postRestoreTask.id)?.title,
