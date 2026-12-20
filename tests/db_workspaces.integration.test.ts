@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, describe, it } from 'node:test';
+import { isDatabaseConfigured, pool } from '../src/db/index.ts';
+import { runPendingMigrations } from '../src/db/migrate.ts';
+import {
+  addWorkspaceMemberInPostgres,
+  createWorkspaceInPostgres,
+  deleteWorkspaceInPostgres,
+  getWorkspaceDetailFromPostgres,
+  getWorkspaceRoleFromPostgres,
+  joinWorkspaceByInviteInPostgres,
+  linkChatToWorkspaceInPostgres,
+  listWorkspaceSummariesFromPostgres,
+  removeWorkspaceMemberInPostgres,
+  unlinkChatFromWorkspaceInPostgres,
+} from '../src/db/workspaceRepository.ts';
+
+const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
+const createdWorkspaceIds: number[] = [];
+const createdChatIds: number[] = [];
+const createdUserIds: number[] = [];
+
+describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
+  after(async () => {
+    for (const workspaceId of createdWorkspaceIds) {
+      await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceId]);
+    }
+    for (const chatId of createdChatIds) {
+      await pool.query('DELETE FROM public.chats WHERE id = $1', [chatId]);
+    }
+    for (const userId of createdUserIds) {
+      await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
+    }
+  });
+
+  it('persists workspace CRUD, transactional owner membership, invite joins, and chat links', async () => {
+    await runPendingMigrations();
+    const suffix = randomUUID().replace(/-/g, '');
+    const userRows = await pool.query(
+      `INSERT INTO public.users (username, password_hash, salt)
+       VALUES ($1, $2, $3), ($4, $2, $3), ($5, $2, $3)
+       RETURNING id, username`,
+      [`ws_owner_${suffix}`, 'integration-test-hash', 'integration-test-salt',
+       `ws_member_${suffix}`, `ws_admin_${suffix}`]
+    );
+    const ownerId = Number(userRows.rows.find((row) => row.username === `ws_owner_${suffix}`)?.id);
+    const memberId = Number(userRows.rows.find((row) => row.username === `ws_member_${suffix}`)?.id);
+    const adminId = Number(userRows.rows.find((row) => row.username === `ws_admin_${suffix}`)?.id);
+    createdUserIds.push(ownerId, memberId, adminId);
+
+    const now = new Date().toISOString();
+    const inviteCode = `ws_${suffix}`;
+    const workspaceId = await createWorkspaceInPostgres({
+      name: 'Workspace integration test',
+      description: 'PostgreSQL persistence',
+      color: '#2563eb',
+      ownerId,
+      inviteCode,
+      now,
+    });
+    createdWorkspaceIds.push(workspaceId);
+    assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, ownerId), 'owner');
+
+    const joined = await Promise.all([
+      joinWorkspaceByInviteInPostgres(inviteCode, memberId, now),
+      joinWorkspaceByInviteInPostgres(inviteCode, memberId, now),
+    ]);
+    assert.deepEqual(joined, [workspaceId, workspaceId]);
+    assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, memberId), 'member');
+
+    const added = await addWorkspaceMemberInPostgres({
+      workspaceId, userId: adminId, role: 'admin', now,
+    });
+    assert.deepEqual(added, { userId: adminId, found: true });
+    assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, adminId), 'admin');
+
+    const chatResult = await pool.query(
+      'INSERT INTO public.chats (created_by, title) VALUES ($1, $2) RETURNING id',
+      [ownerId, 'Workspace persistence chat']
+    );
+    const chatId = Number(chatResult.rows[0].id);
+    createdChatIds.push(chatId);
+    await pool.query(
+      'INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, $3)',
+      [chatId, ownerId, 'owner']
+    );
+
+    assert.equal(await linkChatToWorkspaceInPostgres({ workspaceId, chatId, userId: ownerId, now }), 'linked');
+    const detail = await getWorkspaceDetailFromPostgres(workspaceId, ownerId);
+    assert.equal(detail?.member_count, 3);
+    assert.deepEqual(detail?.chat_ids, [chatId]);
+    assert.equal(detail?.chats[0]?.is_member, true);
+    assert.equal((await listWorkspaceSummariesFromPostgres(memberId)).length, 1);
+
+    assert.equal(await unlinkChatFromWorkspaceInPostgres(workspaceId, chatId, now), true);
+    assert.equal(await removeWorkspaceMemberInPostgres(workspaceId, adminId, now), 'admin');
+    assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, adminId), null);
+
+    const removedUsers = await deleteWorkspaceInPostgres(workspaceId);
+    assert.deepEqual(new Set(removedUsers), new Set([ownerId, memberId]));
+    const remaining = await pool.query('SELECT id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
+    assert.equal(remaining.rowCount, 0);
+  });
+
+  it('rolls back workspace creation if owner membership cannot be inserted', async () => {
+    await runPendingMigrations();
+    const inviteCode = `ws_rollback_${randomUUID().replace(/-/g, '')}`;
+    await assert.rejects(() => createWorkspaceInPostgres({
+      name: 'Must rollback',
+      description: null,
+      color: '#2563eb',
+      ownerId: 2147483000,
+      inviteCode,
+      now: new Date().toISOString(),
+    }));
+    const result = await pool.query('SELECT id FROM public.workspaces WHERE invite_code = $1', [inviteCode]);
+    assert.equal(result.rowCount, 0);
+  });
+});
