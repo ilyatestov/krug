@@ -1,7 +1,7 @@
 import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, pool } from './index.ts';
 import { DatabasePersistenceError } from './repository.ts';
-import type { ChatTaskRecord } from '../store.ts';
+import { db as memDb, type ChatTaskRecord } from '../store.ts';
 
 export interface ChatTaskWithNames extends ChatTaskRecord {
   created_by_name: string | null;
@@ -104,6 +104,62 @@ export async function isChatTaskAssigneeMemberInPostgres(chatId: number, userId:
   }
 }
 
+let legacySnapshotImportPromise: Promise<void> | null = null;
+
+async function ensureLegacySnapshotTasksImported(): Promise<void> {
+  if (legacySnapshotImportPromise) return legacySnapshotImportPromise;
+  legacySnapshotImportPromise = (async () => {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('LOCK TABLE public.chat_tasks IN SHARE ROW EXCLUSIVE MODE');
+      const marker = await client.query(
+        "SELECT 1 FROM public.schema_migrations WHERE version = 'legacy_chat_tasks_snapshot_import_v1' LIMIT 1"
+      );
+      if (marker.rowCount === 0) {
+        const count = await client.query('SELECT COUNT(*)::int AS count FROM public.chat_tasks');
+        if (Number(count.rows[0]?.count || 0) === 0 && memDb.chatTasks.size > 0) {
+          for (const task of memDb.chatTasks.values()) {
+            await client.query(
+              `INSERT INTO public.chat_tasks
+                (id, chat_id, title, is_done, created_by, assignee_id, due_date,
+                 created_at, updated_at, completed_by, completed_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+               ON CONFLICT (id) DO NOTHING`,
+              [
+                task.id, task.chat_id, task.title, task.is_done, task.created_by, task.assignee_id,
+                task.due_date, task.created_at, task.updated_at, task.completed_by, task.completed_at,
+              ]
+            );
+          }
+          await client.query(
+            `SELECT setval(
+              pg_get_serial_sequence('public.chat_tasks', 'id'),
+              GREATEST(COALESCE((SELECT MAX(id) FROM public.chat_tasks), 0), 1),
+              EXISTS (SELECT 1 FROM public.chat_tasks)
+            )`
+          );
+        }
+        await client.query(
+          "INSERT INTO public.schema_migrations (version, description) VALUES ('legacy_chat_tasks_snapshot_import_v1', 'One-time import of legacy snapshot chat tasks') ON CONFLICT DO NOTHING"
+        );
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw persistenceError(error);
+    } finally {
+      client.release();
+    }
+  })();
+  try {
+    await legacySnapshotImportPromise;
+  } catch (error) {
+    legacySnapshotImportPromise = null;
+    throw error;
+  }
+}
+
 export function isPostgresTaskPersistenceActive(): boolean {
   if (!isDatabaseConfigured() || process.env['KRUG_DISABLE_DB'] === '1') return false;
   if (process.env['KRUG_ENABLE_DB_TESTS'] === '1') return true;
@@ -114,6 +170,7 @@ export async function listChatTasksFromPostgres(chatId: number): Promise<{
   tasks: ChatTaskWithNames[];
   stats: { total: number; done: number; open: number };
 }> {
+  await ensureLegacySnapshotTasksImported();
   try {
     const result = await pool.query(
       `SELECT t.*,
@@ -149,6 +206,7 @@ export async function createChatTaskInPostgres(input: {
   dueDate: string | null;
   now: string;
 }): Promise<ChatTaskRecord> {
+  await ensureLegacySnapshotTasksImported();
   return inTransaction(async (client) => {
     const result = await client.query(
       `INSERT INTO public.chat_tasks
@@ -171,6 +229,7 @@ export async function updateChatTaskInPostgres(input: {
   completedBy?: number | null;
   now: string;
 }): Promise<ChatTaskRecord | null> {
+  await ensureLegacySnapshotTasksImported();
   const values: unknown[] = [];
   const sets: string[] = [];
   const add = (column: string, value: unknown) => {
@@ -201,6 +260,7 @@ export async function updateChatTaskInPostgres(input: {
 }
 
 export async function deleteChatTaskFromPostgres(chatId: number, taskId: number): Promise<boolean> {
+  await ensureLegacySnapshotTasksImported();
   try {
     const result = await pool.query(
       'DELETE FROM public.chat_tasks WHERE id = $1 AND chat_id = $2 RETURNING id',
