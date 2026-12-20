@@ -204,6 +204,7 @@ export interface CreateChatMessageInput {
     allowsMultiple: boolean;
   };
   requireCurrentPostAccess?: boolean;
+  scheduledMessageClaim?: { id: number; token: string };
 }
 
 function normalizeVoiceDurationSec(raw: unknown): number | null {
@@ -341,6 +342,7 @@ export async function createChatMessage(input: CreateChatMessageInput) {
       pollDraft: input.pollDraft,
       notifDrafts,
       requireCurrentPostAccess: input.requireCurrentPostAccess,
+      scheduledMessageClaim: input.scheduledMessageClaim,
     });
     msg = created.message;
   } catch (error) {
