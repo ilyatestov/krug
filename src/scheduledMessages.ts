@@ -74,7 +74,7 @@ function getPendingForUserChat(chatId: number, userId: number): ScheduledMessage
   return out.sort((a, b) => a.send_at.localeCompare(b.send_at));
 }
 
-function canAccessChannelPost(access: {
+export function canAccessChannelPost(access: {
   isActiveUser: boolean;
   isChatMember: boolean;
   chatKind: string | null;
@@ -461,6 +461,11 @@ scheduledMessageRouter.post('/:chat_id/scheduled/:id/send-now', requireUser, asy
   if (isPostgresScheduledPersistenceActive()) {
     let claimed: ScheduledMessageRecord | null = null;
     try {
+      const access = await getScheduledChatPostAccessFromPostgres(chatId, userId);
+      if (!canAccessChannelPost(access)) {
+        res.status(403).json({ detail: 'В канале могут публиковать только администраторы' });
+        return;
+      }
       claimed = await claimScheduledMessageForSendNowFromPostgres(schedId, chatId, userId);
     } catch (err) {
       if (!sendDbError(err, res)) throw err;
