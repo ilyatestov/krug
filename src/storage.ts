@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getDataDir } from './backup.ts';
+import { getDataDir } from './cryptoKeys.ts';
 
 export type StorageDriver = 'memory' | 'fs' | 'object';
 
