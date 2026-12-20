@@ -42,6 +42,7 @@ import { createFeedController } from './feed.js';
 import { createComposerController } from './composer.js';
 import { createChatController } from './chat-header.js';
 import { createAuthController } from './auth-ui.js';
+import { createCallController } from './calls.js';
 import { createRealtimeEventHandler } from './realtime-events.js';
 
 const state = createAppState(window.location.search);
@@ -145,6 +146,7 @@ const realtime = createRealtimeClient({
   onEvent: (evt) => realtimeEvents.handleRealtimeEvent(evt),
   onConnected: () => {
     void offline.flush();
+    if (typeof actions.syncActiveCalls === 'function') void actions.syncActiveCalls();
   },
   onReplayGap: () => {
     void actions.loadChats();
@@ -256,6 +258,14 @@ const auth = createAuthController({
   onSyncToken: syncAndroidToken,
 });
 
+const calls = createCallController({
+  state,
+  dom,
+  api,
+  realtime,
+  showToast,
+});
+
 Object.assign(actions, {
   renderChatList,
   syncSidebarTabs: chatController.syncSidebarTabs,
@@ -289,6 +299,9 @@ Object.assign(actions, {
   clearSession: auth.clearSession,
   renderWorkspaceSelect: () => renderWorkspaceSelect(),
   loadWorkspaces: () => loadWorkspaces(),
+  handleCallEvent: (msg) => calls.handleCallEvent(msg),
+  syncActiveCalls: () => calls.syncActiveCalls(),
+  resetCalls: () => calls.reset(),
 });
 
 function renderWorkspaceSelect() {
@@ -352,6 +365,13 @@ chatController.bindEvents();
 feed.bindEvents();
 composer.bindEvents();
 lightbox.bindEvents();
+
+if (dom.callBtn) {
+  dom.callBtn.addEventListener('click', () => {
+    if (!state.currentChatId) return;
+    void calls.startOrJoinCall(state.currentChatId, 'video');
+  });
+}
 
 if (dom.tasksBtn) {
   dom.tasksBtn.addEventListener('click', () => {

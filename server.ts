@@ -20,6 +20,7 @@ import {
   startAutomaticBackupScheduler,
 } from './src/backup.ts';
 import { cacheStats } from './src/cache.ts';
+import { callsRouter } from './src/calls.ts';
 import { chatRouter, inviteRouter, searchRouter } from './src/chat.ts';
 import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
 import {
@@ -160,6 +161,7 @@ export function createApp() {
       '/files',
       '/push',
       '/workspaces',
+      '/calls',
     ],
     (_req: Request, res: Response, next: NextFunction) => {
       if (!res.getHeader('Cache-Control')) {
@@ -180,6 +182,7 @@ export function createApp() {
   app.use('/webhooks', webhooksRouter);
   app.use('/workspaces', workspacesRouter);
   app.use('/graphql', graphqlRouter);
+  app.use(callsRouter);
   app.use(pushRouter);
   app.use(usersRouter);
 

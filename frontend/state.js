@@ -13,6 +13,8 @@ export function createAppState(searchStr = '') {
     chats: [],
     workspaces: [],
     activeWorkspaceId: null,
+    activeCall: null,
+    incomingCall: null,
     activeFolder: 'all',
     showArchived: 0,
     replyToMsg: null,
@@ -65,8 +67,11 @@ export function getDomRefs(doc = document) {
     attachBtn: $('attachBtn'),
     emojiBtn: $('emojiBtn'),
     pollBtn: $('pollBtn'),
+    callBtn: $('callBtn'),
     tasksBtn: $('tasksBtn'),
     scheduleBtn: $('scheduleBtn'),
+    incomingCallBanner: $('incomingCallBanner'),
+    callOverlay: $('callOverlay'),
     voiceBtn: $('voiceBtn'),
     sendBtn: $('sendBtn'),
     voiceRecordBar: $('voiceRecordBar'),
@@ -179,6 +184,7 @@ export function initStaticIcons(dom) {
   if (dom.attachBtn) setButtonIcon(dom.attachBtn, 'paperclip', '', 18);
   if (dom.emojiBtn) setButtonIcon(dom.emojiBtn, 'smile', '', 18);
   if (dom.pollBtn) setButtonIcon(dom.pollBtn, 'poll', '', 18);
+  if (dom.callBtn) setButtonIcon(dom.callBtn, 'phone', '', 16);
   if (dom.tasksBtn) setButtonIcon(dom.tasksBtn, 'checkSquare', '', 16);
   if (dom.scheduleBtn) setButtonIcon(dom.scheduleBtn, 'clock', '', 16);
   if (dom.voiceBtn) setButtonIcon(dom.voiceBtn, 'mic', '', 18);

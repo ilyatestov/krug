@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v21';
+const CACHE_NAME = 'krug-shell-v22';
 const SHELL_ASSETS = [
   '/',
   '/ui',
@@ -7,6 +7,8 @@ const SHELL_ASSETS = [
   '/api.js',
   '/app.js',
   '/auth-ui.js',
+  '/calls.js',
+  '/calls-ui.js',
   '/chat-header.js',
   '/chat-list.js',
   '/composer.js',

@@ -201,6 +201,10 @@ export function createRealtimeEventHandler({
       ) {
         void state.activeWorkspaceModal.refresh();
       }
+    } else if (typeof msg.event === 'string' && msg.event.startsWith('call_')) {
+      if (typeof actions.handleCallEvent === 'function') {
+        actions.handleCallEvent(msg);
+      }
     } else if (
       (msg.event === 'message_deleted' ||
         msg.event === 'messages_deleted' ||

@@ -3155,7 +3155,152 @@ body.compact-feed .chat-item .avatar {
   padding: 0.35rem 0;
 }
 
+.incoming-call-banner {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  max-width: min(420px, calc(100vw - 24px));
+  padding: 0.75rem 0.9rem;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.incoming-call-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.incoming-call-actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+
+.call-overlay {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 115;
+  width: min(460px, calc(100vw - 24px));
+  max-height: calc(100dvh - 80px);
+}
+
+.call-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 0.8rem;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.call-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.call-title-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.call-status-badge {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.call-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.5rem;
+  max-height: 45dvh;
+  overflow-y: auto;
+}
+
+.call-tile {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  border-radius: var(--radius-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.call-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.call-avatar {
+  width: 52px;
+  height: 52px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+  font-size: 1.25rem;
+}
+
+.call-tile-label {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  max-width: calc(100% - 12px);
+  padding: 0.15rem 0.45rem;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 0.72rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.call-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+}
+
+.call-controls button {
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: 999px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 @media (max-width: 720px) {
+  #callBtn,
   #tasksBtn,
   #scheduleBtn,
   #workspaceManageBtn,
@@ -3169,6 +3314,26 @@ body.compact-feed .chat-item .avatar {
   }
   #workspaceSelect {
     min-height: 44px;
+  }
+  .incoming-call-banner {
+    left: 12px;
+    right: 12px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .incoming-call-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .incoming-call-actions button {
+    min-height: 44px;
+    justify-content: center;
+  }
+  .call-overlay {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
   }
   .thread-composer button[type="submit"],
   #taskSubmitBtn,

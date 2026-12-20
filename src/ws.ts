@@ -14,6 +14,7 @@ import {
 } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { getRedisClient } from './cache.ts';
+import { handleCallWsEvent, removeUserFromAllCalls, type CallWsInboundPayload } from './calls.ts';
 import { syncChatMember, syncMessage } from './db/repository.ts';
 import { isAllowedOrigin, parseAllowedOriginsEnv } from './proxy.ts';
 import {
@@ -817,6 +818,19 @@ export function attachWebSocket(server: HttpServer): void {
           },
           userId
         );
+      } else if (
+        handleCallWsEvent(
+          userId,
+          data as CallWsInboundPayload,
+          (payload) => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify(payload));
+            }
+          },
+          { broadcastChat, sendToUser }
+        )
+      ) {
+        return;
       } else {
         ws.send(JSON.stringify({ event: 'error', detail: `Неизвестное событие: ${data.event}` }));
       }
@@ -885,6 +899,7 @@ export function attachWebSocket(server: HttpServer): void {
         userSockets.delete(ws);
         if (userSockets.size === 0) {
           activeConnections.delete(resolvedUserId);
+          removeUserFromAllCalls(resolvedUserId, { broadcastChat, sendToUser });
           if (!hasAnyUserRealtimeConnection(resolvedUserId)) {
             setPresence(resolvedUserId, false);
           }
