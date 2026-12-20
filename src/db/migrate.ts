@@ -30,9 +30,9 @@ async function tableExists(tableName: string): Promise<boolean> {
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
 
-async function constraintExists(constraintName: string): Promise<boolean> {
+async function constraintExists(constraintName: string, tableName = 'chat_tasks'): Promise<boolean> {
   const res = await db.execute(
-    sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraintName} AND conrelid = 'public.chat_tasks'::regclass LIMIT 1`
+    sql`SELECT 1 FROM pg_constraint WHERE conname = ${constraintName} AND conrelid = to_regclass('public.' || ${tableName}) LIMIT 1`
   );
   return Array.isArray(res.rows) && res.rows.length > 0;
 }
@@ -190,7 +190,64 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_assignee_id_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
       await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_completed_by_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_completed_by_fkey FOREIGN KEY (completed_by) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
     },
-  },
+  },,
+  {
+    version: '0009_workspaces',
+    description: 'Persist workspaces, members, and linked chats in PostgreSQL',
+    checkExists: async () =>
+      (await tableExists('workspaces')) &&
+      (await tableExists('workspace_members')) &&
+      (await tableExists('workspace_chats')) &&
+      (await indexExists('workspaces_invite_code_uidx')) &&
+      (await indexExists('workspace_members_workspace_user_uidx')) &&
+      (await indexExists('workspace_members_user_idx')) &&
+      (await indexExists('workspace_chats_workspace_chat_uidx')) &&
+      (await indexExists('workspace_chats_chat_idx')) &&
+      (await constraintExists('workspace_members_role_check', 'workspace_members')) &&
+      (await constraintExists('workspaces_owner_id_fkey', 'workspaces')) &&
+      (await constraintExists('workspace_members_workspace_id_fkey', 'workspace_members')) &&
+      (await constraintExists('workspace_members_user_id_fkey', 'workspace_members')) &&
+      (await constraintExists('workspace_chats_workspace_id_fkey', 'workspace_chats')) &&
+      (await constraintExists('workspace_chats_chat_id_fkey', 'workspace_chats')),
+    up: async () => {
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.workspaces (
+          id serial PRIMARY KEY,
+          name text NOT NULL,
+          description text,
+          color text NOT NULL,
+          owner_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+          invite_code text NOT NULL,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.workspace_members (
+          workspace_id integer NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+          user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+          role text NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')),
+          joined_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (workspace_id, user_id)
+        )
+      `);
+      await db.execute(sql`
+        CREATE TABLE IF NOT EXISTS public.workspace_chats (
+          workspace_id integer NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+          chat_id integer NOT NULL REFERENCES public.chats(id) ON DELETE CASCADE,
+          added_by integer NOT NULL REFERENCES public.users(id),
+          added_at timestamptz NOT NULL DEFAULT now(),
+          PRIMARY KEY (workspace_id, chat_id)
+        )
+      `);
+      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspaces_invite_code_uidx ON public.workspaces (invite_code)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS workspaces_owner_idx ON public.workspaces (owner_id)`);
+      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspace_members_workspace_user_uidx ON public.workspace_members (workspace_id, user_id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_members_user_idx ON public.workspace_members (user_id)`);
+      await db.execute(sql`CREATE UNIQUE INDEX IF NOT EXISTS workspace_chats_workspace_chat_uidx ON public.workspace_chats (workspace_id, chat_id)`);
+      await db.execute(sql`CREATE INDEX IF NOT EXISTS workspace_chats_chat_idx ON public.workspace_chats (chat_id)`);
+    },
+  }
 ];
 
 let migrationsApplied = false;
