@@ -184,7 +184,11 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql`ALTER TABLE public.chat_tasks ADD COLUMN IF NOT EXISTS completed_at timestamptz`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS chat_tasks_chat_done_id_idx ON public.chat_tasks (chat_id, is_done, id)`);
       await db.execute(sql`CREATE INDEX IF NOT EXISTS chat_tasks_assignee_due_idx ON public.chat_tasks (assignee_id, due_date)`);
-      await db.execute(sql`DO $ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_is_done_check') THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_is_done_check CHECK (is_done IN (0, 1)); END IF; END $`);
+      await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_is_done_check' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_is_done_check CHECK (is_done IN (0, 1)); END IF; END $krug$`);
+      await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_chat_id_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_chat_id_fkey FOREIGN KEY (chat_id) REFERENCES public.chats(id) ON DELETE CASCADE; END IF; END $krug$`);
+      await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_created_by_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id); END IF; END $krug$`);
+      await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_assignee_id_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_assignee_id_fkey FOREIGN KEY (assignee_id) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
+      await db.execute(sql`DO $krug$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'chat_tasks_completed_by_fkey' AND conrelid = 'public.chat_tasks'::regclass) THEN ALTER TABLE public.chat_tasks ADD CONSTRAINT chat_tasks_completed_by_fkey FOREIGN KEY (completed_by) REFERENCES public.users(id) ON DELETE SET NULL; END IF; END $krug$`);
     },
   },
 ];
