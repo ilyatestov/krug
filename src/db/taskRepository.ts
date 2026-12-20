@@ -272,3 +272,17 @@ export async function deleteChatTaskFromPostgres(chatId: number, taskId: number)
     throw persistenceError(error);
   }
 }
+
+
+export async function exportChatTasksSnapshotFromPostgres(): Promise<Array<[number, ChatTaskRecord]>> {
+  await ensureLegacySnapshotTasksImported();
+  try {
+    const result = await pool.query('SELECT * FROM public.chat_tasks ORDER BY id ASC');
+    return result.rows.map((row) => {
+      const task = mapTask(row);
+      return [task.id, task];
+    });
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
