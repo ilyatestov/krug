@@ -225,9 +225,12 @@ export interface ScheduledMessageRecord {
   body: string;
   reply_to: number | null;
   send_at: string;
-  status: 'pending' | 'sent' | 'failed';
+  status: 'pending' | 'processing' | 'sent' | 'failed';
   error: string | null;
   sent_message_id: number | null;
+  claim_token?: string | null;
+  lease_until?: string | null;
+  attempts?: number;
   created_at: string;
   updated_at: string;
 }
