@@ -347,14 +347,17 @@ workspacesRouter.post('/join', requireUser, async (req: AuthenticatedRequest, re
   }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
-      const wsId = await joinWorkspaceByInviteInPostgres(code, userId, nowIso());
-      if (!wsId) {
+      const joined = await joinWorkspaceByInviteInPostgres(code, userId, nowIso());
+      if (!joined) {
         res.status(404).json({ detail: 'Рабочее пространство не найдено' });
         return;
       }
-      const members = await getWorkspaceMemberIdsFromPostgres(wsId);
-      broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'member_joined' }, members);
-      logAction(userId, 'workspace_joined', `workspace_id=${wsId}`, getClientIp(req));
+      const wsId = joined.workspaceId;
+      if (joined.joined) {
+        const members = await getWorkspaceMemberIdsFromPostgres(wsId);
+        broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'member_joined' }, members);
+        logAction(userId, 'workspace_joined', `workspace_id=${wsId}`, getClientIp(req));
+      }
       await respondWithWorkspaceDbDetail(wsId, userId, res);
     } catch (error) {
       sendWorkspaceDbError(error, res);
