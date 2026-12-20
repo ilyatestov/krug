@@ -361,7 +361,7 @@ export const workspaces = pgTable(
     description: text('description'),
     color: text('color').notNull(),
     ownerId: integer('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
-    inviteCode: text('invite_code').notNull().unique(),
+    inviteCode: text('invite_code').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
