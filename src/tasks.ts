@@ -175,9 +175,20 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
   const rawAssignee = req.body?.assignee_id !== undefined && req.body?.assignee_id !== '' && req.body?.assignee_id !== null
     ? Number(req.body.assignee_id)
     : null;
-  if (rawAssignee !== null && (!Number.isInteger(rawAssignee) || rawAssignee <= 0 || !(await isTaskAssigneeMember(chatId, rawAssignee, access.dbMode)))) {
-    res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
-    return;
+  if (rawAssignee !== null) {
+    if (!Number.isInteger(rawAssignee) || rawAssignee <= 0) {
+      res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+      return;
+    }
+    try {
+      if (!(await isTaskAssigneeMember(chatId, rawAssignee, access.dbMode))) {
+        res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+        return;
+      }
+    } catch (error) {
+      if (!sendPersistenceError(error, res)) throw error;
+      return;
+    }
   }
 
   const rawDue = req.body?.due_date;
@@ -264,9 +275,20 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
   let nextAssignee: number | null | undefined;
   if (req.body?.assignee_id !== undefined) {
     nextAssignee = req.body.assignee_id !== '' && req.body.assignee_id !== null ? Number(req.body.assignee_id) : null;
-    if (nextAssignee !== null && (!Number.isInteger(nextAssignee) || nextAssignee <= 0 || !(await isTaskAssigneeMember(chatId, nextAssignee, dbMode)))) {
-      res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
-      return;
+    if (nextAssignee !== null) {
+      if (!Number.isInteger(nextAssignee) || nextAssignee <= 0) {
+        res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+        return;
+      }
+      try {
+        if (!(await isTaskAssigneeMember(chatId, nextAssignee, dbMode))) {
+          res.status(400).json({ detail: 'Исполнитель должен быть участником чата' });
+          return;
+        }
+      } catch (error) {
+        if (!sendPersistenceError(error, res)) throw error;
+        return;
+      }
     }
   }
 
