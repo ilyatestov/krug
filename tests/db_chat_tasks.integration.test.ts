@@ -10,7 +10,7 @@ import {
   updateChatTaskInPostgres,
 } from '../src/db/taskRepository.ts';
 
-const enabled = process.env['KRUG_ENABLE_DB_TESTS'] === '1' && isDatabaseConfigured();
+const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
 const createdChatIds: number[] = [];
 const createdUserIds: number[] = [];
 
