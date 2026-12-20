@@ -39,7 +39,7 @@ Use cascading deletes for workspace-owned memberships and chat links. Do not cas
 4. [x] Refactor workspace routes and serialization to load membership/chat relationships from the repository. Access-control decisions in DB mode use PostgreSQL membership and user-role records.
 5. Keep in-memory behavior only as an explicit no-PostgreSQL development/test fallback. Do not silently fall back to memory after a PostgreSQL write failure.
 6. [x] Import legacy task and workspace snapshot records once when the corresponding PostgreSQL tables are empty, without overwriting an existing DB dataset. [x] Async backup export reads current DB-backed tasks and workspaces instead of stale in-memory maps. [ ] Restore snapshots into PostgreSQL transactionally; PostgreSQL remains the source of truth when enabled.
-7. [x] Add an opt-in PostgreSQL integration test for concurrent task creation, list/stat aggregation, updates, deletes, and chat-delete cascade. [ ] Extend it to rollback, restart recovery, and two application instances observing each other's changes.
+7. [x] Add PostgreSQL integration tests for concurrent task creation, list/stat aggregation, updates, deletes, chat-delete cascade, workspace transactions, invite joins, member roles, chat links, rollback, and snapshot export. CI provisions a disposable PostgreSQL service and runs these suites. [ ] Extend tests to restart recovery and two application instances observing each other's changes.
 
 ## Acceptance criteria
 
