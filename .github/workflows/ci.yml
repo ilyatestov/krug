@@ -92,7 +92,8 @@ jobs:
             tests/db_chat_tasks.integration.test.ts \
             tests/db_workspaces.integration.test.ts \
             tests/db_scheduled_messages.integration.test.ts \
-            tests/db_backup_restore.integration.test.ts; do
+            tests/db_backup_restore.integration.test.ts \
+            tests/db_file_rotation.integration.test.ts; do
             echo "=== Running $suite ==="
             output=$(node --test --test-reporter=tap "$suite")
             echo "$output"

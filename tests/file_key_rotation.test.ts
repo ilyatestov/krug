@@ -106,8 +106,13 @@ describe('file encryption key rotation with immutable object keys', () => {
   it('keeps both object versions readable when COMMIT succeeds but its acknowledgement is lost', async () => {
     const committed: { current: FileRecord | null } = { current: null };
     const tx = {
-      async upsertFile(candidate: FileRecord, storageKey: string | null) {
+      async updateFileIfUnchanged(
+        candidate: FileRecord,
+        _expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
+        storageKey: string | null
+      ) {
         committed.current = { ...candidate, storage_key: storageKey };
+        return true;
       },
     };
     setDbBackendForTests({
@@ -137,13 +142,35 @@ describe('file encryption key rotation with immutable object keys', () => {
 
   it('uses independent immutable objects for concurrent rotations', async () => {
     const candidates: FileRecord[] = [];
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let active = {
+      storageKey: file.storage_key,
+      keyId: file.key_id,
+      ivB64: file.iv.toString('base64'),
+      authTagB64: file.auth_tag.toString('base64'),
+      checksum: file.checksum,
+    };
     const tx = {
-      async upsertFile(candidate: FileRecord, storageKey: string | null) {
+      async updateFileIfUnchanged(
+        candidate: FileRecord,
+        expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
+        storageKey: string | null
+      ) {
+        if (
+          active.storageKey !== expected.storageKey ||
+          active.keyId !== expected.keyId ||
+          active.ivB64 !== expected.ivB64 ||
+          active.authTagB64 !== expected.authTagB64 ||
+          active.checksum !== expected.checksum
+        ) return false;
+        active = {
+          storageKey,
+          keyId: candidate.key_id,
+          ivB64: candidate.iv.toString('base64'),
+          authTagB64: candidate.auth_tag.toString('base64'),
+          checksum: candidate.checksum,
+        };
         candidates.push({ ...candidate, storage_key: storageKey });
-        if (candidates.length === 2) release();
-        await barrier;
+        return true;
       },
     };
     setDbBackendForTests({
@@ -160,19 +187,17 @@ describe('file encryption key rotation with immutable object keys', () => {
       rotateFileEncryptionKeys('v3'),
     ]);
 
-    assert.equal(candidates.length, 2);
+    assert.equal(candidates.length, 1, 'only one concurrent rotation may win the source-version compare-and-swap');
     assert.ok(candidates[0].storage_key);
-    assert.ok(candidates[1].storage_key);
-    assert.notEqual(candidates[0].storage_key, candidates[1].storage_key);
     assert.deepEqual(await getEncryptedObject(originalStorageKey), originalCiphertext);
+    assert.equal(fs.readdirSync(storageDir).length, 2, 'the losing candidate object must be removed');
 
-    for (const candidate of candidates) {
-      const object = await getEncryptedObject(candidate.storage_key!);
-      assert.ok(object);
-      assert.deepEqual(
-        decryptBuffer(object!, candidate.iv, candidate.auth_tag, candidate.key_id),
-        plaintext
-      );
-    }
+    const candidate = candidates[0];
+    const object = await getEncryptedObject(candidate.storage_key!);
+    assert.ok(object);
+    assert.deepEqual(
+      decryptBuffer(object!, candidate.iv, candidate.auth_tag, candidate.key_id),
+      plaintext
+    );
   });
 });
