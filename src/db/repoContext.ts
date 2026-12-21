@@ -391,8 +391,8 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
           authTagB64: file.auth_tag.toString('base64'),
           checksum: file.checksum,
           scanStatus: file.scan_status,
-          storageKey: storageKey || null,
-          dataB64: storageKey ? null : file.data.toString('base64'),
+          storageKey: storageKey ?? file.storage_key ?? null,
+          dataB64: (storageKey ?? file.storage_key) ? null : file.data.toString('base64'),
           createdAt: new Date(file.created_at),
           expiresAt: file.expires_at ? new Date(file.expires_at) : null,
         })
@@ -403,8 +403,8 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
             keyId: file.key_id || 'v1',
             ivB64: file.iv.toString('base64'),
             authTagB64: file.auth_tag.toString('base64'),
-            storageKey: storageKey || null,
-            dataB64: storageKey ? null : file.data.toString('base64'),
+            storageKey: storageKey ?? file.storage_key ?? null,
+            dataB64: (storageKey ?? file.storage_key) ? null : file.data.toString('base64'),
           },
         });
     },

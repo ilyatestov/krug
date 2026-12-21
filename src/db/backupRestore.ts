@@ -327,7 +327,7 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
       validFileIds.add(f.id);
       const chatId = f.chat_id !== null && validChatIds.has(f.chat_id) ? f.chat_id : null;
       const storageKey = state.externalStorageFileIds.includes(f.id)
-        ? `file_${f.id}_${f.checksum.slice(0, 12)}.enc`
+        ? (f.storage_key || `file_${f.id}_${f.checksum.slice(0, 12)}.enc`)
         : null;
       await client.query(
         `INSERT INTO public.files (

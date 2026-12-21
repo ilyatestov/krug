@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { getEncryptedObject } from './storage.ts';
+import { getEncryptedObject, resolveStorageObjectPath } from './storage.ts';
 import {
   getBackupDir,
   getDataDir,
@@ -78,7 +78,6 @@ export type {
 export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
   const includeExternalFileData = options?.includeExternalFileData !== false;
   const files: Array<[number, SerializedFileRecord]> = [];
-  const storageDir = resolveConfiguredPath(process.env['KRUG_STORAGE_DIR'], path.join(getDataDir(), 'objects'));
 
   for (const [id, f] of db.files.entries()) {
     const { iv, auth_tag, data, ...rest } = f;
@@ -89,8 +88,13 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
         if (!f.checksum) {
           throw new Error(`Невозможно включить содержимое файла ${id}: отсутствует checksum`);
         }
-        const objPath = path.join(storageDir, `file_${id}_${f.checksum.slice(0, 12)}.enc`);
+        const legacyStorageKey = `file_${id}_${f.checksum.slice(0, 12)}.enc`;
+        const storageKey = f.storage_key || legacyStorageKey;
         try {
+          let objPath = resolveStorageObjectPath(storageKey);
+          if (!fs.existsSync(objPath) && storageKey !== legacyStorageKey) {
+            objPath = resolveStorageObjectPath(legacyStorageKey);
+          }
           if (!fs.existsSync(objPath)) {
             throw new Error('объект не найден в файловом хранилище');
           }
@@ -134,9 +138,11 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
         if (!f.checksum) {
           throw new Error(`Невозможно включить содержимое файла ${id}: отсутствует checksum`);
         }
-        const storageKey = `file_${id}_${f.checksum.slice(0, 12)}.enc`;
+        const legacyStorageKey = `file_${id}_${f.checksum.slice(0, 12)}.enc`;
+        const storageKey = f.storage_key || legacyStorageKey;
         try {
-          const stored = await getEncryptedObject(storageKey);
+          const stored = await getEncryptedObject(storageKey) ||
+            (storageKey !== legacyStorageKey ? await getEncryptedObject(legacyStorageKey) : null);
           if (!stored || stored.length === 0) {
             throw new Error('объект не найден во внешнем хранилище');
           }
