@@ -142,24 +142,27 @@ describe('file encryption key rotation with immutable object keys', () => {
       keyId: file.key_id,
       ivB64: file.iv.toString('base64'),
       authTagB64: file.auth_tag.toString('base64'),
+      checksum: file.checksum,
     };
     const tx = {
       async updateFileIfUnchanged(
         candidate: FileRecord,
-        expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+        expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
         storageKey: string | null
       ) {
         if (
           active.storageKey !== expected.storageKey ||
           active.keyId !== expected.keyId ||
           active.ivB64 !== expected.ivB64 ||
-          active.authTagB64 !== expected.authTagB64
+          active.authTagB64 !== expected.authTagB64 ||
+          active.checksum !== expected.checksum
         ) return false;
         active = {
           storageKey,
           keyId: candidate.key_id,
           ivB64: candidate.iv.toString('base64'),
           authTagB64: candidate.auth_tag.toString('base64'),
+          checksum: candidate.checksum,
         };
         candidates.push({ ...candidate, storage_key: storageKey });
         return true;
