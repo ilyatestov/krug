@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileInDb, persistFileAsync } from './db/repository.ts';
+import { allocateFileIdAsync, DatabasePersistenceError, deleteFileInDb, persistFileAsync } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
@@ -476,9 +476,10 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
         try {
           await putEncryptedObject(storageKey, previousEncryptedData);
         } catch (rollbackError) {
-          throw new AggregateError(
-            [error, rollbackError],
-            `Не удалось сохранить метаданные ротации файла ${id} и восстановить исходный зашифрованный объект`
+          throw new DatabasePersistenceError(
+            `Не удалось сохранить метаданные ротации файла ${id} и восстановить исходный зашифрованный объект`,
+            503,
+            { cause: new AggregateError([error, rollbackError]) }
           );
         }
       }
