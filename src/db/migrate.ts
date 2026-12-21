@@ -300,7 +300,7 @@ const MIGRATIONS: MigrationDef[] = [
   },
 
   {
-    version: '0012_organizations',
+    version: '0013_organizations',
     description: 'Persist organizations, memberships, workspace links, and tenant audit events',
     checkExists: async () =>
       (await tableExists('organizations')) &&
