@@ -1,0 +1,119 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { after, describe, it } from 'node:test';
+import { isDatabaseConfigured, pool } from '../src/db/index.ts';
+import { runPendingMigrations } from '../src/db/migrate.ts';
+import { persistFileRotationAsync } from '../src/db/repository.ts';
+import type { FileRecord } from '../src/store.ts';
+
+const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
+
+describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => {
+  const previousDbTests = process.env['KRUG_ENABLE_DB_TESTS'];
+  let userId: number | null = null;
+  let fileId: number | null = null;
+
+  after(async () => {
+    if (fileId !== null) await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
+    if (userId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
+    if (previousDbTests === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
+    else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTests;
+    await pool.end();
+  });
+
+  it('allows exactly one of two concurrent rotations from the same source version', async () => {
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    await runPendingMigrations();
+
+    const suffix = randomUUID().replace(/-/g, '');
+    const userResult = await pool.query(
+      'INSERT INTO public.users (username, password_hash, salt) VALUES ($1, $2, $3) RETURNING id',
+      [`rotation_cas_${suffix}`, 'integration-test-hash', 'integration-test-salt']
+    );
+    userId = Number(userResult.rows[0].id);
+
+    const now = new Date().toISOString();
+    const initialIv = Buffer.alloc(12, 1);
+    const initialTag = Buffer.alloc(16, 1);
+    const fileResult = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, $3, $4, $5, false, true, 'v1', $6, $7, $8, 'clean', NULL, NULL, $9)
+       RETURNING id`,
+      [
+        userId,
+        'rotation-cas.txt',
+        'text/plain',
+        32,
+        32,
+        initialIv.toString('base64'),
+        initialTag.toString('base64'),
+        'a'.repeat(64),
+        now,
+      ]
+    );
+    fileId = Number(fileResult.rows[0].id);
+
+    const source: FileRecord = {
+      id: fileId,
+      uploader_id: userId,
+      chat_id: null,
+      filename: 'rotation-cas.txt',
+      mime_type: 'text/plain',
+      size: 32,
+      stored_size: 32,
+      compressed: false,
+      encrypted: true,
+      key_id: 'v1',
+      storage_key: null,
+      iv: initialIv,
+      auth_tag: initialTag,
+      checksum: 'a'.repeat(64),
+      scan_status: 'clean',
+      data: Buffer.alloc(0),
+      created_at: now,
+      expires_at: null,
+    };
+    const expected = {
+      storageKey: null,
+      keyId: 'v1',
+      ivB64: initialIv.toString('base64'),
+      authTagB64: initialTag.toString('base64'),
+    };
+    const candidateV2: FileRecord = {
+      ...source,
+      key_id: 'v2',
+      storage_key: 'rotation-v2-immutable.enc',
+      iv: Buffer.alloc(12, 2),
+      auth_tag: Buffer.alloc(16, 2),
+      stored_size: 48,
+    };
+    const candidateV3: FileRecord = {
+      ...source,
+      key_id: 'v3',
+      storage_key: 'rotation-v3-immutable.enc',
+      iv: Buffer.alloc(12, 3),
+      auth_tag: Buffer.alloc(16, 3),
+      stored_size: 56,
+    };
+
+    const results = await Promise.all([
+      persistFileRotationAsync(candidateV2, expected, candidateV2.storage_key!),
+      persistFileRotationAsync(candidateV3, expected, candidateV3.storage_key!),
+    ]);
+    assert.equal(results.filter(Boolean).length, 1, 'one compare-and-swap must win and the stale writer must lose');
+
+    const persisted = await pool.query(
+      'SELECT key_id, storage_key, iv_b64, auth_tag_b64 FROM public.files WHERE id = $1',
+      [fileId]
+    );
+    const row = persisted.rows[0];
+    assert.ok(row);
+    const winner = results[0] ? candidateV2 : candidateV3;
+    assert.equal(row.key_id, winner.key_id);
+    assert.equal(row.storage_key, winner.storage_key);
+    assert.equal(row.iv_b64, winner.iv.toString('base64'));
+    assert.equal(row.auth_tag_b64, winner.auth_tag.toString('base64'));
+  });
+});
