@@ -96,6 +96,13 @@ describe('file encryption key rotation with immutable object keys', () => {
     assert.deepEqual(decryptBuffer(stored!, file.iv, file.auth_tag, file.key_id), plaintext);
   });
 
+  it('deletes the object when the database row was already deleted by the caller', async () => {
+    const { removeFileRecord } = await import('../src/fileService.ts');
+    assert.ok(await getEncryptedObject(originalStorageKey));
+    removeFileRecord(file.id, file, true);
+    assert.equal(await getEncryptedObject(originalStorageKey), null);
+  });
+
   it('keeps both object versions readable when COMMIT succeeds but its acknowledgement is lost', async () => {
     const committed: { current: FileRecord | null } = { current: null };
     const tx = {
