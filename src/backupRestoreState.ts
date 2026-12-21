@@ -415,8 +415,10 @@ export function restoreStoreSnapshot(raw: unknown): {
     if (getStorageDriver() !== 'fs') {
       throw new Error('Синхронное восстановление не может проверить внешнее хранилище; используйте асинхронное восстановление');
     }
-    const storageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
-    const stream = getEncryptedObjectReadStream(storageKey);
+    const legacyStorageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
+    const storageKey = file.storage_key || legacyStorageKey;
+    const stream = getEncryptedObjectReadStream(storageKey) ||
+      (storageKey !== legacyStorageKey ? getEncryptedObjectReadStream(legacyStorageKey) : null);
     if (!stream) {
       throw new Error(`Внешнее содержимое файла ${fileId} недоступно; восстановление отменено до изменения данных`);
     }
@@ -437,9 +439,11 @@ export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
     if (!file) {
       throw new Error(`Файл ${fileId} отсутствует в подготовленном состоянии восстановления`);
     }
-    const storageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
+    const legacyStorageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
+    const storageKey = file.storage_key || legacyStorageKey;
     try {
-      const stored = await getEncryptedObject(storageKey);
+      const stored = await getEncryptedObject(storageKey) ||
+        (storageKey !== legacyStorageKey ? await getEncryptedObject(legacyStorageKey) : null);
       if (!stored || stored.length === 0) {
         throw new Error('объект не найден или пуст');
       }
