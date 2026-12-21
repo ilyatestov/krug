@@ -13,6 +13,7 @@ import {
   isPostgresTaskPersistenceActive,
   listChatTasksFromPostgres,
   updateChatTaskInPostgres,
+  TaskRepositoryActionError,
 } from './db/taskRepository.ts';
 import { db, isChatMember, nowIso, type ChatTaskRecord } from './store.ts';
 import { broadcastChat } from './ws.ts';
@@ -54,6 +55,12 @@ function getChatTaskList(chatId: number) {
     tasks: raw.map(enrichTask),
     stats: { total: raw.length, done, open: raw.length - done },
   };
+}
+
+function sendTaskActionError(error: unknown, res: Response): boolean {
+  if (!(error instanceof TaskRepositoryActionError)) return false;
+  res.status(error.statusCode).json({ detail: error.message });
+  return true;
 }
 
 function sendPersistenceError(error: unknown, res: Response): boolean {
@@ -139,7 +146,7 @@ tasksRouter.get('/:chat_id/tasks', requireUser, async (req: AuthenticatedRequest
     }
     res.json(getChatTaskList(chatId));
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });
 
@@ -235,7 +242,7 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
     logAction(userId, 'task_created', `chat_id=${chatId} task_id=${id}`, getClientIp(req));
     res.json({ task: enrichTask(task), stats: summary.stats });
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });
 
@@ -314,7 +321,7 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
   try {
     if (dbMode) {
       const updated = await updateChatTaskInPostgres({
-        chatId, taskId, title: nextTitle, assigneeId: nextAssignee, dueDate: nextDueDate,
+        chatId, taskId, actorUserId: userId, title: nextTitle, assigneeId: nextAssignee, dueDate: nextDueDate,
         isDone: nextDone, completedBy: userId, now,
       });
       if (!updated) {
@@ -346,7 +353,7 @@ tasksRouter.put('/:chat_id/tasks/:task_id', requireUser, async (req: Authenticat
     schedulePersistenceFlush();
     res.json({ task: enrichTask(task), stats: summary.stats });
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });
 
@@ -387,7 +394,7 @@ tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: Authenti
 
   try {
     if (dbMode) {
-      const deleted = await deleteChatTaskFromPostgres(chatId, taskId);
+      const deleted = await deleteChatTaskFromPostgres(chatId, taskId, userId);
       if (!deleted) {
         res.status(404).json({ detail: 'Задача не найдена' });
         return;
@@ -407,6 +414,6 @@ tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: Authenti
     logAction(userId, 'task_deleted', `chat_id=${chatId} task_id=${taskId}`, getClientIp(req));
     res.json({ message: 'Задача удалена', stats: summary.stats });
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });

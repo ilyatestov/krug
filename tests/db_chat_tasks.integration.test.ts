@@ -6,6 +6,7 @@ import { runPendingMigrations } from '../src/db/migrate.ts';
 import {
   createChatTaskInPostgres,
   deleteChatTaskFromPostgres,
+  TaskRepositoryActionError,
   exportChatTasksSnapshotFromPostgres,
   listChatTasksFromPostgres,
   updateChatTaskInPostgres,
@@ -43,8 +44,26 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     );
     const chatId = Number(chat.rows[0].id);
     createdChatIds.push(chatId);
+    await pool.query(
+      'INSERT INTO public.chat_members (chat_id, user_id) VALUES ($1, $2)',
+      [chatId, userId]
+    );
+
+    const outsider = await pool.query(
+      'INSERT INTO public.users (username, password_hash, salt) VALUES ($1, $2, $3) RETURNING id',
+      [`task_outsider_${suffix}`, 'integration-test-hash', 'integration-test-salt']
+    );
+    const outsiderId = Number(outsider.rows[0].id);
+    createdUserIds.push(outsiderId);
 
     const now = new Date().toISOString();
+    await assert.rejects(
+      createChatTaskInPostgres({
+        chatId, title: 'Invalid assignee', createdBy: userId, assigneeId: outsiderId, dueDate: null, now,
+      }),
+      (error: unknown) => error instanceof TaskRepositoryActionError && error.statusCode === 400
+    );
+
     const [first, second] = await Promise.all([
       createChatTaskInPostgres({
         chatId, title: 'Concurrent A', createdBy: userId, assigneeId: null, dueDate: '2028-02-29', now,
@@ -63,7 +82,7 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     assert.deepEqual(new Set(backupTasks.filter(([id]) => id === first.id || id === second.id).map(([id]) => id)), new Set([first.id, second.id]));
 
     const updated = await updateChatTaskInPostgres({
-      chatId, taskId: first.id, title: 'Updated task', isDone: 1, completedBy: userId, now,
+      chatId, taskId: first.id, actorUserId: userId, title: 'Updated task', isDone: 1, completedBy: userId, now,
     });
     assert.equal(updated?.title, 'Updated task');
     assert.equal(updated?.is_done, 1);
@@ -73,8 +92,43 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     assert.equal(listing.stats.done, 1);
     assert.equal(listing.stats.open, 1);
 
-    assert.equal(await deleteChatTaskFromPostgres(chatId, second.id), true);
-    assert.equal(await deleteChatTaskFromPostgres(chatId, second.id), false);
+    assert.equal(await deleteChatTaskFromPostgres(chatId, second.id, userId), true);
+    assert.equal(await deleteChatTaskFromPostgres(chatId, second.id, userId), false);
+
+    // Authorization is rechecked while holding the membership row lock, not only in the route preflight.
+    const channel = await pool.query(
+      "INSERT INTO public.chats (created_by, title, kind) VALUES ($1, $2, 'channel') RETURNING id",
+      [userId, 'Task channel authorization test']
+    );
+    const channelId = Number(channel.rows[0].id);
+    createdChatIds.push(channelId);
+    await pool.query('INSERT INTO public.chat_members (chat_id, user_id) VALUES ($1, $2)', [channelId, userId]);
+    await assert.rejects(
+      createChatTaskInPostgres({ chatId: channelId, title: 'Member cannot create', createdBy: userId, assigneeId: null, dueDate: null, now }),
+      (error: unknown) => error instanceof TaskRepositoryActionError && error.statusCode === 403
+    );
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+      [channelId, userId]
+    );
+    const channelTask = await createChatTaskInPostgres({
+      chatId: channelId, title: 'Owner can create', createdBy: userId, assigneeId: null, dueDate: null, now,
+    });
+    assert.equal(channelTask.chat_id, channelId);
+
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, userId]);
+    await assert.rejects(
+      updateChatTaskInPostgres({ chatId, taskId: first.id, actorUserId: userId, title: 'Must not update', now }),
+      (error: unknown) => error instanceof TaskRepositoryActionError && error.statusCode === 403
+    );
+    await assert.rejects(
+      deleteChatTaskFromPostgres(chatId, first.id, userId),
+      (error: unknown) => error instanceof TaskRepositoryActionError && error.statusCode === 403
+    );
+    await assert.rejects(
+      createChatTaskInPostgres({ chatId, title: 'Must not create', createdBy: userId, assigneeId: null, dueDate: null, now }),
+      (error: unknown) => error instanceof TaskRepositoryActionError && error.statusCode === 403
+    );
 
     const cascadeChat = await pool.query(
       'INSERT INTO public.chats (created_by, title) VALUES ($1, $2) RETURNING id',
@@ -82,6 +136,7 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     );
     const cascadeChatId = Number(cascadeChat.rows[0].id);
     createdChatIds.push(cascadeChatId);
+    await pool.query('INSERT INTO public.chat_members (chat_id, user_id) VALUES ($1, $2)', [cascadeChatId, userId]);
     const cascadeTask = await createChatTaskInPostgres({
       chatId: cascadeChatId, title: 'Cascade me', createdBy: userId, assigneeId: null, dueDate: null, now,
     });

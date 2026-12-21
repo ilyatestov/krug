@@ -45,9 +45,72 @@ async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promi
     return result;
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof TaskRepositoryActionError) throw error;
     throw persistenceError(error);
   } finally {
     client?.release();
+  }
+}
+
+export class TaskRepositoryActionError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'TaskRepositoryActionError';
+    this.statusCode = statusCode;
+  }
+}
+
+interface LockedTaskActorAccess {
+  chatKind: string;
+  memberRole: string | null;
+  userRole: string;
+  isMember: boolean;
+}
+
+async function lockTaskActorAccess(
+  client: PoolClient,
+  chatId: number,
+  userId: number
+): Promise<LockedTaskActorAccess> {
+  const userResult = await client.query(
+    'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+    [userId]
+  );
+  const user = userResult.rows[0];
+  if (!user || Number(user.is_active) === 0) {
+    throw new TaskRepositoryActionError('Доступ запрещен', 403);
+  }
+
+  const chatResult = await client.query(
+    'SELECT kind FROM public.chats WHERE id = $1 FOR SHARE',
+    [chatId]
+  );
+  const chat = chatResult.rows[0];
+  if (!chat) throw new TaskRepositoryActionError('Чат не найден', 404);
+
+  const memberResult = await client.query(
+    'SELECT role FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR SHARE',
+    [chatId, userId]
+  );
+  const memberRole = memberResult.rows[0]?.role == null ? null : String(memberResult.rows[0].role);
+  const userRole = String(user.role);
+  const isSystemAdmin = userRole === 'admin';
+  if (memberRole === null && !isSystemAdmin) {
+    throw new TaskRepositoryActionError('Доступ запрещен', 403);
+  }
+
+  return { chatKind: String(chat.kind), memberRole, userRole, isMember: memberRole !== null };
+}
+
+async function lockTaskAssigneeMembership(client: PoolClient, chatId: number, assigneeId: number): Promise<void> {
+  const result = await client.query(
+    'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR SHARE',
+    [chatId, assigneeId]
+  );
+  if (result.rowCount !== 1) {
+    throw new TaskRepositoryActionError('Исполнитель должен быть участником чата', 400);
   }
 }
 
@@ -209,6 +272,14 @@ export async function createChatTaskInPostgres(input: {
 }): Promise<ChatTaskRecord> {
   await ensureLegacySnapshotTasksImported();
   return inTransaction(async (client) => {
+    const access = await lockTaskActorAccess(client, input.chatId, input.createdBy);
+    if (access.chatKind === 'channel' &&
+        access.memberRole !== 'owner' && access.memberRole !== 'admin' && access.userRole !== 'admin') {
+      throw new TaskRepositoryActionError('В канале задачи могут создавать только администраторы', 403);
+    }
+    if (input.assigneeId !== null) {
+      await lockTaskAssigneeMembership(client, input.chatId, input.assigneeId);
+    }
     const result = await client.query(
       `INSERT INTO public.chat_tasks
         (chat_id, title, is_done, created_by, assignee_id, due_date, created_at, updated_at)
@@ -223,6 +294,7 @@ export async function createChatTaskInPostgres(input: {
 export async function updateChatTaskInPostgres(input: {
   chatId: number;
   taskId: number;
+  actorUserId: number;
   title?: string;
   assigneeId?: number | null;
   dueDate?: string | null;
@@ -230,7 +302,6 @@ export async function updateChatTaskInPostgres(input: {
   completedBy?: number | null;
   now: string;
 }): Promise<ChatTaskRecord | null> {
-  await ensureLegacySnapshotTasksImported();
   const values: unknown[] = [];
   const sets: string[] = [];
   const add = (column: string, value: unknown) => {
@@ -247,30 +318,47 @@ export async function updateChatTaskInPostgres(input: {
   }
   add('updated_at', input.now);
   values.push(input.taskId, input.chatId);
-  try {
-    const result = await pool.query(
+  await ensureLegacySnapshotTasksImported();
+  return inTransaction(async (client) => {
+    await lockTaskActorAccess(client, input.chatId, input.actorUserId);
+    if (input.assigneeId !== undefined && input.assigneeId !== null) {
+      await lockTaskAssigneeMembership(client, input.chatId, input.assigneeId);
+    }
+    const result = await client.query(
       `UPDATE public.chat_tasks SET ${sets.join(', ')}
        WHERE id = $${values.length - 1} AND chat_id = $${values.length}
        RETURNING *`,
       values
     );
     return result.rows[0] ? mapTask(result.rows[0]) : null;
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
-export async function deleteChatTaskFromPostgres(chatId: number, taskId: number): Promise<boolean> {
+export async function deleteChatTaskFromPostgres(chatId: number, taskId: number, actorUserId: number): Promise<boolean> {
   await ensureLegacySnapshotTasksImported();
-  try {
-    const result = await pool.query(
+  return inTransaction(async (client) => {
+    const access = await lockTaskActorAccess(client, chatId, actorUserId);
+    const taskResult = await client.query(
+      'SELECT created_by FROM public.chat_tasks WHERE id = $1 AND chat_id = $2 FOR UPDATE',
+      [taskId, chatId]
+    );
+    const task = taskResult.rows[0];
+    if (!task) return false;
+    const canDelete =
+      Number(task.created_by) === actorUserId ||
+      access.memberRole === 'owner' ||
+      access.memberRole === 'admin' ||
+      access.userRole === 'admin' ||
+      access.userRole === 'moderator';
+    if (!canDelete) {
+      throw new TaskRepositoryActionError('Нет прав на удаление задачи', 403);
+    }
+    const result = await client.query(
       'DELETE FROM public.chat_tasks WHERE id = $1 AND chat_id = $2 RETURNING id',
       [taskId, chatId]
     );
     return result.rowCount === 1;
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
 
