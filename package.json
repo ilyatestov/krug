@@ -37,7 +37,7 @@
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
     "tsx": "^4.23.16",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "overrides": {
     "@firebase/database-compat": "2.1.6"
