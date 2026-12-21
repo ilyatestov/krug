@@ -120,7 +120,7 @@ async function appendAudit(
   details: string,
   now: string
 ): Promise<void> {
-  const cleanDetails = String(details || '').replace(/[\\r\\n\\0]+/g, ' ').trim().slice(0, 300);
+  const cleanDetails = String(details || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 300);
   await client.query(
     `INSERT INTO public.organization_audit (organization_id, user_id, username, action, details, created_at)
      SELECT $1, $2, u.username, $3, $4, $5 FROM (SELECT 1) AS seed
@@ -141,7 +141,7 @@ async function requireOrgAdmin(client: PoolClient, organizationId: number, actor
   if (isSystemAdmin) return;
   const result = await client.query(
     `SELECT 1 FROM public.organization_members
-     WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1`,
+     WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1 FOR UPDATE`,
     [organizationId, actorUserId]
   );
   if (result.rowCount !== 1) throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
