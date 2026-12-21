@@ -1115,6 +1115,22 @@ export async function persistFileAsync(file: FileRecord, storageKey: string | nu
   }
 }
 
+export async function persistFileRotationAsync(
+  file: FileRecord,
+  expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+  storageKey: string | null
+): Promise<boolean> {
+  if (!isDbPersistenceActive()) return true;
+  return runDbTransaction(async (tx) => {
+    if (tx.updateFileIfUnchanged) {
+      return tx.updateFileIfUnchanged(file, expected, storageKey);
+    }
+    // Custom test backends predating compare-and-swap retain compatibility.
+    await tx.upsertFile(file, storageKey);
+    return true;
+  });
+}
+
 export async function deleteFileAsync(fileId: number): Promise<void> {
   if (isDbPersistenceActive()) {
     await runDbTransaction((tx) => tx.deleteFile(fileId));
