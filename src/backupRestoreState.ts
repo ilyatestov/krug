@@ -230,6 +230,28 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     }
   }
 
+  // The workspace owner must always retain an owner membership. Older or
+  // partially damaged snapshots may omit that relation or contain a weaker role.
+  const workspaceMemberIndex = new Map(
+    workspaceMembers.map((member, index) => [String(member.workspace_id) + ':' + String(member.user_id), index])
+  );
+  for (const workspace of workspaces) {
+    if (!userIds.has(workspace.owner_id)) continue;
+    const key = String(workspace.id) + ':' + String(workspace.owner_id);
+    const existingIndex = workspaceMemberIndex.get(key);
+    if (existingIndex !== undefined) {
+      workspaceMembers[existingIndex] = { ...workspaceMembers[existingIndex]!, role: 'owner' };
+    } else {
+      workspaceMemberIndex.set(key, workspaceMembers.length);
+      workspaceMembers.push({
+        workspace_id: workspace.id,
+        user_id: workspace.owner_id,
+        role: 'owner',
+        joined_at: workspace.created_at,
+      });
+    }
+  }
+
   const workspaceChats: WorkspaceChatRecord[] = [];
   if (Array.isArray(snap.workspaceChats)) {
     for (const [, chatsList] of snap.workspaceChats) {
