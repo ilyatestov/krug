@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, describe, it } from 'node:test';
 import { encryptBackupEnvelope, exportStoreSnapshotAsync, restoreLatestBackupIfEmptyAsync, restoreStoreSnapshotAsync } from '../src/backup.ts';
+import { encryptBuffer } from '../src/fileService.ts';
 import { deleteEncryptedObject, getEncryptedObject, putEncryptedObject } from '../src/storage.ts';
 import { db, resetStore, type FileRecord, type UserRecord } from '../src/store.ts';
 
@@ -75,21 +76,23 @@ describe('external file storage in backups', () => {
     };
     db.users.set(user.id, user);
 
-    const encryptedPayload = Buffer.from('encrypted-object-payload');
-    const checksum = createHash('sha256').update('original-file-content').digest('hex');
+    const originalFileContent = Buffer.from('original-file-content');
+    const checksum = createHash('sha256').update(originalFileContent).digest('hex');
+    const encryptedFile = encryptBuffer(originalFileContent, 'v1');
+    const encryptedPayload = encryptedFile.encrypted;
     const file: FileRecord = {
       id: 900002,
       uploader_id: user.id,
       chat_id: null,
       filename: 'archive.bin',
       mime_type: 'application/octet-stream',
-      size: 21,
+      size: originalFileContent.length,
       stored_size: encryptedPayload.length,
       compressed: false,
       encrypted: true,
-      key_id: 'v1',
-      iv: Buffer.alloc(12, 1),
-      auth_tag: Buffer.alloc(16, 2),
+      key_id: encryptedFile.keyId,
+      iv: encryptedFile.iv,
+      auth_tag: encryptedFile.authTag,
       checksum,
       scan_status: 'clean',
       data: Buffer.alloc(0),
