@@ -245,7 +245,7 @@ export async function deleteScheduledMessageFromPostgres(
   await ensureLegacySnapshotScheduledImported();
   try {
     const result = await pool.query(
-      'DELETE FROM public.scheduled_messages WHERE id = $1 AND chat_id = $2 AND sender_id = $3 AND status IN (\'pending\', \'processing\') RETURNING id',
+      'DELETE FROM public.scheduled_messages WHERE id = $1 AND chat_id = $2 AND sender_id = $3 RETURNING id',
       [id, chatId, senderId]
     );
     return result.rowCount === 1;
