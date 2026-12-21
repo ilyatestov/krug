@@ -323,7 +323,7 @@ export async function updateChatTaskInPostgres(input: {
     }
     const result = await client.query(
       `UPDATE public.chat_tasks SET ${sets.join(', ')}
-       WHERE id = ${values.length - 1} AND chat_id = ${values.length}
+       WHERE id = $${values.length - 1} AND chat_id = $${values.length}
        RETURNING *`,
       values
     );
