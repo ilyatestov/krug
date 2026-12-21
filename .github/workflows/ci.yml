@@ -96,8 +96,12 @@ jobs:
             tests/db_backup_restore.integration.test.ts \
             tests/db_file_rotation.integration.test.ts; do
             echo "=== Running $suite ==="
-            output=$(node --test --test-reporter=tap "$suite")
-            echo "$output"
+            if output=$(node --test --test-reporter=tap "$suite" 2>&1); then
+              echo "$output"
+            else
+              echo "$output"
+              exit 1
+            fi
             if echo "$output" | grep -qE '^# skipped [1-9]'; then
               echo "ERROR: Unexpected skipped tests in $suite"
               exit 1
