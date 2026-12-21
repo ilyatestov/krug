@@ -88,6 +88,15 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
       (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
     );
     assert.equal(await updateWorkspaceInPostgres({ workspaceId, actorUserId: ownerId, name: 'Updated by owner', now }), true);
+    await assert.rejects(
+      addWorkspaceMemberInPostgres({ workspaceId, actorUserId: memberId, userId: adminId, role: 'member', now }),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+    await assert.rejects(
+      deleteWorkspaceInPostgres(workspaceId, memberId),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+
 
 
     const chatResult = await pool.query(
