@@ -232,12 +232,16 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
 
   // The workspace owner must always retain an owner membership. Older or
   // partially damaged snapshots may omit that relation or contain a weaker role.
-  const workspaceMemberIndex = new Map<string, number>(
-    workspaceMembers.map((member, index): [string, number] => [
-      String(member.workspace_id) + ':' + String(member.user_id),
-      index,
-    ])
-  );
+  const uniqueWorkspaceMembers: WorkspaceMemberRecord[] = [];
+  const workspaceMemberIndex = new Map<string, number>();
+  for (const member of workspaceMembers) {
+    const key = String(member.workspace_id) + ':' + String(member.user_id);
+    if (workspaceMemberIndex.has(key)) continue;
+    workspaceMemberIndex.set(key, uniqueWorkspaceMembers.length);
+    uniqueWorkspaceMembers.push(member);
+  }
+  workspaceMembers.splice(0, workspaceMembers.length, ...uniqueWorkspaceMembers);
+
   for (const workspace of workspaces) {
     if (!userIds.has(workspace.owner_id)) continue;
     const key = String(workspace.id) + ':' + String(workspace.owner_id);
