@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { prepareSnapshotForRestore } from '../src/backupRestoreState.ts';
+import { restoreStoreSnapshot } from '../src/backupRestoreState.ts';
+import { db } from '../src/store.ts';
 
 test('normalizes leased scheduled messages before either memory or PostgreSQL restore', () => {
   const snapshot = {
@@ -44,9 +45,9 @@ test('normalizes leased scheduled messages before either memory or PostgreSQL re
     ],
   };
 
-  const prepared = prepareSnapshotForRestore(snapshot);
-  const processing = prepared.scheduledMessages.find((item) => item.id === 41);
-  const pending = prepared.scheduledMessages.find((item) => item.id === 42);
+  restoreStoreSnapshot(snapshot);
+  const processing = db.scheduledMessages.get(41);
+  const pending = db.scheduledMessages.get(42);
 
   assert.equal(processing?.status, 'pending');
   assert.equal(processing?.claim_token, null);
