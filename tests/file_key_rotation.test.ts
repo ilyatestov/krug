@@ -24,6 +24,7 @@ describe('file encryption key rotation with immutable object keys', () => {
 
   beforeEach(async () => {
     resetStore();
+    if (storageDir) fs.rmSync(storageDir, { recursive: true, force: true });
     storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'krug-key-rotation-'));
     process.env['KRUG_STORAGE_DRIVER'] = 'fs';
     process.env['KRUG_STORAGE_DIR'] = storageDir;
