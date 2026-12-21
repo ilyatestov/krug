@@ -250,15 +250,15 @@ export async function removeOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<OrganizationRole | null> {
   return transaction(async (client) => {
+    if (input.userId !== input.actorUserId) {
+      await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    }
     const existing = await client.query(
       'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE',
       [input.organizationId, input.userId]
     );
     if (!existing.rows[0]) return null;
     const role = existing.rows[0].role as OrganizationRole;
-    if (input.userId !== input.actorUserId) {
-      await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
-    }
     if (role === 'owner' && input.isSystemAdmin !== true) {
       throw new OrganizationRepositoryActionError('Владельца нельзя удалить из организации', 400);
     }
