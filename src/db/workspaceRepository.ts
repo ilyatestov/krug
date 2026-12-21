@@ -140,6 +140,7 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise
     return result;
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => undefined);
+    if (error instanceof WorkspaceRepositoryActionError) throw error;
     throw persistenceError(error);
   } finally {
     client?.release();
@@ -316,6 +317,55 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
   }
 }
 
+export class WorkspaceRepositoryActionError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'WorkspaceRepositoryActionError';
+    this.statusCode = statusCode;
+  }
+}
+
+interface LockedWorkspaceActor {
+  role: WorkspaceRole | null;
+  isSystemAdmin: boolean;
+}
+
+async function lockWorkspaceActor(
+  client: PoolClient,
+  workspaceId: number,
+  actorUserId: number
+): Promise<LockedWorkspaceActor> {
+  const workspace = await client.query(
+    'SELECT id FROM public.workspaces WHERE id = $1 FOR UPDATE',
+    [workspaceId]
+  );
+  if (!workspace.rows[0]) throw new WorkspaceRepositoryActionError('Рабочее пространство не найдено', 404);
+
+  const user = await client.query(
+    'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+    [actorUserId]
+  );
+  if (!user.rows[0] || Number(user.rows[0].is_active) === 0) {
+    throw new WorkspaceRepositoryActionError('Доступ запрещен', 403);
+  }
+  const member = await client.query(
+    'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE',
+    [workspaceId, actorUserId]
+  );
+  const role = member.rows[0]?.role == null ? null : member.rows[0].role as WorkspaceRole;
+  const isSystemAdmin = user.rows[0].role === 'admin';
+  if (!role && !isSystemAdmin) throw new WorkspaceRepositoryActionError('Нет доступа к рабочему пространству', 403);
+  return { role, isSystemAdmin };
+}
+
+function requireWorkspaceAdmin(access: LockedWorkspaceActor): void {
+  if (!access.isSystemAdmin && access.role !== 'owner' && access.role !== 'admin') {
+    throw new WorkspaceRepositoryActionError('Требуются права владельца или администратора пространства', 403);
+  }
+}
+
 export async function createWorkspaceInPostgres(input: {
   name: string; description: string | null; color: string; ownerId: number; inviteCode: string; now: string;
 }): Promise<number> {
@@ -359,11 +409,13 @@ export async function joinWorkspaceByInviteInPostgres(
 }
 
 export async function updateWorkspaceInPostgres(input: {
-  workspaceId: number; name?: string; description?: string | null; color?: string; now: string;
+  workspaceId: number; actorUserId: number; name?: string; description?: string | null; color?: string; now: string;
 }): Promise<boolean> {
   await ensureLegacySnapshotWorkspacesImported();
-  try {
-    const result = await pool.query(
+  return transaction(async (client) => {
+    const access = await lockWorkspaceActor(client, input.workspaceId, input.actorUserId);
+    requireWorkspaceAdmin(access);
+    const result = await client.query(
       `UPDATE public.workspaces SET
          name = COALESCE($2, name),
          description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
@@ -373,15 +425,15 @@ export async function updateWorkspaceInPostgres(input: {
       [input.workspaceId, input.name ?? null, input.description !== undefined, input.description ?? null, input.color ?? null, input.now]
     );
     return result.rowCount === 1;
-  } catch (error) {
-    throw persistenceError(error);
-  }
-}
+  });
 
-export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<number[]> {
+export async function deleteWorkspaceInPostgres(workspaceId: number, actorUserId: number): Promise<number[]> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
-    await client.query('SELECT id FROM public.workspaces WHERE id = $1 FOR UPDATE', [workspaceId]);
+    const access = await lockWorkspaceActor(client, workspaceId, actorUserId);
+    if (!access.isSystemAdmin && access.role !== 'owner') {
+      throw new WorkspaceRepositoryActionError('Удалить пространство может только владелец', 403);
+    }
     const members = await client.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     const userIds = members.rows.map((row) => Number(row.user_id));
     await client.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceId]);
@@ -390,10 +442,12 @@ export async function deleteWorkspaceInPostgres(workspaceId: number): Promise<nu
 }
 
 export async function addWorkspaceMemberInPostgres(input: {
-  workspaceId: number; userId?: number; username?: string; role: Exclude<WorkspaceRole, 'owner'>; now: string;
+  workspaceId: number; actorUserId: number; userId?: number; username?: string; role: Exclude<WorkspaceRole, 'owner'>; now: string;
 }): Promise<{ userId: number; found: boolean }> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    const access = await lockWorkspaceActor(client, input.workspaceId, input.actorUserId);
+    requireWorkspaceAdmin(access);
     const target = await client.query(
       `SELECT id FROM public.users WHERE is_active = 1 AND
        (($1::integer IS NOT NULL AND id = $1) OR ($2::text IS NOT NULL AND lower(username) = lower($2)))
@@ -414,14 +468,20 @@ export async function addWorkspaceMemberInPostgres(input: {
   });
 }
 
-export async function removeWorkspaceMemberInPostgres(workspaceId: number, userId: number, now: string): Promise<WorkspaceRole | null> {
+export async function removeWorkspaceMemberInPostgres(workspaceId: number, userId: number, actorUserId: number, now: string): Promise<WorkspaceRole | null> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    const access = await lockWorkspaceActor(client, workspaceId, actorUserId);
+    const isSelf = userId === actorUserId;
+    if (!isSelf) requireWorkspaceAdmin(access);
     const member = await client.query(
       'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE',
       [workspaceId, userId]
     );
     if (!member.rows[0]) return null;
+    if (member.rows[0].role === 'owner' && !access.isSystemAdmin) {
+      throw new WorkspaceRepositoryActionError('Владельца нельзя удалить из пространства', 400);
+    }
     await client.query('DELETE FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2', [workspaceId, userId]);
     await client.query('UPDATE public.workspaces SET updated_at = $2 WHERE id = $1', [workspaceId, now]);
     return member.rows[0].role as WorkspaceRole;
@@ -429,16 +489,16 @@ export async function removeWorkspaceMemberInPostgres(workspaceId: number, userI
 }
 
 export async function linkChatToWorkspaceInPostgres(input: {
-  workspaceId: number; chatId: number; userId: number; now: string; allowNonMember?: boolean;
+  workspaceId: number; actorUserId?: number; chatId: number; userId: number; now: string; allowNonMember?: boolean;
 }): Promise<'linked' | 'workspace_missing' | 'chat_missing' | 'not_chat_member'> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
-    const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 FOR UPDATE', [input.workspaceId]);
-    if (!workspace.rows[0]) return 'workspace_missing';
-    const chat = await client.query('SELECT 1 FROM public.chats WHERE id = $1', [input.chatId]);
+    const actorUserId = input.actorUserId ?? input.userId;
+    const access = await lockWorkspaceActor(client, input.workspaceId, actorUserId);
+    const chat = await client.query('SELECT 1 FROM public.chats WHERE id = $1 FOR SHARE', [input.chatId]);
     if (!chat.rows[0]) return 'chat_missing';
-    const member = await client.query('SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [input.chatId, input.userId]);
-    if (!member.rows[0] && !input.allowNonMember) return 'not_chat_member';
+    const member = await client.query('SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR SHARE', [input.chatId, input.userId]);
+    if (!member.rows[0] && !(input.allowNonMember && access.isSystemAdmin)) return 'not_chat_member';
     await client.query(
       `INSERT INTO public.workspace_chats (workspace_id, chat_id, added_by, added_at)
        VALUES ($1, $2, $3, $4)
@@ -450,9 +510,11 @@ export async function linkChatToWorkspaceInPostgres(input: {
   });
 }
 
-export async function unlinkChatFromWorkspaceInPostgres(workspaceId: number, chatId: number, now: string): Promise<boolean> {
+export async function unlinkChatFromWorkspaceInPostgres(workspaceId: number, chatId: number, actorUserId: number, now: string): Promise<boolean> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    const access = await lockWorkspaceActor(client, workspaceId, actorUserId);
+    requireWorkspaceAdmin(access);
     const deleted = await client.query(
       'DELETE FROM public.workspace_chats WHERE workspace_id = $1 AND chat_id = $2 RETURNING workspace_id',
       [workspaceId, chatId]
