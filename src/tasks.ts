@@ -242,7 +242,7 @@ tasksRouter.post('/:chat_id/tasks', requireUser, async (req: AuthenticatedReques
     logAction(userId, 'task_created', `chat_id=${chatId} task_id=${id}`, getClientIp(req));
     res.json({ task: enrichTask(task), stats: summary.stats });
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });
 
@@ -414,6 +414,6 @@ tasksRouter.delete('/:chat_id/tasks/:task_id', requireUser, async (req: Authenti
     logAction(userId, 'task_deleted', `chat_id=${chatId} task_id=${taskId}`, getClientIp(req));
     res.json({ message: 'Задача удалена', stats: summary.stats });
   } catch (error) {
-    if (!sendPersistenceError(error, res)) throw error;
+    if (!sendTaskActionError(error, res) && !sendPersistenceError(error, res)) throw error;
   }
 });
