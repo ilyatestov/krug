@@ -156,15 +156,15 @@ async function finalizeFileRecord(
     checksum,
     scan_status: 'clean',
     data: driver === 'memory' && encryptedBuffer ? encryptedBuffer : Buffer.alloc(0),
+    storage_key: driver === 'memory' ? null : storageKey,
     created_at: nowIso(),
     expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
   try {
     await persistFileAsync(record, driver === 'memory' ? null : storageKey);
   } catch (err) {
-    if (driver !== 'memory' && storageKey) {
-      await deleteEncryptedObject(storageKey).catch(() => {});
-    }
+    // The database commit outcome may be ambiguous. Keep the immutable object;
+    // deleting it here could leave a committed row pointing at missing data.
     throw err;
   }
   db.files.set(id, record);
@@ -406,7 +406,8 @@ export function removeFileRecord(oldId: number, oldFile: FileRecord, skipDbDelet
   if (!skipDbDelete) {
     deleteFileInDb(oldId);
   }
-  void deleteEncryptedObject(`file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`).catch(() => {});
+  const storageKey = oldFile.storage_key || `file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`;
+  void deleteEncryptedObject(storageKey).catch(() => {});
   cacheDelete(`filedata:${oldId}`);
 }
 
@@ -430,7 +431,6 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
   target_key_id: string;
 }> {
   const nextKeyId = targetKeyId.trim() || 'v1';
-  // Ensure target key exists before rotating any files
   getFileEncryptionKeyById(nextKeyId);
   let rotated = 0;
   let skipped = 0;
@@ -441,39 +441,49 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       skipped += 1;
       continue;
     }
-    const storageKey = `file_${id}_${file.checksum.slice(0, 12)}.enc`;
+
+    const legacyStorageKey = `file_${id}_${file.checksum.slice(0, 12)}.enc`;
+    const currentStorageKey = file.storage_key || legacyStorageKey;
     const driver = getStorageDriver();
     let encryptedData = file.data;
     if ((!encryptedData || encryptedData.length === 0) && driver !== 'memory') {
-      const stored = await getEncryptedObject(storageKey);
-      if (stored) encryptedData = stored;
+      encryptedData = (await getEncryptedObject(currentStorageKey)) || Buffer.alloc(0);
+      if (encryptedData.length === 0 && currentStorageKey !== legacyStorageKey) {
+        encryptedData = (await getEncryptedObject(legacyStorageKey)) || Buffer.alloc(0);
+      }
     }
     if (!encryptedData || encryptedData.length === 0) {
       skipped += 1;
       continue;
     }
+
     const innerPlain = decryptBuffer(encryptedData, file.iv, file.auth_tag, currentKeyId);
     const reEncrypted = encryptBuffer(innerPlain, nextKeyId);
+    const nextStorageKey = driver === 'memory'
+      ? null
+      : `file_${id}_${file.checksum.slice(0, 12)}_${crypto.randomUUID()}.enc`;
     const candidate: FileRecord = {
       ...file,
       iv: reEncrypted.iv,
       auth_tag: reEncrypted.authTag,
       key_id: reEncrypted.keyId,
       stored_size: reEncrypted.encrypted.length,
-      data: driver === 'memory' ? reEncrypted.encrypted : file.data,
+      storage_key: nextStorageKey,
+      data: driver === 'memory' ? reEncrypted.encrypted : Buffer.alloc(0),
     };
-    if (driver !== 'memory') {
-      await putEncryptedObject(storageKey, reEncrypted.encrypted);
+
+    // Write a new immutable object first. Never overwrite or roll back the
+    // currently active object: the DB storage_key is the atomic active pointer.
+    if (driver !== 'memory' && nextStorageKey) {
+      await putEncryptedObject(nextStorageKey, reEncrypted.encrypted);
     }
-    await persistFileAsync(candidate, driver === 'memory' ? null : storageKey);
+    await persistFileAsync(candidate, nextStorageKey);
     Object.assign(file, candidate);
     cacheDelete(`filedata:${id}`);
     rotated += 1;
   }
 
-  if (rotated > 0) {
-    schedulePersistenceFlush(true);
-  }
+  if (rotated > 0) schedulePersistenceFlush(true);
   return { rotated, skipped, target_key_id: nextKeyId };
 }
 
