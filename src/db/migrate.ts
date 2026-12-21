@@ -311,12 +311,17 @@ const MIGRATIONS: MigrationDef[] = [
       (await indexExists('organization_workspaces_workspace_uidx')) &&
       (await primaryKeyExists('organization_members')) &&
       (await primaryKeyExists('organization_workspaces')) &&
+      (await constraintExists('organizations_storage_quota_mb_check', 'organizations')) &&
+      (await constraintExists('organizations_retention_days_check', 'organizations')) &&
       (await constraintExists('organization_members_role_check', 'organization_members')) &&
       (await constraintExists('organizations_owner_id_fkey', 'organizations')) &&
       (await constraintExists('organization_members_organization_id_fkey', 'organization_members')) &&
       (await constraintExists('organization_members_user_id_fkey', 'organization_members')) &&
+      (await constraintExists('organization_workspaces_organization_id_fkey', 'organization_workspaces')) &&
       (await constraintExists('organization_workspaces_workspace_id_fkey', 'organization_workspaces')) &&
-      (await constraintExists('organization_audit_organization_id_fkey', 'organization_audit')),
+      (await constraintExists('organization_workspaces_linked_by_fkey', 'organization_workspaces')) &&
+      (await constraintExists('organization_audit_organization_id_fkey', 'organization_audit')) &&
+      (await constraintExists('organization_audit_user_id_fkey', 'organization_audit')),
     up: async () => {
       await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organizations (id serial PRIMARY KEY, slug text NOT NULL, name text NOT NULL, description text, owner_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, storage_quota_mb integer NOT NULL DEFAULT 1024 CHECK (storage_quota_mb BETWEEN 10 AND 102400), retention_days integer NOT NULL DEFAULT 365 CHECK (retention_days BETWEEN 0 AND 3650), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"));
       await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organization_members (organization_id integer NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, role text NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')), joined_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (organization_id, user_id))"));
