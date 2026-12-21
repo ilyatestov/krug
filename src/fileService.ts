@@ -499,6 +499,7 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
         keyId: currentKeyId,
         ivB64: source.iv.toString('base64'),
         authTagB64: source.auth_tag.toString('base64'),
+        checksum: source.checksum,
       },
       nextStorageKey
     );
