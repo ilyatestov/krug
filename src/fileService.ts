@@ -495,7 +495,7 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
     const committed = await persistFileRotationAsync(
       candidate,
       {
-        storageKey: source.storage_key,
+        storageKey: source.storage_key ?? null,
         keyId: currentKeyId,
         ivB64: source.iv.toString('base64'),
         authTagB64: source.auth_tag.toString('base64'),
