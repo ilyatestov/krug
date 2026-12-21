@@ -324,7 +324,8 @@ export async function unlinkWorkspaceFromOrganizationInPostgres(input: {
 export async function listOrganizationAuditFromPostgres(organizationId: number, limit = 100): Promise<OrganizationAuditRow[]> {
   await ensureReady();
   try {
-    const boundedLimit = Math.min(1000, Math.max(1, Math.floor(limit)));
+    const requestedLimit = Number(limit);
+    const boundedLimit = Number.isFinite(requestedLimit) ? Math.min(1000, Math.max(1, Math.floor(requestedLimit))) : 100;
     const result = await pool.query(
       `SELECT id, organization_id, user_id, username, action, details, created_at
        FROM public.organization_audit WHERE organization_id = $1
