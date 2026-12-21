@@ -114,6 +114,8 @@ export interface FileRecord {
   compressed: boolean;
   encrypted: boolean;
   key_id?: string;
+  /** Active immutable object key; null/undefined means legacy deterministic key. */
+  storage_key?: string | null;
   iv: Buffer;
   auth_tag: Buffer;
   checksum: string;
