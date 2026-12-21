@@ -90,8 +90,11 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
         }
         const legacyStorageKey = `file_${id}_${f.checksum.slice(0, 12)}.enc`;
         const storageKey = f.storage_key || legacyStorageKey;
-        const objPath = resolveStorageObjectPath(storageKey);
         try {
+          let objPath = resolveStorageObjectPath(storageKey);
+          if (!fs.existsSync(objPath) && storageKey !== legacyStorageKey) {
+            objPath = resolveStorageObjectPath(legacyStorageKey);
+          }
           if (!fs.existsSync(objPath)) {
             throw new Error('объект не найден в файловом хранилище');
           }
