@@ -410,7 +410,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
     },
     async updateFileIfUnchanged(
       file: FileRecord,
-      expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+      expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
       storageKey: string | null
     ): Promise<boolean> {
       const storageKeyCondition = expected.storageKey === null
@@ -431,7 +431,8 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
           storageKeyCondition,
           eq(files.keyId, expected.keyId),
           eq(files.ivB64, expected.ivB64),
-          eq(files.authTagB64, expected.authTagB64)
+          eq(files.authTagB64, expected.authTagB64),
+          eq(files.checksum, expected.checksum)
         ))
         .returning({ id: files.id });
       return result.length === 1;
