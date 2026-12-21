@@ -80,6 +80,7 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
       keyId: 'v1',
       ivB64: initialIv.toString('base64'),
       authTagB64: initialTag.toString('base64'),
+      checksum: source.checksum,
     };
     const candidateV2: FileRecord = {
       ...source,
