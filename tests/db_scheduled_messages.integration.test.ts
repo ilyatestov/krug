@@ -177,6 +177,28 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
     });
     assert.equal(updated?.body, 'Msg A updated');
 
+    // Terminal rows remain available briefly for diagnostics, then bounded cleanup prunes them.
+    const oldTerminalTime = new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString();
+    const recentTerminalTime = new Date().toISOString();
+    const staleSent = await pool.query(
+      `INSERT INTO public.scheduled_messages
+        (chat_id, sender_id, body, send_at, status, created_at, updated_at)
+       VALUES ($1, $2, 'old sent', $3, 'sent', $3, $3) RETURNING id`,
+      [chatId, userId, oldTerminalTime]
+    );
+    const staleFailed = await pool.query(
+      `INSERT INTO public.scheduled_messages
+        (chat_id, sender_id, body, send_at, status, created_at, updated_at)
+       VALUES ($1, $2, 'old failed', $3, 'failed', $3, $3) RETURNING id`,
+      [chatId, userId, oldTerminalTime]
+    );
+    const recentTerminal = await pool.query(
+      `INSERT INTO public.scheduled_messages
+        (chat_id, sender_id, body, send_at, status, created_at, updated_at)
+       VALUES ($1, $2, 'recent sent', $3, 'sent', $3, $3) RETURNING id`,
+      [chatId, userId, recentTerminalTime]
+    );
+
     // Parallel dispatchers must claim a due row exactly once via FOR UPDATE SKIP LOCKED
     const dueTime = new Date(Date.now() - 10_000).toISOString();
     await updateScheduledMessageInPostgres({
@@ -190,6 +212,17 @@ describe('PostgreSQL scheduled messages persistence', { skip: !enabled }, () => 
       claimDueScheduledMessagesFromPostgres(new Date().toISOString(), 10),
       claimDueScheduledMessagesFromPostgres(new Date().toISOString(), 10),
     ]);
+    const staleTerminalRows = await pool.query(
+      'SELECT id FROM public.scheduled_messages WHERE id = ANY($1::int[])',
+      [[Number(staleSent.rows[0].id), Number(staleFailed.rows[0].id)]]
+    );
+    assert.equal(staleTerminalRows.rowCount, 0);
+    const recentTerminalRow = await pool.query(
+      'SELECT status FROM public.scheduled_messages WHERE id = $1',
+      [Number(recentTerminal.rows[0].id)]
+    );
+    assert.equal(recentTerminalRow.rows[0]?.status, 'sent');
+    assert.equal(await deleteScheduledMessageFromPostgres(Number(recentTerminal.rows[0].id), chatId, userId), true);
     const claimedRows = [...claim1, ...claim2].filter((r) => r.chat_id === chatId);
     assert.deepEqual(claimedRows.map((r) => r.id), [a.record.id]);
     const dueClaim = claimedRows[0];
