@@ -104,6 +104,11 @@ export interface DbTxContext {
   upsertPoll(poll: PollRecord): Promise<void>;
   replacePollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): Promise<void>;
   upsertFile(file: FileRecord, storageKey: string | null): Promise<void>;
+  updateFileIfUnchanged?(
+    file: FileRecord,
+    expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+    storageKey: string | null
+  ): Promise<boolean>;
   deleteFile(fileId: number): Promise<void>;
   insertNotifications(notifs: NotificationRecord[]): Promise<void>;
   upsertNotification(notif: NotificationRecord): Promise<void>;
