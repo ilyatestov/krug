@@ -124,7 +124,7 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
     );
 
     const audit = await listOrganizationAuditFromPostgres(organization.id);
-    assert.ok(audit.some((entry) => entry.action === 'org_created'));
+    assert.ok(audit.some((entry) => entry.action === 'org_created' && entry.details === `slug=${organization.slug} quota_mb=50 retention_days=30`));
     assert.ok(audit.some((entry) => entry.action === 'org_member_added'));
     assert.ok(audit.some((entry) => entry.action === 'org_workspace_linked'));
     assert.ok(audit.every((entry) => entry.organization_id === organization.id));
