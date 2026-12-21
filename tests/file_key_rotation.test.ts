@@ -106,8 +106,13 @@ describe('file encryption key rotation with immutable object keys', () => {
   it('keeps both object versions readable when COMMIT succeeds but its acknowledgement is lost', async () => {
     const committed: { current: FileRecord | null } = { current: null };
     const tx = {
-      async upsertFile(candidate: FileRecord, storageKey: string | null) {
+      async updateFileIfUnchanged(
+        candidate: FileRecord,
+        _expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
+        storageKey: string | null
+      ) {
         committed.current = { ...candidate, storage_key: storageKey };
+        return true;
       },
     };
     setDbBackendForTests({
@@ -185,6 +190,7 @@ describe('file encryption key rotation with immutable object keys', () => {
     assert.equal(candidates.length, 1, 'only one concurrent rotation may win the source-version compare-and-swap');
     assert.ok(candidates[0].storage_key);
     assert.deepEqual(await getEncryptedObject(originalStorageKey), originalCiphertext);
+    assert.equal(fs.readdirSync(storageDir).length, 2, 'the losing candidate object must be removed');
 
     const candidate = candidates[0];
     const object = await getEncryptedObject(candidate.storage_key!);
