@@ -343,13 +343,15 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   const disposition = preview && INLINE_PREVIEW_SAFE.has(ext) ? 'inline' : 'attachment';
   const safeContentType = resolveSafeMimeType(ext, file.mime_type);
   const safeDispositionHeader = buildSafeContentDisposition(disposition, file.filename);
-  const storageKey = `file_${fileId}_${file.checksum.slice(0, 12)}.enc`;
+  const legacyStorageKey = `file_${fileId}_${file.checksum.slice(0, 12)}.enc`;
+  const storageKey = file.storage_key || legacyStorageKey;
 
   const cacheKey = `filedata:${fileId}`;
   let plain = cacheGet<Buffer>(cacheKey);
   if (!plain) {
     if (getStorageDriver() === 'fs' && (!file.data || file.data.length === 0) && file.size > 512 * 1024) {
-      const readStream = getEncryptedObjectReadStream(storageKey);
+      const readStream = getEncryptedObjectReadStream(storageKey) ||
+        (storageKey !== legacyStorageKey ? getEncryptedObjectReadStream(legacyStorageKey) : null);
       if (!readStream) {
         res.status(404).json({ detail: 'Содержимое файла недоступно' });
         return;
@@ -377,7 +379,8 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
 
     let encryptedData = file.data;
     if ((!encryptedData || encryptedData.length === 0) && getStorageDriver() !== 'memory') {
-      const stored = await getEncryptedObject(storageKey);
+      const stored = await getEncryptedObject(storageKey) ||
+        (storageKey !== legacyStorageKey ? await getEncryptedObject(legacyStorageKey) : null);
       if (stored) encryptedData = stored;
     }
     if (!encryptedData || encryptedData.length === 0) {
