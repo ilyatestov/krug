@@ -124,7 +124,7 @@ export interface DbBackend {
   read<T>(fn: (ctx: DbTxContext) => Promise<T>): Promise<T>;
 }
 
-export type DrizzleExecutor = Pick<typeof pgDb, 'select' | 'insert' | 'delete' | 'execute'>;
+export type DrizzleExecutor = Pick<typeof pgDb, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
 let customDbBackendForTests: DbBackend | null = null;
 
