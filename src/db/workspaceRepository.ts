@@ -48,6 +48,16 @@ export interface WorkspaceDetail extends WorkspaceSummary {
   }>;
 }
 
+export class WorkspaceRepositoryActionError extends Error {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'WorkspaceRepositoryActionError';
+    this.statusCode = statusCode;
+  }
+}
+
 function persistenceError(error: unknown): DatabasePersistenceError {
   if (error instanceof DatabasePersistenceError) return error;
   return new DatabasePersistenceError('Не удалось выполнить операцию с рабочим пространством', 503, { cause: error });
@@ -314,16 +324,6 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
     };
   } catch (error) {
     throw persistenceError(error);
-  }
-}
-
-export class WorkspaceRepositoryActionError extends Error {
-  readonly statusCode: number;
-
-  constructor(message: string, statusCode: number) {
-    super(message);
-    this.name = 'WorkspaceRepositoryActionError';
-    this.statusCode = statusCode;
   }
 }
 
