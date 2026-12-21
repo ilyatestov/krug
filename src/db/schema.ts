@@ -444,8 +444,8 @@ export const organizations = pgTable(
   (table) => [
     uniqueIndex('organizations_slug_uidx').on(table.slug),
     index('organizations_owner_idx').on(table.ownerId),
-    check('organizations_storage_quota_check', sql`${table.storageQuotaMb} BETWEEN 10 AND 102400`),
-    check('organizations_retention_check', sql`${table.retentionDays} BETWEEN 0 AND 3650`),
+    check('organizations_storage_quota_mb_check', sql`${table.storageQuotaMb} BETWEEN 10 AND 102400`),
+    check('organizations_retention_days_check', sql`${table.retentionDays} BETWEEN 0 AND 3650`),
   ]
 );
 
