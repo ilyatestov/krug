@@ -16,6 +16,7 @@ import {
 import {
   createWorkspaceInPostgres,
   getWorkspaceDetailFromPostgres,
+  getWorkspaceRoleFromPostgres,
   linkChatToWorkspaceInPostgres,
 } from '../src/db/workspaceRepository.ts';
 import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
@@ -146,6 +147,11 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
 
     const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
+
+    // Simulate an older/partially damaged backup that omitted the workspace owner relation.
+    const ownerMemberships = snapshot.workspaceMembers?.find(([id]) => id === wsId);
+    assert.ok(ownerMemberships);
+    ownerMemberships[1] = ownerMemberships[1].filter((member) => member.user_id !== userId);
     const envelope = encryptBackupEnvelope(snapshot);
 
     // Add extra post-snapshot records that must be overwritten by restore
@@ -180,6 +186,7 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     const afterWs = await getWorkspaceDetailFromPostgres(wsId, userId);
     assert.equal(afterWs?.name, 'Snapshot Workspace');
     assert.deepEqual(afterWs?.chat_ids, [chatId]);
+    assert.equal(await getWorkspaceRoleFromPostgres(wsId, userId), 'owner');
 
     // Add a row after the snapshot, then force a failure at COMMIT.
     // PostgreSQL setval() is not transactional: a failed restore must not lower
