@@ -17,7 +17,7 @@ import {
   getScheduledChatPostAccessFromPostgres,
   isPostgresScheduledPersistenceActive,
   listPendingScheduledForUserChatFromPostgres,
-  restoreScheduledMessageInPostgres,
+  releaseScheduledMessageClaimFromPostgres,
   updateScheduledMessageInPostgres,
 } from './db/scheduledRepository.ts';
 import { db, getChatMember, nowIso, type ScheduledMessageRecord } from './store.ts';
@@ -100,14 +100,16 @@ export async function processDueScheduledMessages(nowMs = Date.now()): Promise<n
     if (isPostgresScheduledPersistenceActive()) {
       const due = await claimDueScheduledMessagesFromPostgres(new Date(nowMs).toISOString());
       for (const item of due) {
+        const claimToken = item.claim_token;
+        if (!claimToken) continue;
         const access = await getScheduledChatPostAccessFromPostgres(item.chat_id, item.sender_id);
         if (!canAccessChannelPost(access)) {
-          await restoreScheduledMessageInPostgres({
-            ...item,
+          await releaseScheduledMessageClaimFromPostgres({
+            id: item.id,
+            claimToken,
             status: 'failed',
             error: 'Нет прав на отправку сообщения в этот чат',
-            updated_at: nowIso(),
-          }).catch(() => undefined);
+          }).catch(() => false);
           sendToUser(item.sender_id, {
             event: 'scheduled_updated',
             chat_id: item.chat_id,
@@ -123,6 +125,8 @@ export async function processDueScheduledMessages(nowMs = Date.now()): Promise<n
             userId: item.sender_id,
             body: item.body,
             replyTo: item.reply_to,
+            requireCurrentPostAccess: true,
+            scheduledMessageClaim: { id: item.id, token: claimToken },
           });
           dispatched += 1;
           sendToUser(item.sender_id, {
@@ -133,12 +137,12 @@ export async function processDueScheduledMessages(nowMs = Date.now()): Promise<n
             sent_message_id: (sent as { id?: number })?.id ?? null,
           });
         } catch (err) {
-          await restoreScheduledMessageInPostgres({
-            ...item,
+          await releaseScheduledMessageClaimFromPostgres({
+            id: item.id,
+            claimToken,
             status: 'failed',
             error: err instanceof Error ? err.message : 'Ошибка отправки отложенного сообщения',
-            updated_at: nowIso(),
-          }).catch(() => undefined);
+          }).catch(() => false);
           sendToUser(item.sender_id, {
             event: 'scheduled_updated',
             chat_id: item.chat_id,
@@ -478,12 +482,18 @@ scheduledMessageRouter.post('/:chat_id/scheduled/:id/send-now', requireUser, asy
     }
 
     try {
+      const claimToken = claimed.claim_token;
+      if (!claimToken) {
+        res.status(409).json({ detail: 'Не удалось получить блокировку отложенного сообщения' });
+        return;
+      }
       const sent = await createChatMessage({
         chatId,
         userId,
         body: claimed.body,
         replyTo: claimed.reply_to,
         requireCurrentPostAccess: true,
+        scheduledMessageClaim: { id: claimed.id, token: claimToken },
       });
       sendToUser(userId, {
         event: 'scheduled_updated',
@@ -494,7 +504,9 @@ scheduledMessageRouter.post('/:chat_id/scheduled/:id/send-now', requireUser, asy
       });
       res.json(sent);
     } catch (err) {
-      await restoreScheduledMessageInPostgres(claimed).catch(() => undefined);
+      if (claimed.claim_token) {
+        await releaseScheduledMessageClaimFromPostgres({ id: claimed.id, claimToken: claimed.claim_token, status: 'pending' }).catch(() => false);
+      }
       if (err instanceof DatabasePersistenceError) {
         res.status(err.statusCode).json({ detail: err.message });
         return;

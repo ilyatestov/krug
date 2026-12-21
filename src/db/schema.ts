@@ -413,12 +413,16 @@ export const scheduledMessages = pgTable(
     status: text('status').notNull().default('pending'),
     error: text('error'),
     sentMessageId: integer('sent_message_id'),
+    claimToken: text('claim_token'),
+    leaseUntil: timestamp('lease_until', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    check('scheduled_messages_status_check', sql`${table.status} IN ('pending', 'sent', 'failed')`),
+    check('scheduled_messages_status_check', sql`${table.status} IN ('pending', 'processing', 'sent', 'failed')`),
     index('scheduled_messages_status_send_at_idx').on(table.status, table.sendAt),
+    index('scheduled_messages_processing_lease_idx').on(table.status, table.leaseUntil),
     index('scheduled_messages_chat_sender_status_idx').on(table.chatId, table.senderId, table.status, table.sendAt),
   ]
 );

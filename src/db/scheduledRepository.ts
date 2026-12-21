@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { isDatabaseConfigured, pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
@@ -20,6 +21,9 @@ function mapScheduledRow(row: Record<string, unknown>): ScheduledMessageRecord {
     error: row.error === null || row.error === undefined ? null : String(row.error),
     sent_message_id:
       row.sent_message_id === null || row.sent_message_id === undefined ? null : Number(row.sent_message_id),
+    claim_token: row.claim_token === null || row.claim_token === undefined ? null : String(row.claim_token),
+    lease_until: row.lease_until === null || row.lease_until === undefined ? null : toIso(row.lease_until as Date | string),
+    attempts: Number(row.attempts ?? 0),
     created_at: toIso(row.created_at as Date | string),
     updated_at: toIso(row.updated_at as Date | string),
   };
@@ -176,7 +180,7 @@ export async function createScheduledMessageInPostgres(input: {
     await client.query('SELECT pg_advisory_xact_lock($1::int, $2::int)', [input.chatId, input.senderId]);
     const countRes = await client.query(
       `SELECT COUNT(*)::int AS count FROM public.scheduled_messages
-       WHERE chat_id = $1 AND sender_id = $2 AND status = 'pending'`,
+       WHERE chat_id = $1 AND sender_id = $2 AND status IN ('pending', 'processing')`,
       [input.chatId, input.senderId]
     );
     if (Number(countRes.rows[0]?.count || 0) >= input.maxPendingPerUserChat) {
@@ -256,12 +260,17 @@ export async function claimScheduledMessageForSendNowFromPostgres(
   senderId: number
 ): Promise<ScheduledMessageRecord | null> {
   await ensureLegacySnapshotScheduledImported();
+  const claimToken = randomUUID();
+  const now = new Date().toISOString();
   try {
     const result = await pool.query(
-      `DELETE FROM public.scheduled_messages
+      `UPDATE public.scheduled_messages
+       SET status = 'processing', claim_token = $4,
+           lease_until = $5::timestamptz + interval '2 minutes',
+           attempts = attempts + 1, updated_at = $5
        WHERE id = $1 AND chat_id = $2 AND sender_id = $3 AND status = 'pending'
        RETURNING *`,
-      [id, chatId, senderId]
+      [id, chatId, senderId, claimToken, now]
     );
     return result.rows[0] ? mapScheduledRow(result.rows[0]) : null;
   } catch (error) {
@@ -275,26 +284,48 @@ export async function claimScheduledMessageForSendNowFromPostgres(
  */
 export async function claimDueScheduledMessagesFromPostgres(
   nowIsoStr: string,
-  limit = 25
+  limit = 25,
+  leaseMs = 120_000
 ): Promise<ScheduledMessageRecord[]> {
   await ensureLegacySnapshotScheduledImported();
   let client: PoolClient | undefined;
   try {
     client = await pool.connect();
     await client.query('BEGIN');
+    await client.query(
+      `WITH stale_terminal AS (
+         SELECT id
+         FROM public.scheduled_messages
+         WHERE status IN ('sent', 'failed')
+           AND updated_at < $1::timestamptz - interval '30 days'
+         ORDER BY updated_at ASC, id ASC
+         LIMIT 500
+         FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM public.scheduled_messages sm
+       USING stale_terminal
+       WHERE sm.id = stale_terminal.id`,
+      [nowIsoStr]
+    );
     const claimed = await client.query(
       `WITH due AS (
          SELECT id FROM public.scheduled_messages
-         WHERE status = 'pending' AND send_at <= $1
+         WHERE (status = 'pending' AND send_at <= $1)
+            OR (status = 'processing' AND lease_until <= $1)
          ORDER BY send_at ASC, id ASC
          LIMIT $2
          FOR UPDATE SKIP LOCKED
        )
-       DELETE FROM public.scheduled_messages sm
-       USING due
+       UPDATE public.scheduled_messages sm
+       SET status = 'processing',
+           claim_token = gen_random_uuid()::text,
+           lease_until = $1::timestamptz + ($3::int * interval '1 millisecond'),
+           attempts = sm.attempts + 1,
+           updated_at = $1
+       FROM due
        WHERE sm.id = due.id
        RETURNING sm.*`,
-      [nowIsoStr, limit]
+      [nowIsoStr, limit, leaseMs]
     );
     await client.query('COMMIT');
     return claimed.rows.map(mapScheduledRow).sort((a, b) => a.send_at.localeCompare(b.send_at) || a.id - b.id);
@@ -306,16 +337,43 @@ export async function claimDueScheduledMessagesFromPostgres(
   }
 }
 
+export async function releaseScheduledMessageClaimFromPostgres(input: {
+  id: number;
+  claimToken: string;
+  status: 'pending' | 'failed';
+  error?: string | null;
+  now?: string;
+}): Promise<boolean> {
+  await ensureLegacySnapshotScheduledImported();
+  try {
+    const result = await pool.query(
+      `UPDATE public.scheduled_messages
+       SET status = $3, error = $4, claim_token = NULL, lease_until = NULL, updated_at = $5
+       WHERE id = $1 AND status = 'processing' AND claim_token = $2
+       RETURNING id`,
+      [input.id, input.claimToken, input.status, input.error ?? null, input.now ?? new Date().toISOString()]
+    );
+    return result.rowCount === 1;
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
 export async function restoreScheduledMessageInPostgres(rec: ScheduledMessageRecord): Promise<void> {
+  const restoredStatus = rec.status === 'processing' ? 'pending' : rec.status;
   try {
     await pool.query(
       `INSERT INTO public.scheduled_messages
-        (id, chat_id, sender_id, body, reply_to, send_at, status, error, sent_message_id, created_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        (id, chat_id, sender_id, body, reply_to, send_at, status, error, sent_message_id,
+         claim_token, lease_until, attempts, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, NULL, $10, $11, $12)
        ON CONFLICT (id) DO UPDATE SET
          status = EXCLUDED.status,
          error = EXCLUDED.error,
          sent_message_id = EXCLUDED.sent_message_id,
+         claim_token = NULL,
+         lease_until = NULL,
+         attempts = EXCLUDED.attempts,
          updated_at = EXCLUDED.updated_at`,
       [
         rec.id,
@@ -324,9 +382,10 @@ export async function restoreScheduledMessageInPostgres(rec: ScheduledMessageRec
         rec.body,
         rec.reply_to ?? null,
         rec.send_at,
-        rec.status,
+        restoredStatus,
         rec.error ?? null,
         rec.sent_message_id ?? null,
+        rec.attempts ?? 0,
         rec.created_at,
         rec.updated_at,
       ]

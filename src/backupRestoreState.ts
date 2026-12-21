@@ -195,7 +195,17 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
   const scheduledMessages = Array.isArray(snap.scheduledMessages)
     ? snap.scheduledMessages
         .filter((entry): entry is [number, NonNullable<(typeof entry)[1]>] => Boolean(entry[1]))
-        .map(([, sm]) => ({ ...sm }))
+        .map(([, sm]) => ({
+          ...sm,
+          // A processing lease belongs to the process that created the backup.
+          // It cannot be resumed after restore, regardless of the target backend.
+          status: sm.status === 'processing' ? 'pending' : sm.status,
+          claim_token: null,
+          lease_until: null,
+          attempts: typeof sm.attempts === 'number' && Number.isInteger(sm.attempts) && sm.attempts >= 0
+            ? sm.attempts
+            : 0,
+        }))
     : [];
   const chatTasks = Array.isArray(snap.chatTasks)
     ? snap.chatTasks

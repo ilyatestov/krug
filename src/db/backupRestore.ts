@@ -93,7 +93,7 @@ export function hasCustomBackupRestoreClientFactory(): boolean {
 
 const VALID_WORKSPACE_ROLES = new Set(['owner', 'admin', 'member']);
 
-const VALID_SCHEDULED_STATUSES = new Set(['pending', 'sent', 'failed']);
+const VALID_SCHEDULED_STATUSES = new Set(['pending', 'processing', 'sent', 'failed']);
 
 const TRUNCATE_RESTORE_SQL = `TRUNCATE TABLE
   public.workspace_chats,
@@ -573,20 +573,21 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
     }
 
     for (const sm of state.scheduledMessages) {
+      const restoredStatus = sm.status === 'processing' ? 'pending' : sm.status;
       if (
         !Number.isInteger(sm.id) ||
         sm.id <= 0 ||
         !validChatIds.has(sm.chat_id) ||
         !validUserIds.has(sm.sender_id) ||
-        !VALID_SCHEDULED_STATUSES.has(sm.status)
+        !VALID_SCHEDULED_STATUSES.has(restoredStatus)
       ) {
         continue;
       }
       await client.query(
         `INSERT INTO public.scheduled_messages (
           id, chat_id, sender_id, body, reply_to, send_at,
-          status, error, sent_message_id, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          status, error, sent_message_id, claim_token, lease_until, attempts, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, NULL, $10, $11, $12)`,
         [
           sm.id,
           sm.chat_id,
@@ -594,9 +595,10 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
           sm.body,
           sm.reply_to ?? null,
           toTimestamp(sm.send_at, fallbackNow),
-          sm.status,
+          restoredStatus,
           sm.error ?? null,
           sm.sent_message_id ?? null,
+          typeof sm.attempts === 'number' && Number.isInteger(sm.attempts) && sm.attempts >= 0 ? sm.attempts : 0,
           toTimestamp(sm.created_at, fallbackNow),
           toTimestamp(sm.updated_at, fallbackNow),
         ]
