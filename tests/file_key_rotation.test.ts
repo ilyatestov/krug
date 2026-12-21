@@ -137,13 +137,32 @@ describe('file encryption key rotation with immutable object keys', () => {
 
   it('uses independent immutable objects for concurrent rotations', async () => {
     const candidates: FileRecord[] = [];
-    let release!: () => void;
-    const barrier = new Promise<void>((resolve) => { release = resolve; });
+    let active = {
+      storageKey: file.storage_key,
+      keyId: file.key_id,
+      ivB64: file.iv.toString('base64'),
+      authTagB64: file.auth_tag.toString('base64'),
+    };
     const tx = {
-      async upsertFile(candidate: FileRecord, storageKey: string | null) {
+      async updateFileIfUnchanged(
+        candidate: FileRecord,
+        expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+        storageKey: string | null
+      ) {
+        if (
+          active.storageKey !== expected.storageKey ||
+          active.keyId !== expected.keyId ||
+          active.ivB64 !== expected.ivB64 ||
+          active.authTagB64 !== expected.authTagB64
+        ) return false;
+        active = {
+          storageKey,
+          keyId: candidate.key_id,
+          ivB64: candidate.iv.toString('base64'),
+          authTagB64: candidate.auth_tag.toString('base64'),
+        };
         candidates.push({ ...candidate, storage_key: storageKey });
-        if (candidates.length === 2) release();
-        await barrier;
+        return true;
       },
     };
     setDbBackendForTests({
@@ -160,19 +179,16 @@ describe('file encryption key rotation with immutable object keys', () => {
       rotateFileEncryptionKeys('v3'),
     ]);
 
-    assert.equal(candidates.length, 2);
+    assert.equal(candidates.length, 1, 'only one concurrent rotation may win the source-version compare-and-swap');
     assert.ok(candidates[0].storage_key);
-    assert.ok(candidates[1].storage_key);
-    assert.notEqual(candidates[0].storage_key, candidates[1].storage_key);
     assert.deepEqual(await getEncryptedObject(originalStorageKey), originalCiphertext);
 
-    for (const candidate of candidates) {
-      const object = await getEncryptedObject(candidate.storage_key!);
-      assert.ok(object);
-      assert.deepEqual(
-        decryptBuffer(object!, candidate.iv, candidate.auth_tag, candidate.key_id),
-        plaintext
-      );
-    }
+    const candidate = candidates[0];
+    const object = await getEncryptedObject(candidate.storage_key!);
+    assert.ok(object);
+    assert.deepEqual(
+      decryptBuffer(object!, candidate.iv, candidate.auth_tag, candidate.key_id),
+      plaintext
+    );
   });
 });
