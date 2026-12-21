@@ -116,5 +116,28 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     assert.equal(row.storage_key, winner.storage_key);
     assert.equal(row.iv_b64, winner.iv.toString('base64'));
     assert.equal(row.auth_tag_b64, winner.auth_tag.toString('base64'));
+
+    // A deleted/recreated row can reuse the same numeric ID and old encryption
+    // metadata. The checksum comparison prevents a stale rotation from winning
+    // against a different file generation (an ABA-style race).
+    await pool.query(
+      `UPDATE public.files
+       SET key_id = 'v1', storage_key = NULL, iv_b64 = $2, auth_tag_b64 = $3, checksum = $4
+       WHERE id = $1`,
+      [fileId, initialIv.toString('base64'), initialTag.toString('base64'), 'b'.repeat(64)]
+    );
+    const staleGenerationWrite = await persistFileRotationAsync(
+      candidateV2,
+      expected,
+      candidateV2.storage_key!
+    );
+    assert.equal(staleGenerationWrite, false);
+    const afterStaleWrite = await pool.query(
+      'SELECT checksum, key_id, storage_key FROM public.files WHERE id = $1',
+      [fileId]
+    );
+    assert.equal(afterStaleWrite.rows[0]?.checksum, 'b'.repeat(64));
+    assert.equal(afterStaleWrite.rows[0]?.key_id, 'v1');
+    assert.equal(afterStaleWrite.rows[0]?.storage_key, null);
   });
 });
