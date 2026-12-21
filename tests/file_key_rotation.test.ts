@@ -97,10 +97,10 @@ describe('file encryption key rotation with immutable object keys', () => {
   });
 
   it('keeps both object versions readable when COMMIT succeeds but its acknowledgement is lost', async () => {
-    let committed: FileRecord | null = null;
+    const committed: { current: FileRecord | null } = { current: null };
     const tx = {
       async upsertFile(candidate: FileRecord, storageKey: string | null) {
-        committed = { ...candidate, storage_key: storageKey };
+        committed.current = { ...candidate, storage_key: storageKey };
       },
     };
     setDbBackendForTests({
@@ -115,14 +115,15 @@ describe('file encryption key rotation with immutable object keys', () => {
     });
 
     await assert.rejects(() => rotateFileEncryptionKeys('v2'));
-    assert.ok(committed?.storage_key);
-    assert.notEqual(committed?.storage_key, originalStorageKey);
+    const persisted = committed.current;
+    assert.ok(persisted?.storage_key);
+    assert.notEqual(persisted.storage_key, originalStorageKey);
     const oldObject = await getEncryptedObject(originalStorageKey);
-    const committedObject = await getEncryptedObject(committed!.storage_key!);
+    const committedObject = await getEncryptedObject(persisted.storage_key);
     assert.deepEqual(oldObject, originalCiphertext);
     assert.ok(committedObject);
     assert.deepEqual(
-      decryptBuffer(committedObject!, committed!.iv, committed!.auth_tag, committed!.key_id),
+      decryptBuffer(committedObject!, persisted.iv, persisted.auth_tag, persisted.key_id),
       plaintext
     );
   });
