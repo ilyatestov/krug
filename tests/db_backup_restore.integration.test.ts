@@ -156,7 +156,10 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
 
     // Include a valid encrypted external object and verify restore checks its contents, not just existence.
     process.env['KRUG_STORAGE_DRIVER'] = 'memory';
-    const fileId = 12345;
+    const fileIdResult = await pool.query(
+      "SELECT nextval(pg_get_serial_sequence('public.files', 'id')) AS id"
+    );
+    const fileId = Number(fileIdResult.rows[0]?.id);
     const filePlaintext = Buffer.from('external backup file integrity check');
     const fileChecksum = createHash('sha256').update(filePlaintext).digest('hex');
     const encryptedFile = encryptBuffer(filePlaintext, 'v1');
