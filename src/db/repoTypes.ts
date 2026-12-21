@@ -106,7 +106,7 @@ export interface DbTxContext {
   upsertFile(file: FileRecord, storageKey: string | null): Promise<void>;
   updateFileIfUnchanged?(
     file: FileRecord,
-    expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+    expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
     storageKey: string | null
   ): Promise<boolean>;
   deleteFile(fileId: number): Promise<void>;
