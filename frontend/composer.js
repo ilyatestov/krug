@@ -38,6 +38,9 @@ export function createComposerController({
     const nextHeight = Math.min(140, Math.max(44, dom.msgInput.scrollHeight));
     dom.msgInput.style.height = `${nextHeight}px`;
   }
+  const persistDraft = (text) => { if (state.currentUser && state.currentChatId) (actions.scheduleDraftSync ? actions.scheduleDraftSync(state.currentChatId, text) : writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, text)); };
+  const clearSyncedDraft = () => { if (state.currentUser && state.currentChatId) (actions.clearDraftSync ? actions.clearDraftSync(state.currentChatId) : writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, '')); };
+  const applyMd = (kind) => { const r = applyMarkdownFormat(dom.msgInput.value, dom.msgInput.selectionStart, dom.msgInput.selectionEnd, kind); dom.msgInput.value = r.value; dom.msgInput.focus(); dom.msgInput.setSelectionRange(r.selectionStart, r.selectionEnd); autoResizeComposer(); persistDraft(dom.msgInput.value); };
 
   function closeEmojiPicker(restoreFocus = false) {
     if (dom.emojiPicker) dom.emojiPicker.classList.add('hidden');
@@ -66,9 +69,7 @@ export function createComposerController({
         dom.msgInput.focus();
         dom.msgInput.setSelectionRange(nextPos, nextPos);
         autoResizeComposer();
-        if (state.currentUser && state.currentChatId) {
-          writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
-        }
+        persistDraft(dom.msgInput.value);
         closeEmojiPicker();
       });
       dom.emojiPicker.appendChild(btn);
@@ -93,9 +94,7 @@ export function createComposerController({
     dom.msgInput.focus();
     dom.msgInput.setSelectionRange(result.caret, result.caret);
     autoResizeComposer();
-    if (state.currentUser && state.currentChatId) {
-      writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
-    }
+    persistDraft(dom.msgInput.value);
     hideMentionPopup();
   }
 
@@ -296,29 +295,14 @@ export function createComposerController({
     });
 
     document.querySelectorAll('#formatToolbar button[data-md]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kind = btn.getAttribute('data-md');
-        const result = applyMarkdownFormat(
-          dom.msgInput.value,
-          dom.msgInput.selectionStart,
-          dom.msgInput.selectionEnd,
-          kind
-        );
-        dom.msgInput.value = result.value;
-        dom.msgInput.focus();
-        dom.msgInput.setSelectionRange(result.selectionStart, result.selectionEnd);
-        autoResizeComposer();
-        if (state.currentUser && state.currentChatId) {
-          writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
-        }
-      });
+      btn.addEventListener('click', () => applyMd(btn.getAttribute('data-md')));
     });
 
     dom.msgInput.addEventListener('input', () => {
       autoResizeComposer();
       updateMentionPopup();
       if (state.currentUser && state.currentChatId) {
-        writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
+        persistDraft(dom.msgInput.value);
         actions.renderChatList();
       }
       sendTypingSignal('typing');
@@ -354,6 +338,11 @@ export function createComposerController({
           hideMentionPopup();
           return;
         }
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        const mdMap = { b: 'bold', i: 'italic', e: 'code' };
+        const mdKind = mdMap[e.key.toLowerCase()];
+        if (mdKind) { e.preventDefault(); applyMd(mdKind); return; }
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
         e.preventDefault();
@@ -437,7 +426,7 @@ export function createComposerController({
       dom.msgInput.value = '';
       autoResizeComposer();
       if (state.currentUser) {
-        writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, '');
+        clearSyncedDraft();
         actions.renderChatList();
       }
       state.replyToMsg = null;
@@ -456,7 +445,7 @@ export function createComposerController({
           dom.msgInput.value = body;
           autoResizeComposer();
           if (state.currentUser) {
-            writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, body);
+            persistDraft(body);
             actions.renderChatList();
           }
           showToast(err.message);
@@ -496,7 +485,7 @@ export function createComposerController({
         void openScheduledMessagesModal({
           currentChatId: state.currentChatId,
           getDraftText: () => dom.msgInput.value,
-          clearDraftText: () => { dom.msgInput.value = ''; autoResizeComposer(); if (state.currentUser) writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, ''); },
+          clearDraftText: () => { dom.msgInput.value = ''; autoResizeComposer(); clearSyncedDraft(); },
           api, openModal, closeModal, showToast,
           onSentNow: (msg) => { actions.appendMessage(msg); actions.loadChats(); },
         });

@@ -201,6 +201,10 @@ export function createRealtimeEventHandler({
       ) {
         void state.activeWorkspaceModal.refresh();
       }
+    } else if (msg.event === 'draft_updated') {
+      if (typeof actions.handleDraftUpdated === 'function') {
+        actions.handleDraftUpdated(msg);
+      }
     } else if (typeof msg.event === 'string' && msg.event.startsWith('call_')) {
       if (typeof actions.handleCallEvent === 'function') {
         actions.handleCallEvent(msg);

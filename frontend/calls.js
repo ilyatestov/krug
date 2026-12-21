@@ -3,20 +3,30 @@ import {
   renderCallOverlayView,
   renderIncomingCallBanner,
 } from './calls-ui.js';
+import {
+  DEFAULT_ADAPTIVE_BITRATE,
+  STATS_POLL_INTERVAL_MS,
+  acquireLocalMedia,
+  applyAdaptiveBitrateForPeers,
+  chooseAdaptiveVideoBitrate,
+  computeCallQuality,
+  createIceResilienceController,
+  normalizeCallConfig,
+  normalizeIceServers,
+  pollPeersCallStats,
+  processCallSignalMessage,
+  replacePeerVideoTrack,
+  stopMediaStreamTracks,
+} from './calls-quality.js';
 
-export { formatCallDuration };
-
-export function normalizeIceServers(raw) {
-  const fallback = [{ urls: 'stun:stun.l.google.com:19302' }];
-  if (!Array.isArray(raw)) return fallback;
-  const valid = raw.filter(
-    (item) =>
-      item &&
-      typeof item === 'object' &&
-      (typeof item.urls === 'string' || Array.isArray(item.urls))
-  );
-  return valid.length > 0 ? valid : fallback;
-}
+export {
+  DEFAULT_ADAPTIVE_BITRATE,
+  chooseAdaptiveVideoBitrate,
+  computeCallQuality,
+  formatCallDuration,
+  normalizeCallConfig,
+  normalizeIceServers,
+};
 
 export function createCallController({
   state,
@@ -27,18 +37,23 @@ export function createCallController({
 }) {
   let localStream = null;
   let screenStream = null;
-  let iceServers = null;
+  let callConfig = null;
+  let callConfigExpiresMs = 0;
   let timerId = null;
+  let statsTimerId = null;
   let startedMs = 0;
   let localAudioEnabled = true;
   let localVideoEnabled = false;
   let localScreenEnabled = false;
   let activeChatId = null;
   let activeCallId = null;
+  let callQuality = null;
+  let isReconnecting = false;
   let participants = new Map();
   const peers = new Map();
   const remoteStreams = new Map();
   const pendingIce = new Map();
+  const prevInboundStats = new Map();
   const activeCallsByChat = new Map();
 
   function stopTimer() {
@@ -97,6 +112,8 @@ export function createCallController({
       localVideoEnabled,
       localScreenEnabled,
       startedMs,
+      callQuality,
+      isReconnecting,
       getChatTitle,
       onToggleAudio: toggleAudio,
       onToggleVideo: () => void toggleVideo(),
@@ -115,18 +132,63 @@ export function createCallController({
       : 'Начать аудио/видеозвонок';
   }
 
-  async function ensureIceServers() {
-    if (iceServers) return iceServers;
-    try {
-      const cfg = await api('/calls/config');
-      iceServers = normalizeIceServers(cfg?.ice_servers);
-    } catch {
-      iceServers = normalizeIceServers(null);
-    }
-    return iceServers;
+  function updateQualityUi() {
+    const el = dom.callOverlay?.querySelector('#callQualityText');
+    if (!el) return;
+    el.textContent = isReconnecting
+      ? ' · Переподключение…'
+      : callQuality && callQuality.label
+        ? ` · ${callQuality.label}`
+        : '';
   }
 
+  async function ensureCallConfig({ force = false } = {}) {
+    if (!force && callConfig && Date.now() < callConfigExpiresMs) return callConfig;
+    try {
+      const raw = await api('/calls/config');
+      callConfig = normalizeCallConfig(raw);
+    } catch {
+      callConfig = normalizeCallConfig(null);
+    }
+    const refreshAfterMs = Math.max(30, callConfig.iceTtlSeconds - 60) * 1000;
+    callConfigExpiresMs = Date.now() + refreshAfterMs;
+    return callConfig;
+  }
+
+  function updateReconnectingFlag() {
+    let anyReconnecting = false;
+    for (const pc of peers.values()) {
+      if (pc.connectionState === 'disconnected' || pc.iceConnectionState === 'disconnected') {
+        anyReconnecting = true;
+        break;
+      }
+    }
+    if (isReconnecting !== anyReconnecting) {
+      isReconnecting = anyReconnecting;
+      updateQualityUi();
+    }
+  }
+
+  const iceResilience = createIceResilienceController({
+    peers,
+    getActiveChatId: () => activeChatId,
+    realtime,
+    isConfigExpired: () => Date.now() >= callConfigExpiresMs,
+    ensureCallConfig,
+    onExhausted: (peerId) => {
+      closePeer(peerId);
+      updateReconnectingFlag();
+      renderOverlay();
+    },
+    onReconnecting: () => {
+      isReconnecting = true;
+      updateQualityUi();
+    },
+  });
+
   function closePeer(peerId) {
+    iceResilience.clearPeer(peerId);
+    prevInboundStats.delete(peerId);
     const pc = peers.get(peerId);
     if (pc) {
       try {
@@ -136,6 +198,30 @@ export function createCallController({
     }
     remoteStreams.delete(peerId);
     pendingIce.delete(peerId);
+  }
+
+  async function pollCallStats() {
+    if (!activeChatId || peers.size === 0) return;
+    const quality = await pollPeersCallStats(peers, prevInboundStats);
+    if (quality) {
+      callQuality = quality;
+      updateQualityUi();
+      void applyAdaptiveBitrateForPeers(peers, quality.level, callConfig);
+    }
+  }
+
+  function stopStatsPolling() {
+    if (statsTimerId) {
+      clearInterval(statsTimerId);
+      statsTimerId = null;
+    }
+  }
+
+  function startStatsPolling() {
+    stopStatsPolling();
+    statsTimerId = setInterval(() => {
+      void pollCallStats();
+    }, STATS_POLL_INTERVAL_MS);
   }
 
   function sendMediaState() {
@@ -150,27 +236,21 @@ export function createCallController({
   }
 
   function replaceOutgoingVideoTrack(track) {
-    for (const pc of peers.values()) {
-      const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
-      if (sender) {
-        void sender.replaceTrack(track).catch(() => {});
-      } else if (track && localStream) {
-        try {
-          pc.addTrack(track, localStream);
-        } catch {}
-      }
-    }
+    replacePeerVideoTrack(peers, track, localStream);
   }
 
   async function createPeerConnection(peerId) {
     const existing = peers.get(peerId);
     if (existing) return existing;
-    const servers = await ensureIceServers();
+    const cfg = await ensureCallConfig();
     if (typeof RTCPeerConnection === 'undefined') {
       showToast('Браузер не поддерживает WebRTC');
       return null;
     }
-    const pc = new RTCPeerConnection({ iceServers: servers });
+    const pc = new RTCPeerConnection({
+      iceServers: cfg.iceServers,
+      iceTransportPolicy: cfg.iceTransportPolicy,
+    });
     peers.set(peerId, pc);
 
     if (localStream) {
@@ -208,8 +288,19 @@ export function createCallController({
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      if (pc.connectionState === 'connected') {
+        iceResilience.clearPeer(peerId);
+        updateReconnectingFlag();
+        void pollCallStats();
+      } else if (pc.connectionState === 'disconnected') {
+        updateReconnectingFlag();
+        iceResilience.scheduleRestart(peerId, false);
+      } else if (pc.connectionState === 'failed') {
+        updateReconnectingFlag();
+        iceResilience.scheduleRestart(peerId, true);
+      } else if (pc.connectionState === 'closed') {
         closePeer(peerId);
+        updateReconnectingFlag();
         renderOverlay();
       }
     };
@@ -245,24 +336,6 @@ export function createCallController({
     }
   }
 
-  async function acquireMedia(mode) {
-    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
-      return null;
-    }
-    try {
-      return await navigator.mediaDevices.getUserMedia({ audio: true, video: mode === 'video' });
-    } catch {
-      if (mode === 'video') {
-        try {
-          return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-        } catch {
-          return null;
-        }
-      }
-      return null;
-    }
-  }
-
   async function startOrJoinCall(chatId, mode = 'audio') {
     const targetChatId = Number(chatId);
     if (!targetChatId || !state.currentUser) return;
@@ -278,7 +351,7 @@ export function createCallController({
     state.incomingCall = null;
     renderIncoming();
 
-    localStream = await acquireMedia(mode);
+    localStream = await acquireLocalMedia(mode);
     localAudioEnabled = Boolean(localStream && localStream.getAudioTracks().length > 0);
     localVideoEnabled = Boolean(localStream && localStream.getVideoTracks().length > 0);
     localScreenEnabled = false;
@@ -287,6 +360,8 @@ export function createCallController({
     }
 
     startTimer();
+    startStatsPolling();
+    iceResilience.attachNetworkListeners();
     renderOverlay();
     realtime.sendWs({
       event: 'call_join',
@@ -300,27 +375,27 @@ export function createCallController({
   }
 
   function stopScreenTracks() {
-    if (screenStream) {
-      for (const t of screenStream.getTracks()) t.stop();
-      screenStream = null;
-    }
+    stopMediaStreamTracks(screenStream);
+    screenStream = null;
     localScreenEnabled = false;
   }
 
   function leaveCall({ notifyServer = true } = {}) {
     const prevChatId = activeChatId;
     stopTimer();
+    stopStatsPolling();
+    iceResilience.detachNetworkListeners();
     stopScreenTracks();
-    if (localStream) {
-      for (const t of localStream.getTracks()) t.stop();
-      localStream = null;
-    }
+    stopMediaStreamTracks(localStream);
+    localStream = null;
     for (const peerId of Array.from(peers.keys())) {
       closePeer(peerId);
     }
     participants.clear();
     activeChatId = null;
     activeCallId = null;
+    callQuality = null;
+    isReconnecting = false;
     localAudioEnabled = true;
     localVideoEnabled = false;
     state.activeCall = null;
@@ -471,37 +546,15 @@ export function createCallController({
       }
       updateCallButtonState();
     } else if (msg.event === 'call_signal' && activeChatId === chatId) {
-      const fromId = Number(msg.from_user_id || 0);
-      if (!fromId || fromId === Number(state.currentUser?.id || 0)) return;
-      void (async () => {
-        const pc = await createPeerConnection(fromId);
-        if (!pc) return;
-        try {
-          if (msg.signal_type === 'offer' && msg.payload) {
-            await pc.setRemoteDescription(msg.payload);
-            await flushPendingIce(fromId, pc);
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            realtime.sendWs({
-              event: 'call_signal',
-              chat_id: chatId,
-              to_user_id: fromId,
-              signal_type: 'answer',
-              payload: answer,
-            });
-          } else if (msg.signal_type === 'answer' && msg.payload) {
-            await pc.setRemoteDescription(msg.payload);
-            await flushPendingIce(fromId, pc);
-          } else if (msg.signal_type === 'candidate' && msg.payload) {
-            if (pc.remoteDescription) await pc.addIceCandidate(msg.payload);
-            else {
-              const q = pendingIce.get(fromId) || [];
-              q.push(msg.payload);
-              pendingIce.set(fromId, q);
-            }
-          }
-        } catch {}
-      })();
+      void processCallSignalMessage({
+        msg,
+        chatId,
+        myUserId: Number(state.currentUser?.id || 0),
+        pendingIce,
+        createPeerConnection,
+        flushPendingIce,
+        realtime,
+      });
     }
   }
 

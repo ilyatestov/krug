@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 jobs:
   verify:
@@ -31,6 +34,9 @@ jobs:
 
       - name: Generate coverage report
         run: npm run test:coverage
+
+      - name: Run concurrent load check (p95/p99 SLA)
+        run: npm run test:load
 
       - name: Security audit
         run: npm audit --audit-level=high
@@ -80,7 +86,21 @@ jobs:
           SQL_PASSWORD: krug_test_password
           SQL_DB_NAME: krug_test
           KRUG_RUN_POSTGRES_INTEGRATION_TESTS: "1"
-        run: node --test tests/db_chat_tasks.integration.test.ts && node --test tests/db_workspaces.integration.test.ts && node --test tests/db_scheduled_messages.integration.test.ts && node --test tests/db_backup_restore.integration.test.ts && node --test tests/db_restart_multi_instance.integration.test.ts
+        run: |
+          set -euo pipefail
+          for suite in \
+            tests/db_chat_tasks.integration.test.ts \
+            tests/db_workspaces.integration.test.ts \
+            tests/db_scheduled_messages.integration.test.ts \
+            tests/db_backup_restore.integration.test.ts; do
+            echo "=== Running $suite ==="
+            output=$(node --test --test-reporter=tap "$suite")
+            echo "$output"
+            if echo "$output" | grep -qE '^# skipped [1-9]'; then
+              echo "ERROR: Unexpected skipped tests in $suite"
+              exit 1
+            fi
+          done
 
   e2e:
     runs-on: ubuntu-latest

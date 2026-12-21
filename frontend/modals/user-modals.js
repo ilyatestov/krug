@@ -515,6 +515,33 @@ export async function openProfileModal({
         srvBtn.textContent = 'Адрес сервера (Android)';
         srvBtn.addEventListener('click', onAndroidSettings);
         stack.appendChild(srvBtn);
+
+        const androidBridge = typeof window !== 'undefined' ? window.KrugAndroid : null;
+        if (
+          androidBridge &&
+          typeof androidBridge.isBiometricAvailable === 'function' &&
+          typeof androidBridge.isBiometricLockEnabled === 'function' &&
+          typeof androidBridge.setBiometricLockEnabled === 'function' &&
+          androidBridge.isBiometricAvailable()
+        ) {
+          const bioBtn = document.createElement('button');
+          bioBtn.type = 'button';
+          bioBtn.className = 'secondary';
+          const syncBioLabel = () => {
+            const on = Boolean(androidBridge.isBiometricLockEnabled());
+            bioBtn.textContent = on
+              ? 'Биометрическая блокировка: вкл'
+              : 'Биометрическая блокировка: выкл';
+          };
+          syncBioLabel();
+          bioBtn.addEventListener('click', () => {
+            const next = !androidBridge.isBiometricLockEnabled();
+            androidBridge.setBiometricLockEnabled(next);
+            syncBioLabel();
+            showToast(next ? 'Биометрическая блокировка включена' : 'Биометрическая блокировка выключена');
+          });
+          stack.appendChild(bioBtn);
+        }
       }
 
       body.appendChild(stack);

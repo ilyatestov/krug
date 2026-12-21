@@ -1,4 +1,7 @@
-const CACHE_NAME = 'krug-shell-v22';
+const CACHE_NAME = 'krug-shell-v25';
+const MEDIA_CACHE_NAME = 'krug-media-v1';
+const MAX_MEDIA_CACHE_ENTRIES = 60;
+const MAX_MEDIA_CACHE_BYTES = 5 * 1024 * 1024;
 const SHELL_ASSETS = [
   '/',
   '/ui',
@@ -8,10 +11,12 @@ const SHELL_ASSETS = [
   '/app.js',
   '/auth-ui.js',
   '/calls.js',
+  '/calls-quality.js',
   '/calls-ui.js',
   '/chat-header.js',
   '/chat-list.js',
   '/composer.js',
+  '/draft-sync.js',
   '/feed.js',
   '/format.js',
   '/format-chats.js',
@@ -66,10 +71,29 @@ self.addEventListener('message', (event) => {
   }
 });
 
+function isCacheableMediaPath(pathname) {
+  return pathname.startsWith('/files/download/') || pathname.startsWith('/files/thumb/');
+}
+
+async function trimMediaCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_MEDIA_CACHE_ENTRIES) return;
+    const excess = keys.length - MAX_MEDIA_CACHE_ENTRIES;
+    for (let i = 0; i < excess; i++) {
+      await cache.delete(keys[i]);
+    }
+  } catch {}
+}
+
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== MEDIA_CACHE_NAME)
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
@@ -80,6 +104,30 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  if (isCacheableMediaPath(url.pathname)) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE_NAME).then(async (cache) => {
+        const cached = await cache.match(req);
+        try {
+          const res = await fetch(req);
+          if (res && res.ok) {
+            const contentLen = Number(res.headers.get('content-length') || 0);
+            if (!contentLen || contentLen <= MAX_MEDIA_CACHE_BYTES) {
+              const copy = res.clone();
+              void cache.put(req, copy).then(() => trimMediaCache(cache)).catch(() => {});
+            }
+          }
+          return res;
+        } catch {
+          if (cached) return cached;
+          return Response.error();
+        }
+      })
+    );
+    return;
+  }
+
   if (!SHELL_ASSETS.includes(url.pathname)) return;
 
   if (isIconAsset(url.pathname)) {

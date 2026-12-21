@@ -52,6 +52,7 @@ import { chatMediaRouter } from './chatMediaRoutes.ts';
 import { chatMemberRouter } from './chatMemberRoutes.ts';
 import { inviteRouter, searchRouter } from './discoveryRoutes.ts';
 import { messageRouter } from './messageRoutes.ts';
+import { draftsRouter } from './drafts.ts';
 
 export {
   buildPollView,
@@ -67,6 +68,7 @@ export {
 };
 
 export const chatRouter = Router();
+chatRouter.use(draftsRouter);
 
 // ---------------- Chat CRUD, Direct, Saved & Folders ----------------
 

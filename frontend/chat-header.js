@@ -206,7 +206,11 @@ export function createChatController({
 
   async function selectChat(chatId) {
     if (state.currentUser && state.currentChatId && state.currentChatId !== chatId) {
-      writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
+      if (typeof actions.scheduleDraftSync === 'function') {
+        actions.scheduleDraftSync(state.currentChatId, dom.msgInput.value);
+      } else {
+        writeChatDraft(localStorage, state.currentUser.id, state.currentChatId, dom.msgInput.value);
+      }
     }
     state.currentChatId = chatId;
     state.oldestLoadedId = null;

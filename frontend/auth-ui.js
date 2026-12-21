@@ -147,6 +147,7 @@ export function createAuthController({
         actions.loadNotifications(),
         typeof actions.loadWorkspaces === 'function' ? actions.loadWorkspaces() : Promise.resolve(),
         typeof actions.syncActiveCalls === 'function' ? actions.syncActiveCalls() : Promise.resolve(),
+        typeof actions.hydrateDrafts === 'function' ? actions.hydrateDrafts() : Promise.resolve(),
       ]);
       if (!state.currentChatId && state.chats.length === 0) {
         actions.renderEmptyState('no-chat');

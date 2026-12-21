@@ -176,6 +176,204 @@ export async function openSharedMediaModal({
   }
 }
 
+export async function openWorkspaceMediaModal({
+  workspaceId,
+  workspaceName,
+  api,
+  fetchFileBlob,
+  thumbUrlCache,
+  formatTime,
+  openModal,
+  closeModal,
+  showToast,
+  onOpenLightbox,
+  onJumpToChatMessage,
+}) {
+  if (!workspaceId) return;
+  let activeTab = 'media';
+  let searchQuery = '';
+  let allItems = [];
+  let counts = { media: 0, files: 0, voice: 0, links: 0 };
+
+  const fetchData = async () => {
+    const qParam = searchQuery.trim() ? `&q=${encodeURIComponent(searchQuery.trim())}` : '';
+    const res = await api(`/workspaces/${workspaceId}/media?tab=all&limit=120${qParam}`);
+    counts = res?.counts || { media: 0, files: 0, voice: 0, links: 0 };
+    allItems = Array.isArray(res?.items) ? res.items : [];
+  };
+
+  try {
+    await fetchData();
+  } catch (err) {
+    showToast(err?.message || 'Не удалось загрузить материалы пространства');
+    return;
+  }
+
+  openModal(`Материалы: ${workspaceName || `Пространство #${workspaceId}`}`, (body) => {
+    const stack = document.createElement('div');
+    stack.className = 'stack';
+
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    searchInput.placeholder = 'Поиск файлов, ссылок и сообщений в пространстве…';
+    searchInput.setAttribute('aria-label', 'Поиск по материалам пространства');
+
+    const tabsRow = document.createElement('div');
+    tabsRow.className = 'shared-media-tabs';
+    tabsRow.setAttribute('role', 'tablist');
+
+    const contentBox = document.createElement('div');
+    contentBox.className = 'stack';
+    contentBox.style.maxHeight = '52dvh';
+    contentBox.style.overflowY = 'auto';
+
+    const tabBtns = new Map();
+    const syncTabLabels = () => {
+      const defs = {
+        media: `Медиа (${counts.media || 0})`,
+        files: `Файлы (${counts.files || 0})`,
+        voice: `Голосовые (${counts.voice || 0})`,
+        links: `Ссылки (${counts.links || 0})`,
+      };
+      for (const [key, b] of tabBtns.entries()) {
+        b.textContent = defs[key];
+        b.classList.toggle('secondary', key !== activeTab);
+        b.setAttribute('aria-selected', key === activeTab ? 'true' : 'false');
+      }
+    };
+
+    const renderTab = () => {
+      syncTabLabels();
+      contentBox.innerHTML = '';
+      const list = allItems.filter((item) => item.kind === activeTab);
+      if (list.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'card-item muted-text';
+        empty.textContent = searchQuery.trim()
+          ? 'По вашему запросу ничего не найдено'
+          : 'В этом разделе пространства пока ничего нет';
+        contentBox.appendChild(empty);
+        return;
+      }
+
+      if (activeTab === 'media') {
+        const grid = document.createElement('div');
+        grid.className = 'shared-media-grid';
+        const slides = list
+          .filter((item) => item.file)
+          .map((item) => ({
+            file: item.file,
+            messageId: item.message_id,
+            caption: `${item.chat_title} — ${item.body || item.file.filename}`,
+          }));
+        list.forEach((item, idx) => {
+          if (!item.file) return;
+          const tile = document.createElement('button');
+          tile.type = 'button';
+          tile.className = 'shared-media-tile';
+          tile.title = `${item.chat_title} · ${item.file.filename || ''}`;
+          tile.setAttribute('aria-label', `${item.file.filename || 'Изображение'} из ${item.chat_title}`);
+          const img = document.createElement('img');
+          img.alt = item.file.filename || '';
+          img.referrerPolicy = 'no-referrer';
+          const cached = thumbUrlCache.get(item.file.id);
+          if (cached) {
+            img.src = cached;
+          } else {
+            fetchFileBlob(item.file, true)
+              .then((blob) => {
+                const url = URL.createObjectURL(blob);
+                thumbUrlCache.set(item.file.id, url);
+                img.src = url;
+              })
+              .catch(() => {});
+          }
+          tile.appendChild(img);
+          tile.addEventListener('click', () => {
+            closeModal();
+            if (typeof onOpenLightbox === 'function') onOpenLightbox(slides, idx);
+          });
+          grid.appendChild(tile);
+        });
+        contentBox.appendChild(grid);
+        return;
+      }
+
+      for (const item of list) {
+        const card = document.createElement('div');
+        card.className = 'card-item stack';
+
+        const top = document.createElement('div');
+        top.className = 'row tabular-nums';
+        top.style.justifyContent = 'space-between';
+        const meta = document.createElement('span');
+        meta.className = 'muted-text';
+        meta.textContent = `${item.chat_title} · ${item.sender_username || 'Участник'} · ${formatTime(item.created_at)}`;
+        const jumpBtn = document.createElement('button');
+        jumpBtn.type = 'button';
+        jumpBtn.className = 'secondary sm';
+        jumpBtn.textContent = 'К сообщению';
+        jumpBtn.addEventListener('click', () => {
+          closeModal();
+          if (typeof onJumpToChatMessage === 'function') {
+            onJumpToChatMessage(item.chat_id, item.message_id);
+          }
+        });
+        top.append(meta, jumpBtn);
+        card.appendChild(top);
+
+        if (item.kind === 'links' && item.url && isSafeHttpUrl(item.url)) {
+          const a = document.createElement('a');
+          a.className = 'md-link';
+          a.href = item.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+          a.textContent = item.link_preview?.title ? `${item.link_preview.title} (${item.url})` : item.url;
+          card.appendChild(a);
+        } else if (item.kind === 'voice' && item.file) {
+          const lbl = document.createElement('div');
+          lbl.textContent = `Голосовое (${formatVoiceDuration(item.voice_duration_sec || 0)})`;
+          card.appendChild(lbl);
+        } else if (item.file) {
+          const info = document.createElement('div');
+          info.textContent = `${item.file.filename} (${formatBytes(item.file.size)})`;
+          card.appendChild(info);
+        }
+        contentBox.appendChild(card);
+      }
+    };
+
+    for (const key of ['media', 'files', 'voice', 'links']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sm';
+      b.setAttribute('role', 'tab');
+      b.addEventListener('click', () => {
+        activeTab = key;
+        renderTab();
+      });
+      tabBtns.set(key, b);
+      tabsRow.appendChild(b);
+    }
+
+    let debounceTimer = null;
+    searchInput.addEventListener('input', () => {
+      searchQuery = searchInput.value;
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(async () => {
+        try {
+          await fetchData();
+          if (contentBox.isConnected) renderTab();
+        } catch {}
+      }, 220);
+    });
+
+    stack.append(searchInput, tabsRow, contentBox);
+    body.appendChild(stack);
+    renderTab();
+  });
+}
+
 export function openPinnedMessagesModal({
   chatId,
   pinnedMessages,

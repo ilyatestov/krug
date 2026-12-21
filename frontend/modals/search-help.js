@@ -277,8 +277,13 @@ export function openHelpModal({ openModal }) {
     const shortcuts = [
       ['Отправить сообщение', 'Enter'],
       ['Перенос строки в сообщении', 'Shift + Enter'],
+      ['Жирный / курсив / код в поле ввода', 'Ctrl / Cmd + B / I / E'],
       ['Быстрый переход по чатам', 'Ctrl / Cmd + K'],
+      ['Следующий непрочитанный чат', 'Ctrl / Cmd + Shift + K'],
+      ['Фильтр «Непрочитанные»', 'Ctrl / Cmd + Shift + U'],
       ['Предыдущий / следующий чат', 'Alt + ↑ / ↓'],
+      ['Перейти к чату №1–9', 'Alt + 1…9'],
+      ['Рабочие пространства / материалы / задачи', 'Alt + W / M / T'],
       ['Поиск по текущему чату', '/'],
       ['Открыть эту справку', '?'],
       ['Закрыть окно / поиск', 'Esc'],
@@ -309,4 +314,57 @@ export function openHelpModal({ openModal }) {
     stack.append(mdTitle, mdInfo);
     body.appendChild(stack);
   });
+}
+
+export function handleGlobalShortcut(e, ctx) {
+  const {
+    state, dom, lightbox, composer, feed, chatController,
+    filterChatsByFolder, filterChatsByWorkspace, getAdjacentChatId,
+    renderChatList, closeModal, openModal,
+  } = ctx;
+  const inField = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+  if (lightbox.handleKeydown(e)) return;
+
+  if (e.key === 'Escape') {
+    if (dom.emojiPicker && !dom.emojiPicker.classList.contains('hidden')) composer.closeEmojiPicker(true);
+    else if (dom.modalBackdrop.style.display === 'flex') closeModal();
+    else if (dom.searchBar.style.display === 'flex') dom.searchBar.style.display = 'none';
+    else if (state.selectionMode) feed.setSelectionMode(false);
+    return;
+  }
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && e.shiftKey && key === 'k' && state.currentUser) {
+    const nextUnread = getAdjacentChatId(filterChatsByFolder(state.chats, 'unread'), state.currentChatId, 1);
+    if (nextUnread !== null) { e.preventDefault(); void chatController.selectChat(nextUnread); }
+  } else if (mod && e.shiftKey && key === 'u' && state.currentUser) {
+    e.preventDefault();
+    state.activeFolder = state.activeFolder === 'unread' ? 'all' : 'unread';
+    chatController.syncSidebarTabs();
+    renderChatList();
+  } else if (mod && key === 'k' && state.currentUser) {
+    e.preventDefault();
+    chatController.openGlobalSearch();
+  } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && state.currentUser) {
+    const wsChats = state.showArchived === 0 ? filterChatsByWorkspace(state.chats, state.activeWorkspaceId, state.workspaces) : state.chats;
+    const visible = state.showArchived === 0 ? filterChatsByFolder(wsChats, state.activeFolder) : state.chats;
+    const nextId = getAdjacentChatId(visible, state.currentChatId, e.key === 'ArrowDown' ? 1 : -1);
+    if (nextId !== null && nextId !== state.currentChatId) { e.preventDefault(); void chatController.selectChat(nextId); }
+  } else if (e.altKey && /^[1-9]$/.test(e.key) && state.currentUser && !inField) {
+    const wsChats = state.showArchived === 0 ? filterChatsByWorkspace(state.chats, state.activeWorkspaceId, state.workspaces) : state.chats;
+    const visible = state.showArchived === 0 ? filterChatsByFolder(wsChats, state.activeFolder) : state.chats;
+    const picked = visible[Number(e.key) - 1];
+    if (picked?.chat?.id) { e.preventDefault(); void chatController.selectChat(picked.chat.id); }
+  } else if (e.altKey && !inField && state.currentUser) {
+    if (key === 'w' && dom.workspaceManageBtn) { e.preventDefault(); dom.workspaceManageBtn.click(); }
+    else if (key === 'm' && state.currentChatId && dom.mediaBtn) { e.preventDefault(); dom.mediaBtn.click(); }
+    else if (key === 't' && state.currentChatId && dom.tasksBtn) { e.preventDefault(); dom.tasksBtn.click(); }
+  } else if (e.key === '/' && !inField && state.currentChatId) {
+    e.preventDefault();
+    dom.searchBar.style.display = 'flex';
+    dom.msgSearchInput.focus();
+  } else if (e.key === '?' && !inField) {
+    e.preventDefault();
+    openHelpModal({ openModal });
+  }
 }

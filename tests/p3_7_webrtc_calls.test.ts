@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { WebSocket } from 'ws';
 import { createApp } from '../server.ts';
-import { parseConfiguredIceServers, resetCallRoomsForTests } from '../src/calls.ts';
+import {
+  buildTurnCredentials,
+  parseConfiguredIceServers,
+  resetCallRoomsForTests,
+  resolveIceTransportPolicy,
+} from '../src/calls.ts';
 import { resetStore } from '../src/store.ts';
 import { attachWebSocket, resetRealtimeStateForTests } from '../src/ws.ts';
 
@@ -209,5 +215,64 @@ describe('P3-7: WebRTC Calls & Signaling', () => {
     const sw = fs.readFileSync(path.join(process.cwd(), 'frontend', 'sw.js'), 'utf8');
     assert.match(sw, /const CACHE_NAME = 'krug-shell-v(2[2-9]|[3-9]\d)'/);
     assert.ok(sw.includes("'/calls.js'"));
+  });
+
+  it('generates RFC 5389/5766 TURN REST ephemeral credentials, never leaks secret, and computes adaptive bitrate quality', async () => {
+    const turn = buildTurnCredentials(42, {
+      urlsRaw: 'turn:turn.example.com:3478?transport=udp,turns:turn.example.com:5349?transport=tcp,https://bad.example.com',
+      secret: 'top-secret-turn-key',
+      ttlSeconds: 1800,
+      nowSeconds: 1700000000,
+    });
+    assert.ok(turn);
+    assert.deepEqual(turn.urls, [
+      'turn:turn.example.com:3478?transport=udp',
+      'turns:turn.example.com:5349?transport=tcp',
+    ]);
+    assert.equal(turn.username, '1700001800:42');
+    const expectedHmac = crypto
+      .createHmac('sha1', 'top-secret-turn-key')
+      .update('1700001800:42')
+      .digest('base64');
+    assert.equal(turn.credential, expectedHmac);
+    assert.equal(resolveIceTransportPolicy('relay'), 'relay');
+    assert.equal(resolveIceTransportPolicy('anything'), 'all');
+
+    const prevUrls = process.env['KRUG_TURN_URLS'];
+    const prevSecret = process.env['KRUG_TURN_SECRET'];
+    try {
+      process.env['KRUG_TURN_URLS'] = 'turn:turn.example.com:3478';
+      process.env['KRUG_TURN_SECRET'] = 'never-leak-this-secret';
+      const user = await registerAndLogin('call_turn_bob');
+      const cfgRes = await req('/calls/config', { token: user.token });
+      assert.equal(cfgRes.status, 200);
+      assert.equal(cfgRes.data.turn_configured, true);
+      assert.ok(cfgRes.data.adaptive_bitrate?.video_low_bps > 0);
+      assert.equal(JSON.stringify(cfgRes.data).includes('never-leak-this-secret'), false);
+    } finally {
+      if (prevUrls === undefined) delete process.env['KRUG_TURN_URLS'];
+      else process.env['KRUG_TURN_URLS'] = prevUrls;
+      if (prevSecret === undefined) delete process.env['KRUG_TURN_SECRET'];
+      else process.env['KRUG_TURN_SECRET'] = prevSecret;
+    }
+
+    const callsMod = await import('../frontend/calls.js');
+    const good = callsMod.computeCallQuality({ rttMs: 42, lossPercent: 0.2, jitterMs: 5 });
+    const fair = callsMod.computeCallQuality({ rttMs: 180, lossPercent: 1, jitterMs: 10 });
+    const poor = callsMod.computeCallQuality({ rttMs: 360, lossPercent: 10, jitterMs: 70 });
+    assert.equal(good.level, 'good');
+    assert.equal(fair.level, 'fair');
+    assert.equal(poor.level, 'poor');
+    assert.ok(
+      callsMod.chooseAdaptiveVideoBitrate('good') > callsMod.chooseAdaptiveVideoBitrate('fair') &&
+        callsMod.chooseAdaptiveVideoBitrate('fair') > callsMod.chooseAdaptiveVideoBitrate('poor')
+    );
+
+    const turnConf = fs.readFileSync(path.join(process.cwd(), 'monitoring/turn/turnserver.conf'), 'utf8');
+    assert.match(turnConf, /use-auth-secret/);
+    assert.match(turnConf, /denied-peer-ip=127\.0\.0\.0-127\.255\.255\.255/);
+    const compose = fs.readFileSync(path.join(process.cwd(), 'docker-compose.yml'), 'utf8');
+    assert.match(compose, /coturn:/);
+    assert.match(compose, /profiles:\s*\["turn"\]/);
   });
 });

@@ -2,26 +2,59 @@ export function getDraftStorageKey(userId, chatId) {
   return `krug_draft_${userId}_${chatId}`;
 }
 
-export function readChatDraft(storage, userId, chatId) {
-  if (!storage || !userId || !chatId) return '';
+export function getDraftClientId(storage) {
+  const key = 'krug_draft_client_id';
   try {
-    return storage.getItem(getDraftStorageKey(userId, chatId)) || '';
+    const existing = storage?.getItem(key);
+    if (existing) return existing;
+    const generated = `c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    storage?.setItem(key, generated);
+    return generated;
   } catch {
-    return '';
+    return 'c_ephemeral';
   }
 }
 
-export function writeChatDraft(storage, userId, chatId, text) {
-  if (!storage || !userId || !chatId) return;
+export function readChatDraftMeta(storage, userId, chatId) {
+  if (!storage || !userId || !chatId) return { text: '', updatedAt: '' };
+  try {
+    const raw = storage.getItem(getDraftStorageKey(userId, chatId));
+    if (!raw) return { text: '', updatedAt: '' };
+    if (raw.startsWith('{"t":') || raw.startsWith('{"text":')) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        const text = typeof parsed.text === 'string' ? parsed.text : typeof parsed.t === 'string' ? parsed.t : '';
+        const updatedAt = typeof parsed.updatedAt === 'string' ? parsed.updatedAt : typeof parsed.u === 'string' ? parsed.u : '';
+        return { text, updatedAt };
+      }
+    }
+    return { text: raw, updatedAt: '' };
+  } catch {
+    return { text: '', updatedAt: '' };
+  }
+}
+
+export function writeChatDraftMeta(storage, userId, chatId, text, updatedAt = new Date().toISOString()) {
+  if (!storage || !userId || !chatId) return '';
   const key = getDraftStorageKey(userId, chatId);
   const val = String(text ?? '');
+  const stamp = updatedAt || new Date().toISOString();
   try {
     if (!val.trim()) {
       storage.removeItem(key);
     } else {
-      storage.setItem(key, val);
+      storage.setItem(key, JSON.stringify({ t: val, u: stamp }));
     }
   } catch {}
+  return stamp;
+}
+
+export function readChatDraft(storage, userId, chatId) {
+  return readChatDraftMeta(storage, userId, chatId).text;
+}
+
+export function writeChatDraft(storage, userId, chatId, text) {
+  writeChatDraftMeta(storage, userId, chatId, text);
 }
 
 export function getOfflineQueueStorageKey(userId) {

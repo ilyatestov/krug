@@ -34,6 +34,7 @@ export async function openWorkspacesModal({
   showToast,
   onSelectWorkspace,
   onWorkspacesChanged,
+  onOpenWorkspaceMedia,
 }) {
   let workspaces = [];
   let selectedDetail = null;
@@ -264,7 +265,16 @@ export async function openWorkspacesModal({
         if (typeof onSelectWorkspace === 'function') onSelectWorkspace(ws.id);
         renderDetailView();
       });
-      topBar.append(backBtn, filterBtn);
+      const mediaBtn = document.createElement('button');
+      mediaBtn.type = 'button';
+      mediaBtn.className = 'secondary sm';
+      mediaBtn.textContent = 'Материалы';
+      mediaBtn.addEventListener('click', () => {
+        if (typeof onOpenWorkspaceMedia === 'function') {
+          onOpenWorkspaceMedia(ws.id, ws.name);
+        }
+      });
+      topBar.append(backBtn, mediaBtn, filterBtn);
       root.appendChild(topBar);
 
       const headerCard = document.createElement('div');

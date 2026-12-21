@@ -19,8 +19,10 @@ import {
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, nowIso, type PushSubscriptionRecord } from './store.ts';
+import { dispatchFcmPushToUser, fcmPushRouter } from './fcmPush.ts';
 
 export const pushRouter = Router();
+pushRouter.use(fcmPushRouter);
 
 export type PushSubscriptionEntry = PushSubscriptionRecord;
 
@@ -257,7 +259,9 @@ export async function dispatchWebPushToUser(
 
   await ensureSubscriptionsLoadedAsync();
   const targets = getUserPushSubscriptions(userId);
-  if (targets.length === 0) return 0;
+  if (targets.length === 0) {
+    return dispatchFcmPushToUser(userId, notification);
+  }
 
   const keys = getVapidKeys();
   const jsonPayload = Buffer.from(JSON.stringify(notification), 'utf-8');
@@ -311,6 +315,7 @@ export async function dispatchWebPushToUser(
       // Non-fatal push delivery error
     }
   }
+  sent += await dispatchFcmPushToUser(userId, notification);
   return sent;
 }
 

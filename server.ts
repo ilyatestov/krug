@@ -411,6 +411,9 @@ function shouldBypassDbHydration(reqPath: string): boolean {
 }
 
 function isMainEntry(): boolean {
+  if (process.env.KRUG_SKIP_AUTO_LISTEN === '1') {
+    return false;
+  }
   const isTestRunner =
     process.execArgv.includes('--test') || process.argv.some((arg) => arg.includes('.test.'));
   if (!isTestRunner && Boolean(process.env.K_SERVICE || process.env.K_REVISION)) {

@@ -34,8 +34,10 @@ import {
   type WorkspaceRole,
 } from './store.ts';
 import { sendToUser } from './ws.ts';
+import { workspaceMediaRouter } from './workspaceMedia.ts';
 
 export const workspacesRouter = Router();
+workspacesRouter.use(workspaceMediaRouter);
 
 export const WORKSPACE_COLORS = [
   '#2563eb',

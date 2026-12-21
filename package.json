@@ -12,7 +12,8 @@
     "start": "node server.ts",
     "lint": "tsc --noEmit && eslint frontend && node scripts/lint-frontend.mjs",
     "test": "node --test tests/*.test.ts",
-    "test:coverage": "node --experimental-test-coverage --test tests/*.test.ts"
+    "test:coverage": "node --experimental-test-coverage --test tests/*.test.ts",
+    "test:load": "tsx scripts/load-check.ts"
   },
   "dependencies": {
     "cors": "^2.8.6",

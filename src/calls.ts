@@ -54,6 +54,12 @@ export interface CallWsInboundPayload {
 const MAX_SIGNAL_PAYLOAD_BYTES = 64 * 1024;
 const VALID_SIGNAL_TYPES = new Set(['offer', 'answer', 'candidate']);
 const DEFAULT_ICE_SERVERS: IceServerConfig[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+export const DEFAULT_ADAPTIVE_BITRATE = {
+  audio_bps: 32_000,
+  video_low_bps: 250_000,
+  video_mid_bps: 650_000,
+  video_high_bps: 1_500_000,
+};
 
 const activeCallRooms = new Map<number, CallRoom>();
 
@@ -63,6 +69,56 @@ export function resetCallRoomsForTests(): void {
 
 export function isValidIceUrl(url: string): boolean {
   return /^(?:stun|turns?):[A-Za-z0-9.:[\]-]+(?:\?.*)?$/i.test(url.trim());
+}
+
+export function resolveIceTransportPolicy(raw = process.env['KRUG_WEBRTC_ICE_TRANSPORT_POLICY']): 'all' | 'relay' {
+  return String(raw || '').trim().toLowerCase() === 'relay' ? 'relay' : 'all';
+}
+
+export function resolveTurnTtlSeconds(raw = process.env['KRUG_TURN_TTL_SECONDS']): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 3600;
+  return Math.min(86_400, Math.max(60, Math.floor(parsed)));
+}
+
+export function buildTurnCredentials(
+  userId: number,
+  options: {
+    urlsRaw?: string;
+    secret?: string;
+    ttlSeconds?: number;
+    nowSeconds?: number;
+  } = {}
+): IceServerConfig | null {
+  const rawUrls = String(options.urlsRaw ?? process.env['KRUG_TURN_URLS'] ?? '').trim();
+  const secret = String(options.secret ?? process.env['KRUG_TURN_SECRET'] ?? '').trim();
+  if (!rawUrls || !secret) return null;
+
+  const urls = rawUrls
+    .split(',')
+    .map((u) => u.trim())
+    .filter((u) => /^turns?:/i.test(u) && isValidIceUrl(u));
+  if (urls.length === 0) return null;
+
+  const ttl = resolveTurnTtlSeconds(options.ttlSeconds !== undefined ? String(options.ttlSeconds) : undefined);
+  const nowSec = options.nowSeconds !== undefined ? Math.floor(options.nowSeconds) : Math.floor(Date.now() / 1000);
+  const expiresAt = nowSec + ttl;
+  const safeUid = Number.isInteger(userId) && userId > 0 ? userId : 0;
+  const username = `${expiresAt}:${safeUid}`;
+  const credential = crypto.createHmac('sha1', secret).update(username).digest('base64');
+
+  return {
+    urls: urls.length === 1 ? urls[0] : urls,
+    username,
+    credential,
+  };
+}
+
+export function hasTurnServer(servers: IceServerConfig[]): boolean {
+  return servers.some((s) => {
+    const list = Array.isArray(s.urls) ? s.urls : [s.urls];
+    return list.some((u) => /^turns?:/i.test(String(u).trim()));
+  });
 }
 
 export function parseConfiguredIceServers(rawEnv = process.env['KRUG_WEBRTC_ICE_SERVERS']): IceServerConfig[] {
@@ -99,6 +155,20 @@ export function parseConfiguredIceServers(rawEnv = process.env['KRUG_WEBRTC_ICE_
   } catch {
     return DEFAULT_ICE_SERVERS;
   }
+}
+
+export function buildEffectiveCallConfig(userId: number) {
+  const baseServers = parseConfiguredIceServers();
+  const turnEntry = buildTurnCredentials(userId);
+  const iceServers = turnEntry ? [...baseServers, turnEntry] : baseServers;
+  const ttlSeconds = resolveTurnTtlSeconds();
+  return {
+    ice_servers: iceServers,
+    ice_transport_policy: resolveIceTransportPolicy(),
+    turn_configured: hasTurnServer(iceServers),
+    ice_ttl_seconds: ttlSeconds,
+    adaptive_bitrate: DEFAULT_ADAPTIVE_BITRATE,
+  };
 }
 
 export function serializeCallRoom(room: CallRoom | undefined, chatId: number) {
@@ -378,11 +448,9 @@ export function handleCallWsEvent(
   return true;
 }
 
-callsRouter.get('/calls/config', requireUser, (_req: AuthenticatedRequest, res: Response) => {
+callsRouter.get('/calls/config', requireUser, (req: AuthenticatedRequest, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({
-    ice_servers: parseConfiguredIceServers(),
-  });
+  res.json(buildEffectiveCallConfig(req.userId!));
 });
 
 callsRouter.get('/calls/active', requireUser, (req: AuthenticatedRequest, res: Response) => {

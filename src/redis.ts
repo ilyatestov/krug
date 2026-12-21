@@ -101,6 +101,7 @@ export class RedisRespClient {
   private subReconnectAttempt = 0;
   private closedManually = false;
   public connected = false;
+  public subConnected = false;
 
   constructor(redisUrl: string) {
     const parsed = parseRedisUrl(redisUrl);
@@ -113,6 +114,11 @@ export class RedisRespClient {
   private getReconnectBaseMs(): number {
     const raw = Number(process.env['KRUG_REDIS_RECONNECT_MS'] || 250);
     return Number.isFinite(raw) && raw > 0 ? raw : 250;
+  }
+
+  private getConnectTimeoutMs(): number {
+    const raw = Number(process.env['KRUG_REDIS_CONNECT_TIMEOUT_MS'] || 3000);
+    return Number.isFinite(raw) && raw > 0 ? raw : 3000;
   }
 
   private async ensureSocket(): Promise<net.Socket> {
@@ -130,9 +136,18 @@ export class RedisRespClient {
     this.connecting = new Promise<void>((resolve, reject) => {
       let settled = false;
       const sock = net.createConnection({ host: this.target.host, port: this.target.port });
-      sock.setTimeout(3000);
+      const connectTimeoutMs = this.getConnectTimeoutMs();
+      sock.setTimeout(connectTimeoutMs);
+      sock.once('timeout', () => {
+        const timeoutErr = new Error(`Redis connect timeout after ${connectTimeoutMs}ms`);
+        this.connected = false;
+        sock.destroy(timeoutErr);
+        if (!settled) {
+          settled = true;
+          reject(timeoutErr);
+        }
+      });
       sock.once('connect', async () => {
-        sock.setTimeout(0);
         this.socket = sock;
         this.connected = true;
         try {
@@ -142,9 +157,12 @@ export class RedisRespClient {
           if (this.target.db && this.target.db > 0) {
             await this.sendRaw(sock, ['SELECT', this.target.db]);
           }
+          sock.setTimeout(0);
           settled = true;
           resolve();
         } catch (err) {
+          this.connected = false;
+          sock.destroy();
           settled = true;
           reject(err instanceof Error ? err : new Error('Redis auth failed'));
         }
@@ -248,8 +266,21 @@ export class RedisRespClient {
     this.subConnecting = new Promise<void>((resolve, reject) => {
       let settled = false;
       const sock = net.createConnection({ host: this.target.host, port: this.target.port });
+      const connectTimeoutMs = this.getConnectTimeoutMs();
+      sock.setTimeout(connectTimeoutMs);
+      sock.once('timeout', () => {
+        const timeoutErr = new Error(`Redis Pub/Sub connect timeout after ${connectTimeoutMs}ms`);
+        this.subConnected = false;
+        sock.destroy(timeoutErr);
+        if (!settled) {
+          settled = true;
+          reject(timeoutErr);
+        }
+      });
       sock.once('connect', () => {
+        sock.setTimeout(0);
         this.subSocket = sock;
+        this.subConnected = true;
         this.subBuf = Buffer.alloc(0);
         this.subReconnectAttempt = 0;
         if (this.target.password) {
@@ -283,6 +314,7 @@ export class RedisRespClient {
         }
       });
       sock.on('error', (err) => {
+        this.subConnected = false;
         if (this.subSocket === sock) {
           this.subSocket = null;
         }
@@ -292,6 +324,7 @@ export class RedisRespClient {
         }
       });
       sock.on('close', () => {
+        this.subConnected = false;
         if (this.subSocket === sock) {
           this.subSocket = null;
         }
@@ -365,6 +398,7 @@ export class RedisRespClient {
   close(): void {
     this.closedManually = true;
     this.connected = false;
+    this.subConnected = false;
     if (this.subReconnectTimer) {
       clearTimeout(this.subReconnectTimer);
       this.subReconnectTimer = null;

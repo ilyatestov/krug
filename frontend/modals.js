@@ -1,5 +1,5 @@
 export { applyAvatarElement, createAvatarElement } from './modals/avatars.js';
-export { openHelpModal, openQuickSwitcherModal } from './modals/search-help.js';
+export { handleGlobalShortcut, openHelpModal, openQuickSwitcherModal } from './modals/search-help.js';
 export {
   openAttachmentCaptionModal,
   openCreatePollModal,
@@ -21,6 +21,7 @@ export {
   openPinnedMessagesModal,
   openReadersModal,
   openSharedMediaModal,
+  openWorkspaceMediaModal,
 } from './modals/media-modals.js';
 export { openScheduledMessagesModal } from './modals/scheduled-modals.js';
 export { formatThreadReplyCount, openThreadModal } from './modals/thread-modals.js';

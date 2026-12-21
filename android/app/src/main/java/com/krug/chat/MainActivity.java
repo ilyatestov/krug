@@ -11,6 +11,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.net.ConnectivityManager;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -76,6 +78,7 @@ public class MainActivity extends AppCompatActivity {
     private static final long MAX_BASE64_SAVE_BYTES = 32L * 1024L * 1024L;
 
     private final ExecutorService fileIoExecutor = Executors.newSingleThreadExecutor();
+    private final BiometricLockHelper biometricLockHelper = new BiometricLockHelper();
     private SwipeRefreshLayout swipeRefreshLayout;
     private WebView webView;
     @Nullable
@@ -223,6 +226,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportMultipleWindows(false);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(settings.getUserAgentString() + " KrugAndroid/" + BuildConfig.VERSION_NAME);
+        KrugFcmHelper.ensureNotificationChannel(this);
+        updateWebViewCacheMode();
 
         webView.addJavascriptInterface(new KrugAndroidBridge(), "KrugAndroid");
 
@@ -433,6 +438,83 @@ public class MainActivity extends AppCompatActivity {
         });
 
         loadPrimaryOrReset();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        updateWebViewCacheMode();
+        if (biometricLockHelper.shouldPromptOnStart(this)) {
+            if (webView != null) {
+                webView.setAlpha(0f);
+            }
+            biometricLockHelper.promptUnlock(
+                    this,
+                    () -> {
+                        if (webView != null) {
+                            webView.setAlpha(1f);
+                        }
+                    },
+                    this::finish
+            );
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        biometricLockHelper.onAppStopped(this);
+        super.onStop();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && webView != null) {
+            String target = intent.getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL);
+            if (target != null && !target.trim().isEmpty()) {
+                try {
+                    Uri parsed = Uri.parse(target.trim());
+                    if (parsed.getScheme() == null) {
+                        String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+                        String cleanPath = target.trim().startsWith("/") ? target.trim() : "/" + target.trim();
+                        webView.loadUrl(base + cleanPath);
+                    } else if (isTrustedServerOrigin(parsed)) {
+                        webView.loadUrl(parsed.toString());
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    private void updateWebViewCacheMode() {
+        if (webView == null) {
+            return;
+        }
+        boolean online = isDeviceOnline();
+        webView.getSettings().setCacheMode(online ? WebSettings.LOAD_DEFAULT : WebSettings.LOAD_CACHE_ELSE_NETWORK);
+    }
+
+    private boolean isDeviceOnline() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return true;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                android.net.Network active = cm.getActiveNetwork();
+                if (active == null) {
+                    return false;
+                }
+                NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            android.net.NetworkInfo info = cm.getActiveNetworkInfo();
+            return info != null && info.isConnected();
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     @Override
@@ -1008,6 +1090,78 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
             authToken = token == null ? "" : token.trim();
+            String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+            DraftSyncWorker.updateCredentials(MainActivity.this, base, authToken);
+        }
+
+        @JavascriptInterface
+        public boolean isBiometricAvailable() {
+            if (!isBridgeOriginTrusted()) {
+                return false;
+            }
+            return BiometricLockHelper.isAvailable(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean isBiometricLockEnabled() {
+            if (!isBridgeOriginTrusted()) {
+                return false;
+            }
+            return BiometricLockHelper.isEnabled(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean setBiometricLockEnabled(boolean enabled) {
+            if (!isBridgeOriginTrusted()) {
+                return false;
+            }
+            return BiometricLockHelper.setEnabled(MainActivity.this, enabled);
+        }
+
+        @JavascriptInterface
+        public void promptBiometricUnlock() {
+            if (!isBridgeOriginTrusted()) {
+                return;
+            }
+            runOnUiThread(() -> {
+                if (isBridgeOriginTrusted() && BiometricLockHelper.isAvailable(MainActivity.this)) {
+                    biometricLockHelper.promptUnlock(MainActivity.this, () -> {}, () -> {});
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void enqueueBackgroundDraft(long chatId, String text, String updatedAt, String clientId) {
+            if (!isBridgeOriginTrusted() || TextUtils.isEmpty(authToken)) {
+                return;
+            }
+            String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+            DraftSyncWorker.enqueueDraft(MainActivity.this, base, authToken, chatId, text, updatedAt, clientId);
+        }
+
+        @JavascriptInterface
+        public boolean isFcmAvailable() {
+            if (!isBridgeOriginTrusted()) {
+                return false;
+            }
+            return KrugFcmHelper.isFcmSdkPresent();
+        }
+
+        @JavascriptInterface
+        public String getFcmToken() {
+            if (!isBridgeOriginTrusted()) {
+                return "";
+            }
+            return KrugFcmHelper.getCachedFcmToken(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void showNativeNotification(String title, String body, String targetUrl) {
+            if (!isBridgeOriginTrusted()) {
+                return;
+            }
+            int nid = (int) (System.currentTimeMillis() & 0x7fffffff);
+            KrugFcmHelper.showMessageNotification(MainActivity.this, title, body, targetUrl, nid);
         }
 
         @JavascriptInterface

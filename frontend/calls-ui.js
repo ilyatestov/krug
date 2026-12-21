@@ -69,6 +69,8 @@ export function renderCallOverlayView({
   localVideoEnabled,
   localScreenEnabled,
   startedMs,
+  callQuality = null,
+  isReconnecting = false,
   getChatTitle,
   onToggleAudio,
   onToggleVideo,
@@ -98,12 +100,23 @@ export function renderCallOverlayView({
   const timer = document.createElement('span');
   timer.id = 'callTimer';
   timer.textContent = formatCallDuration((Date.now() - startedMs) / 1000);
-  meta.append(document.createTextNode(`${participants.size || 1} уч. · `), timer);
+  const qualityEl = document.createElement('span');
+  qualityEl.id = 'callQualityText';
+  qualityEl.textContent = isReconnecting
+    ? ' · Переподключение…'
+    : callQuality && callQuality.label
+      ? ` · ${callQuality.label}`
+      : '';
+  meta.append(document.createTextNode(`${participants.size || 1} уч. · `), timer, qualityEl);
   titleWrap.append(title, meta);
 
   const status = document.createElement('span');
   status.className = 'call-status-badge';
-  status.textContent = localScreenEnabled ? 'Демонстрация экрана' : 'В звонке';
+  status.textContent = isReconnecting
+    ? 'Переподключение'
+    : localScreenEnabled
+      ? 'Демонстрация экрана'
+      : 'В звонке';
   header.append(titleWrap, status);
 
   const grid = document.createElement('div');

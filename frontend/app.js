@@ -17,12 +17,14 @@ import {
 import { setButtonIcon } from './icons.js';
 import {
   createAvatarElement,
+  handleGlobalShortcut,
   openAdminModal,
   openChatTasksModal,
-  openHelpModal,
   openProfileModal,
+  openWorkspaceMediaModal,
   openWorkspacesModal,
 } from './modals.js';
+import { createDraftSyncController } from './draft-sync.js';
 import { createChatListRenderer } from './chat-list.js';
 import { createOfflineQueueController } from './offline.js';
 import { initPwaInstall } from './pwa.js';
@@ -266,6 +268,13 @@ const calls = createCallController({
   showToast,
 });
 
+const draftSync = createDraftSyncController({
+  state,
+  dom,
+  api,
+  actions,
+});
+
 Object.assign(actions, {
   renderChatList,
   syncSidebarTabs: chatController.syncSidebarTabs,
@@ -302,6 +311,10 @@ Object.assign(actions, {
   handleCallEvent: (msg) => calls.handleCallEvent(msg),
   syncActiveCalls: () => calls.syncActiveCalls(),
   resetCalls: () => calls.reset(),
+  scheduleDraftSync: (chatId, text) => draftSync.scheduleSync(chatId, text),
+  clearDraftSync: (chatId) => draftSync.clearDraft(chatId),
+  hydrateDrafts: () => draftSync.hydrateDrafts(),
+  handleDraftUpdated: (msg) => draftSync.handleDraftUpdated(msg),
 });
 
 function renderWorkspaceSelect() {
@@ -404,6 +417,21 @@ if (dom.workspaceManageBtn) {
         renderWorkspaceSelect();
         renderChatList();
       },
+      onOpenWorkspaceMedia: (wsId, wsName) => {
+        void openWorkspaceMediaModal({
+          workspaceId: wsId,
+          workspaceName: wsName,
+          api,
+          fetchFileBlob: media.fetchFileBlob,
+          thumbUrlCache: media.thumbUrlCache,
+          formatTime,
+          openModal,
+          closeModal,
+          showToast,
+          onOpenLightbox: lightbox.openLightbox,
+          onJumpToChatMessage: (chatId, msgId) => void feed.jumpToChatMessage(chatId, msgId),
+        });
+      },
     });
   });
 }
@@ -452,44 +480,11 @@ dom.adminBtn.addEventListener('click', () => {
   });
 });
 
-document.addEventListener('keydown', (e) => {
-  const inField =
-    document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-
-  if (lightbox.handleKeydown(e)) return;
-
-  if (e.key === 'Escape') {
-    if (dom.emojiPicker && !dom.emojiPicker.classList.contains('hidden')) {
-      composer.closeEmojiPicker(true);
-    } else if (dom.modalBackdrop.style.display === 'flex') {
-      closeModal();
-    } else if (dom.searchBar.style.display === 'flex') {
-      dom.searchBar.style.display = 'none';
-    } else if (state.selectionMode) {
-      feed.setSelectionMode(false);
-    }
-  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state.currentUser) {
-    e.preventDefault();
-    chatController.openGlobalSearch();
-  } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && state.currentUser) {
-    const wsChats = state.showArchived === 0
-      ? filterChatsByWorkspace(state.chats, state.activeWorkspaceId, state.workspaces)
-      : state.chats;
-    const visibleChats = state.showArchived === 0 ? filterChatsByFolder(wsChats, state.activeFolder) : state.chats;
-    const nextChatId = getAdjacentChatId(visibleChats, state.currentChatId, e.key === 'ArrowDown' ? 1 : -1);
-    if (nextChatId !== null && nextChatId !== state.currentChatId) {
-      e.preventDefault();
-      void chatController.selectChat(nextChatId);
-    }
-  } else if (e.key === '/' && !inField && state.currentChatId) {
-    e.preventDefault();
-    dom.searchBar.style.display = 'flex';
-    dom.msgSearchInput.focus();
-  } else if (e.key === '?' && !inField) {
-    e.preventDefault();
-    openHelpModal({ openModal });
-  }
-});
+document.addEventListener('keydown', (e) => handleGlobalShortcut(e, {
+  state, dom, lightbox, composer, feed, chatController,
+  filterChatsByFolder, filterChatsByWorkspace, getAdjacentChatId,
+  renderChatList, closeModal, openModal,
+}));
 
 initPwaInstall({
   installButton: dom.installPwaBtn,
