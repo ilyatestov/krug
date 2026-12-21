@@ -86,7 +86,7 @@ jobs:
           } >> "${GITHUB_ENV}"
 
       - name: Set up Gradle 8.9
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.9'
           cache-disabled: ${{ github.event_name == 'workflow_dispatch' && inputs.clean_gradle_cache == true }}
