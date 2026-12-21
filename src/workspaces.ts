@@ -525,8 +525,7 @@ workspacesRouter.delete('/:workspace_id', requireUser, async (req: Authenticated
         res.status(403).json({ detail: 'Удалить пространство может только владелец' });
         return;
       }
-      const affectedUsers = await getWorkspaceMemberIdsFromPostgres(wsId);
-      await deleteWorkspaceInPostgres(wsId, userId);
+      const affectedUsers = await deleteWorkspaceInPostgres(wsId, userId);
       broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'deleted' }, affectedUsers);
       logAction(userId, 'workspace_deleted', `workspace_id=${wsId}`, getClientIp(req));
       res.json({ message: 'Рабочее пространство удалено' });
