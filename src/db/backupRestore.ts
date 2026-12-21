@@ -598,7 +598,7 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
           restoredStatus,
           sm.error ?? null,
           sm.sent_message_id ?? null,
-          Number.isInteger(sm.attempts) && sm.attempts >= 0 ? sm.attempts : 0,
+          typeof sm.attempts === 'number' && Number.isInteger(sm.attempts) && sm.attempts >= 0 ? sm.attempts : 0,
           toTimestamp(sm.created_at, fallbackNow),
           toTimestamp(sm.updated_at, fallbackNow),
         ]
