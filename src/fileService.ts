@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileInDb, persistFileAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteFileAsync, persistFileAsync } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
@@ -403,11 +403,13 @@ export async function handleAvatarUploadFromRequest(
 export function removeFileRecord(oldId: number, oldFile: FileRecord, skipDbDelete = false): void {
   db.files.delete(oldId);
   unindexFileRecord(oldFile);
-  if (!skipDbDelete) {
-    deleteFileInDb(oldId);
-  }
   const storageKey = oldFile.storage_key || `file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`;
-  void deleteEncryptedObject(storageKey).catch(() => {});
+  if (!skipDbDelete) {
+    // Delete the object only after the metadata row is durably deleted. If the
+    // DB outcome is ambiguous or fails, retaining an orphan is safer than
+    // leaving a live row pointing at missing ciphertext.
+    void deleteFileAsync(oldId).then(() => deleteEncryptedObject(storageKey)).catch(() => {});
+  }
   cacheDelete(`filedata:${oldId}`);
 }
 
