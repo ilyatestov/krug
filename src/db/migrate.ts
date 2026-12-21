@@ -289,6 +289,14 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS scheduled_messages_processing_lease_idx ON public.scheduled_messages (status, lease_until)'));
     },
   },
+  {
+    version: '0012_scheduled_terminal_cleanup',
+    description: 'Index terminal scheduled messages for bounded retention cleanup',
+    checkExists: async () => indexExists('scheduled_messages_terminal_cleanup_idx'),
+    up: async () => {
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS scheduled_messages_terminal_cleanup_idx ON public.scheduled_messages (updated_at, id) WHERE status IN ('sent', 'failed')"));
+    },
+  },
 ];
 
 let migrationsApplied = false;
