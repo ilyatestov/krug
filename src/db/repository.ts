@@ -1117,7 +1117,7 @@ export async function persistFileAsync(file: FileRecord, storageKey: string | nu
 
 export async function persistFileRotationAsync(
   file: FileRecord,
-  expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+  expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
   storageKey: string | null
 ): Promise<boolean> {
   if (!isDbPersistenceActive()) return true;
