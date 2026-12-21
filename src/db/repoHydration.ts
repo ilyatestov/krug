@@ -178,6 +178,7 @@ export async function ensureHydratedFromDb(): Promise<void> {
           compressed: f.compressed,
           encrypted: f.encrypted,
           key_id: f.keyId || 'v1',
+          storage_key: f.storageKey || null,
           iv: Buffer.from(f.ivB64, 'base64'),
           auth_tag: Buffer.from(f.authTagB64, 'base64'),
           checksum: f.checksum,
