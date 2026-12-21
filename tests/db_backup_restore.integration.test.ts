@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import {
   encryptBackupEnvelope,
@@ -19,6 +19,8 @@ import {
   getWorkspaceRoleFromPostgres,
   linkChatToWorkspaceInPostgres,
 } from '../src/db/workspaceRepository.ts';
+import { encryptBuffer } from '../src/fileService.ts';
+import { clearMemoryObjects, putEncryptedObject } from '../src/storage.ts';
 import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
 
 const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
@@ -26,6 +28,7 @@ const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && is
 describe('PostgreSQL transactional backup restore & restart visibility', { skip: !enabled }, () => {
   const prevKey = process.env['KRUG_FILE_ENCRYPTION_KEY'];
   const prevDbTests = process.env['KRUG_ENABLE_DB_TESTS'];
+  const prevStorageDriver = process.env['KRUG_STORAGE_DRIVER'];
 
   after(async () => {
     setBackupRestoreClientFactoryForTests(null);
@@ -33,6 +36,9 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     else process.env['KRUG_FILE_ENCRYPTION_KEY'] = prevKey;
     if (prevDbTests === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
     else process.env['KRUG_ENABLE_DB_TESTS'] = prevDbTests;
+    if (prevStorageDriver === undefined) delete process.env['KRUG_STORAGE_DRIVER'];
+    else process.env['KRUG_STORAGE_DRIVER'] = prevStorageDriver;
+    clearMemoryObjects();
     await pool.end();
   });
 
@@ -148,6 +154,39 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
 
+    // Include a valid encrypted external object and verify restore checks its contents, not just existence.
+    process.env['KRUG_STORAGE_DRIVER'] = 'memory';
+    const fileIdResult = await pool.query(
+      "SELECT nextval(pg_get_serial_sequence('public.files', 'id')) AS id"
+    );
+    const fileId = Number(fileIdResult.rows[0]?.id);
+    const filePlaintext = Buffer.from('external backup file integrity check');
+    const fileChecksum = createHash('sha256').update(filePlaintext).digest('hex');
+    const encryptedFile = encryptBuffer(filePlaintext, 'v1');
+    const storageKey = `file_${fileId}_${fileChecksum.slice(0, 12)}.enc`;
+    await putEncryptedObject(storageKey, encryptedFile.encrypted);
+    snapshot.files.push([fileId, {
+      id: fileId,
+      uploader_id: userId,
+      chat_id: chatId,
+      filename: 'backup-integrity.txt',
+      mime_type: 'text/plain',
+      size: filePlaintext.length,
+      stored_size: encryptedFile.encrypted.length,
+      compressed: false,
+      encrypted: true,
+      key_id: encryptedFile.keyId,
+      iv_b64: encryptedFile.iv.toString('base64'),
+      auth_tag_b64: encryptedFile.authTag.toString('base64'),
+      checksum: fileChecksum,
+      scan_status: 'clean',
+      data_b64: '',
+      external_storage: true,
+      created_at: now,
+      expires_at: null,
+    }]);
+    snapshot.seq.file = fileId;
+
     // Simulate an older/partially damaged backup that omitted the workspace owner relation.
     const ownerMemberships = snapshot.workspaceMembers?.find(([id]) => id === wsId);
     assert.ok(ownerMemberships);
@@ -187,6 +226,19 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     assert.equal(afterWs?.name, 'Snapshot Workspace');
     assert.deepEqual(afterWs?.chat_ids, [chatId]);
     assert.equal(await getWorkspaceRoleFromPostgres(wsId, userId), 'owner');
+    const restoredFile = await pool.query('SELECT checksum, storage_key FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(restoredFile.rows[0]?.checksum, fileChecksum);
+    assert.equal(restoredFile.rows[0]?.storage_key, storageKey);
+
+    // Corrupt the external object. Restore must fail before truncating or replacing live DB rows.
+    await putEncryptedObject(storageKey, Buffer.from('tampered external object'));
+    await assert.rejects(
+      restoreStoreSnapshotAsync(envelope),
+      (error: unknown) => error instanceof Error && error.message.includes('Внешнее содержимое файла')
+    );
+    const afterCorruptRestore = await listChatTasksFromPostgres(chatId);
+    assert.deepEqual(afterCorruptRestore.tasks.map((item) => item.id), [task.id]);
+    await putEncryptedObject(storageKey, encryptedFile.encrypted);
 
     // Add a row after the snapshot, then force a failure at COMMIT.
     // PostgreSQL setval() is not transactional: a failed restore must not lower

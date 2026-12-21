@@ -1,4 +1,6 @@
-import { decryptAesGcmPayload } from './cryptoKeys.ts';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import { decryptAesGcmPayload, getFileEncryptionKeyById } from './cryptoKeys.ts';
 import { markPushSubscriptionsRestored, persistPushSubscriptions } from './push.ts';
 import { getEncryptedObject, getEncryptedObjectReadStream, getStorageDriver } from './storage.ts';
 import {
@@ -439,10 +441,25 @@ export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
     try {
       const stored = await getEncryptedObject(storageKey);
       if (!stored || stored.length === 0) {
-        throw new Error('объект не найден');
+        throw new Error('объект не найден или пуст');
+      }
+      if (file.stored_size > 0 && stored.length !== file.stored_size) {
+        throw new Error('размер зашифрованного объекта не совпадает с метаданными');
+      }
+      const decipher = crypto.createDecipheriv(
+        'aes-256-gcm',
+        getFileEncryptionKeyById(file.key_id || 'v1'),
+        file.iv
+      );
+      decipher.setAuthTag(file.auth_tag);
+      const decrypted = Buffer.concat([decipher.update(stored), decipher.final()]);
+      const plain = file.compressed ? zlib.gunzipSync(decrypted) : decrypted;
+      const checksum = crypto.createHash('sha256').update(plain).digest('hex');
+      if (plain.length !== file.size || checksum !== file.checksum) {
+        throw new Error('контрольная сумма или размер исходного файла не совпадает');
       }
     } catch (error) {
-      throw new Error(`Внешнее содержимое файла ${fileId} недоступно; восстановление отменено до изменения данных: ${error instanceof Error ? error.message : 'ошибка чтения'}`, { cause: error });
+      throw new Error(`Внешнее содержимое файла ${fileId} повреждено или недоступно; восстановление отменено до изменения данных: ${error instanceof Error ? error.message : 'ошибка чтения'}`, { cause: error });
     }
   }
   if (isPostgresBackupRestoreActive()) {
