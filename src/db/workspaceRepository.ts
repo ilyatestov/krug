@@ -426,6 +426,7 @@ export async function updateWorkspaceInPostgres(input: {
     );
     return result.rowCount === 1;
   });
+}
 
 export async function deleteWorkspaceInPostgres(workspaceId: number, actorUserId: number): Promise<number[]> {
   await ensureLegacySnapshotWorkspacesImported();
