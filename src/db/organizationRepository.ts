@@ -102,6 +102,10 @@ async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise
   } catch (error) {
     if (client) await client.query('ROLLBACK').catch(() => undefined);
     if (error instanceof OrganizationRepositoryActionError || error instanceof DatabasePersistenceError) throw error;
+    const pgError = error as { code?: string; constraint?: string };
+    if (pgError?.code === '23505' && pgError.constraint === 'organizations_slug_uidx') {
+      throw new OrganizationRepositoryActionError('Организация с таким slug уже существует', 409);
+    }
     throw persistenceError(error);
   } finally {
     client?.release();
