@@ -232,8 +232,11 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
 
   // The workspace owner must always retain an owner membership. Older or
   // partially damaged snapshots may omit that relation or contain a weaker role.
-  const workspaceMemberIndex = new Map(
-    workspaceMembers.map((member, index) => [String(member.workspace_id) + ':' + String(member.user_id), index])
+  const workspaceMemberIndex = new Map<string, number>(
+    workspaceMembers.map((member, index): [string, number] => [
+      String(member.workspace_id) + ':' + String(member.user_id),
+      index,
+    ])
   );
   for (const workspace of workspaces) {
     if (!userIds.has(workspace.owner_id)) continue;
