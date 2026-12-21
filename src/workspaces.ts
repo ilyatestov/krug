@@ -21,6 +21,7 @@ import {
   removeWorkspaceMemberInPostgres,
   unlinkChatFromWorkspaceInPostgres,
   updateWorkspaceInPostgres,
+  WorkspaceRepositoryActionError,
 } from './db/workspaceRepository.ts';
 import {
   db,
@@ -88,8 +89,9 @@ function broadcastWorkspaceToUsers(payload: unknown, userIds: number[]): void {
 }
 
 function sendWorkspaceDbError(error: unknown, res: Response): void {
-  const status = error instanceof DatabasePersistenceError ? error.statusCode : 503;
-  res.status(status).json({ detail: 'Сервис рабочих пространств временно недоступен' });
+  const status = error instanceof WorkspaceRepositoryActionError || error instanceof DatabasePersistenceError ? error.statusCode : 503;
+  const detail = error instanceof WorkspaceRepositoryActionError ? error.message : 'Сервис рабочих пространств временно недоступен';
+  res.status(status).json({ detail });
 }
 
 async function getWorkspaceDbAccess(
@@ -455,7 +457,7 @@ workspacesRouter.put('/:workspace_id', requireUser, async (req: AuthenticatedReq
       }
       if (req.body?.color !== undefined) nextColor = normalizeColor(req.body.color);
       await updateWorkspaceInPostgres({
-        workspaceId: wsId, name: nextName, description: nextDescription, color: nextColor, now: nowIso(),
+        workspaceId: wsId, actorUserId: userId, name: nextName, description: nextDescription, color: nextColor, now: nowIso(),
       });
       const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
       broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'updated' }, recipients);
@@ -524,7 +526,7 @@ workspacesRouter.delete('/:workspace_id', requireUser, async (req: Authenticated
         return;
       }
       const affectedUsers = await getWorkspaceMemberIdsFromPostgres(wsId);
-      await deleteWorkspaceInPostgres(wsId);
+      await deleteWorkspaceInPostgres(wsId, userId);
       broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'deleted' }, affectedUsers);
       logAction(userId, 'workspace_deleted', `workspace_id=${wsId}`, getClientIp(req));
       res.json({ message: 'Рабочее пространство удалено' });
@@ -581,7 +583,7 @@ workspacesRouter.post('/:workspace_id/members', requireUser, async (req: Authent
         : undefined;
       const nextRole: Exclude<WorkspaceRole, 'owner'> = req.body?.role === 'admin' ? 'admin' : 'member';
       const added = await addWorkspaceMemberInPostgres({
-        workspaceId: wsId, userId: targetId, username, role: nextRole, now: nowIso(),
+        workspaceId: wsId, actorUserId: userId, userId: targetId, username, role: nextRole, now: nowIso(),
       });
       if (!added.found) {
         res.status(404).json({ detail: 'Пользователь не найден' });
@@ -666,7 +668,7 @@ workspacesRouter.delete('/:workspace_id/members/:user_id', requireUser, async (r
         return;
       }
       const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
-      await removeWorkspaceMemberInPostgres(wsId, targetUserId, nowIso());
+      await removeWorkspaceMemberInPostgres(wsId, targetUserId, userId, nowIso());
       broadcastWorkspaceToUsers(
         { event: 'workspaces_updated', workspace_id: wsId, action: 'member_removed' },
         [...recipients, targetUserId]
@@ -730,7 +732,7 @@ workspacesRouter.post('/:workspace_id/chats', requireUser, async (req: Authentic
         return;
       }
       const result = await linkChatToWorkspaceInPostgres({
-        workspaceId: wsId, chatId, userId, now: nowIso(), allowNonMember: access.isSystemAdmin,
+        workspaceId: wsId, chatId, userId, actorUserId: userId, now: nowIso(), allowNonMember: access.isSystemAdmin,
       });
       if (result === 'chat_missing') {
         res.status(404).json({ detail: 'Чат не найден' });
@@ -804,7 +806,7 @@ workspacesRouter.delete('/:workspace_id/chats/:chat_id', requireUser, async (req
         await respondWithWorkspaceDbDetail(wsId, userId, res);
         return;
       }
-      await unlinkChatFromWorkspaceInPostgres(wsId, chatId, nowIso());
+      await unlinkChatFromWorkspaceInPostgres(wsId, chatId, userId, nowIso());
       const recipients = await getWorkspaceMemberIdsFromPostgres(wsId);
       broadcastWorkspaceToUsers({ event: 'workspaces_updated', workspace_id: wsId, action: 'chat_unlinked' }, recipients);
       logAction(userId, 'workspace_chat_unlinked', `workspace_id=${wsId} chat_id=${chatId}`, getClientIp(req));
