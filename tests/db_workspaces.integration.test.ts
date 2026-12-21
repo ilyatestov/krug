@@ -5,6 +5,8 @@ import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
 import {
   addWorkspaceMemberInPostgres,
+  WorkspaceRepositoryActionError,
+  updateWorkspaceInPostgres,
   createWorkspaceInPostgres,
   deleteWorkspaceInPostgres,
   exportWorkspacesSnapshotFromPostgres,
@@ -77,10 +79,25 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
     assert.equal((await getWorkspaceDetailFromPostgres(workspaceId, ownerId))?.invite_code, inviteCode);
 
     const added = await addWorkspaceMemberInPostgres({
-      workspaceId, userId: adminId, role: 'admin', now,
+      workspaceId, actorUserId: ownerId, userId: adminId, role: 'admin', now,
     });
     assert.deepEqual(added, { userId: adminId, found: true });
     assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, adminId), 'admin');
+    await assert.rejects(
+      updateWorkspaceInPostgres({ workspaceId, actorUserId: memberId, name: 'Unauthorized', now }),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+    assert.equal(await updateWorkspaceInPostgres({ workspaceId, actorUserId: ownerId, name: 'Updated by owner', now }), true);
+    await assert.rejects(
+      addWorkspaceMemberInPostgres({ workspaceId, actorUserId: memberId, userId: adminId, role: 'member', now }),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+    await assert.rejects(
+      deleteWorkspaceInPostgres(workspaceId, memberId),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+
+
 
     const chatResult = await pool.query(
       'INSERT INTO public.chats (created_by, title) VALUES ($1, $2) RETURNING id',
@@ -93,7 +110,7 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
       [chatId, ownerId, 'owner']
     );
 
-    assert.equal(await linkChatToWorkspaceInPostgres({ workspaceId, chatId, userId: ownerId, now }), 'linked');
+    assert.equal(await linkChatToWorkspaceInPostgres({ workspaceId, chatId, userId: ownerId, actorUserId: ownerId, now }), 'linked');
     const detail = await getWorkspaceDetailFromPostgres(workspaceId, ownerId);
     assert.equal(detail?.member_count, 3);
     assert.deepEqual(detail?.chat_ids, [chatId]);
@@ -104,11 +121,11 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
     assert.equal(backup.workspaceMembers.find(([id]) => id === workspaceId)?.[1].length, 3);
     assert.deepEqual(backup.workspaceChats.find(([id]) => id === workspaceId)?.[1].map((item) => item.chat_id), [chatId]);
 
-    assert.equal(await unlinkChatFromWorkspaceInPostgres(workspaceId, chatId, now), true);
-    assert.equal(await removeWorkspaceMemberInPostgres(workspaceId, adminId, now), 'admin');
+    assert.equal(await unlinkChatFromWorkspaceInPostgres(workspaceId, chatId, ownerId, now), true);
+    assert.equal(await removeWorkspaceMemberInPostgres(workspaceId, adminId, ownerId, now), 'admin');
     assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, adminId), null);
 
-    const removedUsers = await deleteWorkspaceInPostgres(workspaceId);
+    const removedUsers = await deleteWorkspaceInPostgres(workspaceId, ownerId);
     assert.deepEqual(new Set(removedUsers), new Set([ownerId, memberId]));
     const remaining = await pool.query('SELECT user_id FROM public.workspace_members WHERE workspace_id = $1', [workspaceId]);
     assert.equal(remaining.rowCount, 0);
