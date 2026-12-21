@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import { db as pgDb } from './index.ts';
 import { mapChatMemberRow, mapChatRow, mapMessageRow, mapUserRow } from './repoMappers.ts';
 import {
@@ -407,6 +407,34 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
             dataB64: (storageKey ?? file.storage_key) ? null : file.data.toString('base64'),
           },
         });
+    },
+    async updateFileIfUnchanged(
+      file: FileRecord,
+      expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string },
+      storageKey: string | null
+    ): Promise<boolean> {
+      const storageKeyCondition = expected.storageKey === null
+        ? isNull(files.storageKey)
+        : eq(files.storageKey, expected.storageKey);
+      const result = await exec
+        .update(files)
+        .set({
+          storedSize: file.stored_size,
+          keyId: file.key_id || 'v1',
+          ivB64: file.iv.toString('base64'),
+          authTagB64: file.auth_tag.toString('base64'),
+          storageKey: storageKey ?? file.storage_key ?? null,
+          dataB64: (storageKey ?? file.storage_key) ? null : file.data.toString('base64'),
+        })
+        .where(and(
+          eq(files.id, file.id),
+          storageKeyCondition,
+          eq(files.keyId, expected.keyId),
+          eq(files.ivB64, expected.ivB64),
+          eq(files.authTagB64, expected.authTagB64)
+        ))
+        .returning({ id: files.id });
+      return result.length === 1;
     },
     async deleteFile(fileId: number): Promise<void> {
       await exec.delete(files).where(eq(files.id, fileId));
