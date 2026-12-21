@@ -299,7 +299,6 @@ export async function updateChatTaskInPostgres(input: {
   completedBy?: number | null;
   now: string;
 }): Promise<ChatTaskRecord | null> {
-  await ensureLegacySnapshotTasksImported();
   const values: unknown[] = [];
   const sets: string[] = [];
   const add = (column: string, value: unknown) => {
