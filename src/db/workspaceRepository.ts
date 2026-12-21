@@ -371,6 +371,8 @@ export async function createWorkspaceInPostgres(input: {
 }): Promise<number> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    const owner = await client.query('SELECT id FROM public.users WHERE id = $1 AND is_active = 1 FOR SHARE', [input.ownerId]);
+    if (!owner.rows[0]) throw new WorkspaceRepositoryActionError('Доступ запрещен', 403);
     const created = await client.query(
       `INSERT INTO public.workspaces (name, description, color, owner_id, invite_code, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id`,
@@ -393,6 +395,8 @@ export async function joinWorkspaceByInviteInPostgres(
 ): Promise<{ workspaceId: number; joined: boolean } | null> {
   await ensureLegacySnapshotWorkspacesImported();
   return transaction(async (client) => {
+    const user = await client.query('SELECT id FROM public.users WHERE id = $1 AND is_active = 1 FOR SHARE', [userId]);
+    if (!user.rows[0]) throw new WorkspaceRepositoryActionError('Доступ запрещен', 403);
     const found = await client.query('SELECT id FROM public.workspaces WHERE invite_code = $1 FOR UPDATE', [inviteCode]);
     if (!found.rows[0]) return null;
     const workspaceId = Number(found.rows[0].id);
