@@ -136,6 +136,7 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     );
     const cascadeChatId = Number(cascadeChat.rows[0].id);
     createdChatIds.push(cascadeChatId);
+    await pool.query('INSERT INTO public.chat_members (chat_id, user_id) VALUES ($1, $2)', [cascadeChatId, userId]);
     const cascadeTask = await createChatTaskInPostgres({
       chatId: cascadeChatId, title: 'Cascade me', createdBy: userId, assigneeId: null, dueDate: null, now,
     });
