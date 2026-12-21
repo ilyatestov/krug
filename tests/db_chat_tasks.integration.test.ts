@@ -45,7 +45,7 @@ describe('PostgreSQL chat task persistence', { skip: !enabled }, () => {
     const chatId = Number(chat.rows[0].id);
     createdChatIds.push(chatId);
     await pool.query(
-      'INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, \'member\')',
+      'INSERT INTO public.chat_members (chat_id, user_id) VALUES ($1, $2)',
       [chatId, userId]
     );
 
