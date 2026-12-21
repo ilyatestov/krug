@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileAsync, persistFileAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteFileAsync, persistFileAsync, persistFileRotationAsync } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
@@ -441,16 +441,26 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
   let skipped = 0;
 
   for (const [id, file] of db.files.entries()) {
-    const currentKeyId = file.key_id || 'v1';
+    // Capture the exact source version before any await. A concurrent local
+    // rotation may update the shared FileRecord while this operation is reading
+    // the object or preparing the replacement ciphertext.
+    const source: FileRecord = {
+      ...file,
+      iv: Buffer.from(file.iv),
+      auth_tag: Buffer.from(file.auth_tag),
+      data: Buffer.from(file.data),
+      storage_key: file.storage_key ?? null,
+    };
+    const currentKeyId = source.key_id || 'v1';
     if (currentKeyId === nextKeyId) {
       skipped += 1;
       continue;
     }
 
-    const legacyStorageKey = `file_${id}_${file.checksum.slice(0, 12)}.enc`;
-    const currentStorageKey = file.storage_key || legacyStorageKey;
+    const legacyStorageKey = `file_${id}_${source.checksum.slice(0, 12)}.enc`;
+    const currentStorageKey = source.storage_key || legacyStorageKey;
     const driver = getStorageDriver();
-    let encryptedData = file.data;
+    let encryptedData = source.data;
     if ((!encryptedData || encryptedData.length === 0) && driver !== 'memory') {
       encryptedData = (await getEncryptedObject(currentStorageKey)) || Buffer.alloc(0);
       if (encryptedData.length === 0 && currentStorageKey !== legacyStorageKey) {
@@ -462,13 +472,13 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       continue;
     }
 
-    const innerPlain = decryptBuffer(encryptedData, file.iv, file.auth_tag, currentKeyId);
+    const innerPlain = decryptBuffer(encryptedData, source.iv, source.auth_tag, currentKeyId);
     const reEncrypted = encryptBuffer(innerPlain, nextKeyId);
     const nextStorageKey = driver === 'memory'
       ? null
-      : `file_${id}_${file.checksum.slice(0, 12)}_${crypto.randomUUID()}.enc`;
+      : `file_${id}_${source.checksum.slice(0, 12)}_${crypto.randomUUID()}.enc`;
     const candidate: FileRecord = {
-      ...file,
+      ...source,
       iv: reEncrypted.iv,
       auth_tag: reEncrypted.authTag,
       key_id: reEncrypted.keyId,
@@ -477,12 +487,31 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       data: driver === 'memory' ? reEncrypted.encrypted : Buffer.alloc(0),
     };
 
-    // Write a new immutable object first. Never overwrite or roll back the
-    // currently active object: the DB storage_key is the atomic active pointer.
+    // Write a new immutable object first. The database compare-and-swap below
+    // is the only operation allowed to make it active.
     if (driver !== 'memory' && nextStorageKey) {
       await putEncryptedObject(nextStorageKey, reEncrypted.encrypted);
     }
-    await persistFileAsync(candidate, nextStorageKey);
+    const committed = await persistFileRotationAsync(
+      candidate,
+      {
+        storageKey: source.storage_key,
+        keyId: currentKeyId,
+        ivB64: source.iv.toString('base64'),
+        authTagB64: source.auth_tag.toString('base64'),
+      },
+      nextStorageKey
+    );
+    if (!committed) {
+      // A different rotation won the compare-and-swap. This candidate was
+      // never active, so its unique object can be discarded safely.
+      if (nextStorageKey) {
+        await deleteEncryptedObject(nextStorageKey).catch(() => {});
+      }
+      skipped += 1;
+      continue;
+    }
+
     Object.assign(file, candidate);
     cacheDelete(`filedata:${id}`);
     rotated += 1;
