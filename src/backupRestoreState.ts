@@ -417,8 +417,11 @@ export function restoreStoreSnapshot(raw: unknown): {
     }
     const legacyStorageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
     const storageKey = file.storage_key || legacyStorageKey;
-    const stream = getEncryptedObjectReadStream(storageKey) ||
-      (storageKey !== legacyStorageKey ? getEncryptedObjectReadStream(legacyStorageKey) : null);
+    let stream = getEncryptedObjectReadStream(storageKey);
+    if (!stream && storageKey !== legacyStorageKey) {
+      stream = getEncryptedObjectReadStream(legacyStorageKey);
+      if (stream) file.storage_key = legacyStorageKey;
+    }
     if (!stream) {
       throw new Error(`Внешнее содержимое файла ${fileId} недоступно; восстановление отменено до изменения данных`);
     }
@@ -442,8 +445,11 @@ export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
     const legacyStorageKey = `file_${file.id}_${file.checksum.slice(0, 12)}.enc`;
     const storageKey = file.storage_key || legacyStorageKey;
     try {
-      const stored = await getEncryptedObject(storageKey) ||
-        (storageKey !== legacyStorageKey ? await getEncryptedObject(legacyStorageKey) : null);
+      let stored = await getEncryptedObject(storageKey);
+      if (!stored && storageKey !== legacyStorageKey) {
+        stored = await getEncryptedObject(legacyStorageKey);
+        if (stored) file.storage_key = legacyStorageKey;
+      }
       if (!stored || stored.length === 0) {
         throw new Error('объект не найден или пуст');
       }
