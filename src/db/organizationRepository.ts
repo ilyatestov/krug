@@ -286,7 +286,7 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
     }
     const result = await client.query(
       `INSERT INTO public.organization_workspaces (organization_id, workspace_id, linked_by, linked_at)
-       VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id) DO NOTHING RETURNING workspace_id`,
+       VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING RETURNING workspace_id`,
       [input.organizationId, input.workspaceId, input.actorUserId, input.now]
     );
     if (result.rowCount === 0) {
