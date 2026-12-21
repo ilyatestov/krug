@@ -105,11 +105,15 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
       now,
     });
     organizationIds.push(otherOrg.id);
+    await pool.query(
+      `INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $2, 'member', $3)`,
+      [workspaceId, otherId, now]
+    );
     await assert.rejects(
       linkWorkspaceToOrganizationInPostgres({
         organizationId: otherOrg.id, workspaceId, actorUserId: otherId, now,
       }),
-      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 403
+      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 409
     );
 
     const audit = await listOrganizationAuditFromPostgres(organization.id);
