@@ -53,9 +53,12 @@ async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promi
 }
 
 export class TaskRepositoryActionError extends Error {
-  constructor(message: string, readonly statusCode: number) {
+  readonly statusCode: number;
+
+  constructor(message: string, statusCode: number) {
     super(message);
     this.name = 'TaskRepositoryActionError';
+    this.statusCode = statusCode;
   }
 }
 
