@@ -292,6 +292,21 @@ export async function claimDueScheduledMessagesFromPostgres(
   try {
     client = await pool.connect();
     await client.query('BEGIN');
+    await client.query(
+      `WITH stale_terminal AS (
+         SELECT id
+         FROM public.scheduled_messages
+         WHERE status IN ('sent', 'failed')
+           AND updated_at < $1::timestamptz - interval '30 days'
+         ORDER BY updated_at ASC, id ASC
+         LIMIT 500
+         FOR UPDATE SKIP LOCKED
+       )
+       DELETE FROM public.scheduled_messages sm
+       USING stale_terminal
+       WHERE sm.id = stale_terminal.id`,
+      [nowIsoStr]
+    );
     const claimed = await client.query(
       `WITH due AS (
          SELECT id FROM public.scheduled_messages
