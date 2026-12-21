@@ -63,6 +63,13 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
       now,
     });
     organizationIds.push(organization.id);
+    await assert.rejects(
+      createOrganizationInPostgres({
+        slug: organization.slug, name: 'Duplicate slug', description: null, ownerId: otherId,
+        storageQuotaMb: 50, retentionDays: 30, now,
+      }),
+      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 409
+    );
     assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);
     assert.equal(await getOrganizationRoleFromPostgres(organization.id, ownerId), 'owner');
     assert.deepEqual((await listOrganizationsFromPostgres(ownerId)).map((item) => item.id), [organization.id]);
