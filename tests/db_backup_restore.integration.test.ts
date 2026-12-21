@@ -60,6 +60,23 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       [chatId, userId, 'owner']
     );
 
+    const scheduledRes = await pool.query(
+      `INSERT INTO public.scheduled_messages
+        (chat_id, sender_id, body, send_at, status, claim_token, lease_until, attempts, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, 'processing', $5, $6, 3, $7, $7)
+       RETURNING id`,
+      [
+        chatId,
+        userId,
+        'Recover this leased message after restore',
+        new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        randomUUID(),
+        new Date(Date.now() + 2 * 60 * 1000).toISOString(),
+        now,
+      ]
+    );
+    const scheduledId = Number(scheduledRes.rows[0].id);
+
     const task = await createChatTaskInPostgres({
       chatId,
       title: 'Saved task in snapshot',
@@ -127,7 +144,9 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     db.seq.chat = chatId;
     rebuildIndexes();
 
-    const envelope = encryptBackupEnvelope(await exportStoreSnapshotAsync({ includeExternalFileData: false }));
+    const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
+    assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
+    const envelope = encryptBackupEnvelope(snapshot);
 
     // Add extra post-snapshot records that must be overwritten by restore
     const extraTask = await createChatTaskInPostgres({
@@ -143,6 +162,14 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     // Execute transactional restore into the already populated database
     const restored = await restoreStoreSnapshotAsync(envelope);
     assert.equal(restored.restored_backend, 'postgres');
+    const restoredScheduled = await pool.query(
+      'SELECT status, claim_token, lease_until, attempts FROM public.scheduled_messages WHERE id = $1',
+      [scheduledId]
+    );
+    assert.equal(restoredScheduled.rows[0]?.status, 'pending');
+    assert.equal(restoredScheduled.rows[0]?.claim_token, null);
+    assert.equal(restoredScheduled.rows[0]?.lease_until, null);
+    assert.equal(Number(restoredScheduled.rows[0]?.attempts), 3);
 
     // Simulate process restart / second instance clearing local memory
     resetStore();
