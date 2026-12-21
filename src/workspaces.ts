@@ -35,9 +35,11 @@ import {
 } from './store.ts';
 import { sendToUser } from './ws.ts';
 import { workspaceMediaRouter } from './workspaceMedia.ts';
+import { wikiRouter } from './wiki.ts';
 
 export const workspacesRouter = Router();
 workspacesRouter.use(workspaceMediaRouter);
+workspacesRouter.use(wikiRouter);
 
 export const WORKSPACE_COLORS = [
   '#2563eb',

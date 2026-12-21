@@ -31,3 +31,10 @@ export {
   openWorkspacesModal,
   WORKSPACE_COLORS,
 } from './modals/workspace-modals.js';
+export {
+  openBotsCatalogModal,
+  openWebhookDeliveriesModal,
+} from './modals/bot-modals.js';
+export { openWorkspaceWikiModal } from './modals/wiki-modals.js';
+export { openE2eeModal } from './modals/e2ee-modals.js';
+export { openOrganizationsModal } from './modals/org-modals.js';

@@ -22,6 +22,7 @@ import {
   openChatTasksModal,
   openProfileModal,
   openWorkspaceMediaModal,
+  openWorkspaceWikiModal,
   openWorkspacesModal,
 } from './modals.js';
 import { createDraftSyncController } from './draft-sync.js';
@@ -430,6 +431,20 @@ if (dom.workspaceManageBtn) {
           showToast,
           onOpenLightbox: lightbox.openLightbox,
           onJumpToChatMessage: (chatId, msgId) => void feed.jumpToChatMessage(chatId, msgId),
+        });
+      },
+      onOpenWorkspaceWiki: (wsId, wsName) => {
+        void openWorkspaceWikiModal({
+          workspaceId: wsId,
+          workspaceName: wsName,
+          api,
+          getAuthHeaders,
+          state,
+          formatTime,
+          openModal,
+          closeModal,
+          showToast,
+          onOpenChat: (chatId) => void chatController.selectChat(chatId),
         });
       },
     });

@@ -1,4 +1,5 @@
 import { formatLastSeen } from '../format.js';
+import { openE2eeModal } from './e2ee-modals.js';
 import { applyAvatarElement, createAvatarElement } from './avatars.js';
 
 export function openNewChatModal({
@@ -450,7 +451,15 @@ export function openChatSettingsModal({
       stack.appendChild(inviteCard);
     }
 
-    stack.appendChild(archBtn);
+    const e2eeBtn = document.createElement('button');
+    e2eeBtn.type = 'button';
+    e2eeBtn.className = 'secondary sm';
+    e2eeBtn.textContent = 'Сквозное шифрование (E2EE)';
+    e2eeBtn.addEventListener('click', () => {
+      closeModal();
+      void openE2eeModal({ currentChatId, currentUser, api, openModal, closeModal, showToast });
+    });
+    stack.append(e2eeBtn, archBtn);
     body.appendChild(stack);
   });
 }

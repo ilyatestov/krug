@@ -420,7 +420,7 @@ export const scheduledMessages = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    check('scheduled_messages_status_check', sql`${table.status} IN ('pending', 'processing', 'sent', 'failed')`),
+    check('scheduled_messages_status_v2_check', sql`${table.status} IN ('pending', 'processing', 'sent', 'failed')`),
     index('scheduled_messages_status_send_at_idx').on(table.status, table.sendAt),
     index('scheduled_messages_processing_lease_idx').on(table.status, table.leaseUntil),
     index('scheduled_messages_chat_sender_status_idx').on(table.chatId, table.senderId, table.status, table.sendAt),

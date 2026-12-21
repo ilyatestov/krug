@@ -1,3 +1,6 @@
+import { openBotsCatalogModal, openWebhookDeliveriesModal } from './bot-modals.js';
+import { openOrganizationsModal } from './org-modals.js';
+
 export async function openAdminModal({
   currentUser,
   renderMetrics,
@@ -87,6 +90,25 @@ export async function openAdminModal({
           } catch (err) {
             showToast(err?.message || 'Не удалось создать снимок БД');
           }
+        }),
+        mkTool('Каталог ботов', () => {
+          const reopenBots = () =>
+            openBotsCatalogModal({
+              api,
+              currentChatId: null,
+              isAdmin: true,
+              openModal,
+              closeModal,
+              showToast,
+              onReopen: reopenBots,
+            });
+          reopenBots();
+        }),
+        mkTool('Журнал вебхуков', () => {
+          openWebhookDeliveriesModal({ api, formatTime, openModal, showToast });
+        }),
+        mkTool('Организации', () => {
+          openOrganizationsModal({ api, formatTime, openModal, closeModal, showToast });
         })
       );
 

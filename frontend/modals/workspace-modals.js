@@ -35,6 +35,7 @@ export async function openWorkspacesModal({
   onSelectWorkspace,
   onWorkspacesChanged,
   onOpenWorkspaceMedia,
+  onOpenWorkspaceWiki,
 }) {
   let workspaces = [];
   let selectedDetail = null;
@@ -274,7 +275,16 @@ export async function openWorkspacesModal({
           onOpenWorkspaceMedia(ws.id, ws.name);
         }
       });
-      topBar.append(backBtn, mediaBtn, filterBtn);
+      const wikiBtn = document.createElement('button');
+      wikiBtn.type = 'button';
+      wikiBtn.className = 'secondary sm';
+      wikiBtn.textContent = 'Wiki';
+      wikiBtn.addEventListener('click', () => {
+        if (typeof onOpenWorkspaceWiki === 'function') {
+          onOpenWorkspaceWiki(ws.id, ws.name);
+        }
+      });
+      topBar.append(backBtn, wikiBtn, mediaBtn, filterBtn);
       root.appendChild(topBar);
 
       const headerCard = document.createElement('div');

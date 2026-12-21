@@ -190,6 +190,8 @@ export interface WebhookDeliveryRecord {
   status_code: number | null;
   ok: boolean;
   error: string | null;
+  payload_json?: string | null;
+  retried_from?: number | null;
   created_at: string;
 }
 

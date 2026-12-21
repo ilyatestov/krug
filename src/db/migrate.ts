@@ -248,7 +248,7 @@ const MIGRATIONS: MigrationDef[] = [
       (await tableExists('scheduled_messages')) &&
       (await indexExists('scheduled_messages_status_send_at_idx')) &&
       (await indexExists('scheduled_messages_chat_sender_status_idx')) &&
-      (await constraintExists('scheduled_messages_status_check', 'scheduled_messages')) &&
+      (await constraintExists(['scheduled_messages_status_check', 'scheduled_messages_status_v2_check'], 'scheduled_messages')) &&
       (await constraintExists(['scheduled_messages_chat_id_fkey', 'scheduled_messages_chat_id_chats_id_fk'], 'scheduled_messages')) &&
       (await constraintExists(['scheduled_messages_sender_id_fkey', 'scheduled_messages_sender_id_users_id_fk'], 'scheduled_messages')),
     up: async () => {
@@ -266,7 +266,7 @@ const MIGRATIONS: MigrationDef[] = [
     checkExists: async () => {
       const statusCheck = await db.execute(
         sql`SELECT 1 FROM pg_constraint
-            WHERE conname = 'scheduled_messages_status_check'
+            WHERE conname IN ('scheduled_messages_status_check', 'scheduled_messages_status_v2_check')
               AND conrelid = 'public.scheduled_messages'::regclass
               AND pg_get_constraintdef(oid) LIKE '%processing%'
             LIMIT 1`
@@ -285,7 +285,8 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw('ALTER TABLE public.scheduled_messages ADD COLUMN IF NOT EXISTS lease_until timestamptz'));
       await db.execute(sql.raw('ALTER TABLE public.scheduled_messages ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 0'));
       await db.execute(sql.raw('ALTER TABLE public.scheduled_messages DROP CONSTRAINT IF EXISTS scheduled_messages_status_check'));
-      await db.execute(sql.raw("ALTER TABLE public.scheduled_messages ADD CONSTRAINT scheduled_messages_status_check CHECK (status IN ('pending', 'processing', 'sent', 'failed'))"));
+      await db.execute(sql.raw('ALTER TABLE public.scheduled_messages DROP CONSTRAINT IF EXISTS scheduled_messages_status_v2_check'));
+      await db.execute(sql.raw("ALTER TABLE public.scheduled_messages ADD CONSTRAINT scheduled_messages_status_v2_check CHECK (status IN ('pending', 'processing', 'sent', 'failed'))"));
       await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS scheduled_messages_processing_lease_idx ON public.scheduled_messages (status, lease_until)'));
     },
   },

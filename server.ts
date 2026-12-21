@@ -55,6 +55,9 @@ import {
   stopTelemetry,
 } from './src/telemetry.ts';
 import { usersRouter } from './src/users.ts';
+import { botsRouter } from './src/bots.ts';
+import { e2eeRouter } from './src/e2ee.ts';
+import { organizationsRouter } from './src/organizations.ts';
 import { dispatchWebhook, getWebhookQueueStats, webhooksRouter } from './src/webhooks.ts';
 import { workspacesRouter } from './src/workspaces.ts';
 import {
@@ -205,6 +208,9 @@ export function createApp() {
   app.use('/search', searchRouter);
   app.use('/files', filesRouter);
   app.use('/webhooks', webhooksRouter);
+  app.use('/bots', botsRouter);
+  app.use('/e2ee', e2eeRouter);
+  app.use('/orgs', organizationsRouter);
   app.use('/workspaces', workspacesRouter);
   app.use('/graphql', graphqlRouter);
   app.use(callsRouter);

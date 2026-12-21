@@ -1,3 +1,4 @@
+import { tryExecuteSlashCommand } from './bots.js';
 import {
   EMOJI_LIST,
   applyMarkdownFormat,
@@ -436,6 +437,11 @@ export function createComposerController({
         offline.enqueue(state.currentChatId, payload);
         showToast('Сохранено в очередь до появления сети');
         return;
+      }
+
+      if (body.startsWith('/') && navigator.onLine) {
+        const handled = await tryExecuteSlashCommand({ text: body, chatId: state.currentChatId, api, onMessage: (m) => actions.appendMessage(m), showToast });
+        if (handled) return;
       }
 
       try {

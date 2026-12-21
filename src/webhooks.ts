@@ -170,7 +170,17 @@ export function getWebhookQueueStats() {
   };
 }
 
-function recordDelivery(webhookId: number, event: string, statusCode: number | null, ok: boolean, error: string | null) {
+const MAX_STORED_PAYLOAD_CHARS = 8192;
+
+function recordDelivery(
+  webhookId: number,
+  event: string,
+  statusCode: number | null,
+  ok: boolean,
+  error: string | null,
+  payloadJson?: string | null,
+  retriedFrom?: number | null
+) {
   if (ok) webhookDeliveriesOk += 1;
   else webhookDeliveriesFailed += 1;
   const entry = {
@@ -180,6 +190,8 @@ function recordDelivery(webhookId: number, event: string, statusCode: number | n
     status_code: statusCode,
     ok,
     error,
+    payload_json: payloadJson ? payloadJson.slice(0, MAX_STORED_PAYLOAD_CHARS) : null,
+    retried_from: retriedFrom ?? null,
     created_at: nowIso(),
   };
   db.webhookDeliveries.push(entry);
@@ -187,6 +199,7 @@ function recordDelivery(webhookId: number, event: string, statusCode: number | n
   if (db.webhookDeliveries.length > 500) {
     db.webhookDeliveries.shift();
   }
+  return entry;
 }
 
 function getWebhookRetryBaseMs(): number {
@@ -209,18 +222,20 @@ async function deliverWebhookWithRetry(
   hook: WebhookRecord,
   event: string,
   body: string,
-  headers: Record<string, string>
-): Promise<void> {
+  headers: Record<string, string>,
+  opts?: { maxAttempts?: number; retriedFrom?: number | null }
+) {
+  const maxAttempts = opts?.maxAttempts ?? MAX_DELIVERY_ATTEMPTS;
+  const retriedFrom = opts?.retriedFrom ?? null;
   const baseMs = getWebhookRetryBaseMs();
   let lastStatus: number | null = null;
   let lastError: string | null = null;
 
-  for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
       const parsed = validateWebhookUrl(hook.url);
       if (await resolvesToPrivateIp(parsed.hostname)) {
-        recordDelivery(hook.id, event, null, false, 'Blocked private DNS resolution');
-        return;
+        return recordDelivery(hook.id, event, null, false, 'Blocked private DNS resolution', body, retriedFrom);
       }
       const res = await fetch(hook.url, {
         method: 'POST',
@@ -230,26 +245,24 @@ async function deliverWebhookWithRetry(
         signal: AbortSignal.timeout(4000),
       });
       if (res.ok) {
-        recordDelivery(hook.id, event, res.status, true, null);
-        return;
+        return recordDelivery(hook.id, event, res.status, true, null, body, retriedFrom);
       }
       lastStatus = res.status;
-      lastError = `HTTP ${res.status} (попытка ${attempt}/${MAX_DELIVERY_ATTEMPTS})`;
+      lastError = `HTTP ${res.status} (попытка ${attempt}/${maxAttempts})`;
       if (!isRetryableStatus(res.status)) {
-        recordDelivery(hook.id, event, res.status, false, `HTTP ${res.status}`);
-        return;
+        return recordDelivery(hook.id, event, res.status, false, `HTTP ${res.status}`, body, retriedFrom);
       }
     } catch (err) {
       lastStatus = null;
-      lastError = `${err instanceof Error ? err.message : 'Network error'} (попытка ${attempt}/${MAX_DELIVERY_ATTEMPTS})`;
+      lastError = `${err instanceof Error ? err.message : 'Network error'} (попытка ${attempt}/${maxAttempts})`;
     }
 
-    if (attempt < MAX_DELIVERY_ATTEMPTS) {
+    if (attempt < maxAttempts) {
       await sleep(baseMs * Math.pow(2, attempt - 1));
     }
   }
 
-  recordDelivery(hook.id, event, lastStatus, false, lastError);
+  return recordDelivery(hook.id, event, lastStatus, false, lastError, body, retriedFrom);
 }
 
 export function dispatchWebhook(event: string, payload: unknown): void {
@@ -274,7 +287,7 @@ export function dispatchWebhook(event: string, payload: unknown): void {
     webhookInFlight += 1;
     void deliverWebhookWithRetry(hook, event, body, headers)
       .catch((err) => {
-        recordDelivery(hook.id, event, null, false, err instanceof Error ? err.message : 'Network error');
+        recordDelivery(hook.id, event, null, false, err instanceof Error ? err.message : 'Network error', body);
       })
       .finally(() => {
         webhookInFlight = Math.max(0, webhookInFlight - 1);
@@ -297,13 +310,111 @@ webhooksRouter.get('/', requireAdmin, (_req: AuthenticatedRequest, res: Response
   res.json({ webhooks: items });
 });
 
+function formatDeliveryEntry(d: (typeof db.webhookDeliveries)[number]) {
+  const hook = db.webhooks.get(d.webhook_id);
+  return {
+    id: d.id,
+    webhook_id: d.webhook_id,
+    webhook_url: hook?.url || null,
+    webhook_channel: hook?.channel || webhookChannels.get(d.webhook_id) || 'generic',
+    event: d.event,
+    status_code: d.status_code,
+    ok: d.ok,
+    error: d.error,
+    retried_from: d.retried_from ?? null,
+    can_retry: Boolean(hook && hook.is_active && d.payload_json),
+    created_at: d.created_at,
+  };
+}
+
+webhooksRouter.get('/deliveries', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
+  const statusFilter = String(req.query.status || 'all').trim().toLowerCase();
+  const limitRaw = Number(req.query.limit || 50);
+  const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.floor(limitRaw))) : 50;
+  const deliveries = db.webhookDeliveries
+    .filter((d) => {
+      if (statusFilter === 'failed') return !d.ok;
+      if (statusFilter === 'ok') return d.ok;
+      return true;
+    })
+    .sort((a, b) => b.id - a.id)
+    .slice(0, limit)
+    .map(formatDeliveryEntry);
+  res.json({ deliveries });
+});
+
 webhooksRouter.get('/:id/deliveries', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
   const id = Number(req.params.id);
   const deliveries = db.webhookDeliveries
     .filter((d) => d.webhook_id === id)
     .sort((a, b) => b.id - a.id)
-    .slice(0, 50);
+    .slice(0, 50)
+    .map(formatDeliveryEntry);
   res.json({ deliveries });
+});
+
+webhooksRouter.post('/:id/deliveries/:delivery_id/retry', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  const webhookId = Number(req.params.id);
+  const deliveryId = Number(req.params.delivery_id);
+  const hook = db.webhooks.get(webhookId);
+  if (!hook) {
+    res.status(404).json({ detail: 'Вебхук не найден' });
+    return;
+  }
+  if (!hook.is_active) {
+    res.status(409).json({ detail: 'Вебхук отключён' });
+    return;
+  }
+  const original = db.webhookDeliveries.find((d) => d.id === deliveryId && d.webhook_id === webhookId);
+  if (!original) {
+    res.status(404).json({ detail: 'Запись доставки не найдена' });
+    return;
+  }
+  if (!original.payload_json) {
+    res.status(409).json({ detail: 'Тело исходного запроса недоступно для повтора' });
+    return;
+  }
+
+  try {
+    const parsed = validateWebhookUrl(hook.url);
+    if (await resolvesToPrivateIp(parsed.hostname)) {
+      res.status(400).json({ detail: 'Локальные и приватные адреса запрещены для вебхуков' });
+      return;
+    }
+  } catch (err) {
+    res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректный URL вебхука' });
+    return;
+  }
+
+  const body = original.payload_json;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Krug-Retry': '1',
+  };
+  if (hook.secret) {
+    headers['X-Krug-Signature'] = crypto
+      .createHmac('sha256', hook.secret)
+      .update(body)
+      .digest('hex');
+  }
+
+  webhookInFlight += 1;
+  try {
+    const entry = await deliverWebhookWithRetry(hook, original.event, body, headers, {
+      maxAttempts: 1,
+      retriedFrom: original.id,
+    });
+    logAction(
+      req.userId!,
+      'webhook_retried',
+      `webhook_id=${webhookId} delivery_id=${deliveryId} retry_id=${entry.id} ok=${entry.ok}`,
+      req.ip || ''
+    );
+    schedulePersistenceFlush();
+    res.json({ delivery: formatDeliveryEntry(entry) });
+  } finally {
+    webhookInFlight = Math.max(0, webhookInFlight - 1);
+  }
 });
 
 webhooksRouter.post('/', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
