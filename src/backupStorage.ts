@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { getSqlitePath } from './cryptoKeys.ts';
@@ -14,26 +15,42 @@ const require = createRequire(import.meta.url);
 
 export function writeSnapshotAtomically(target: string, payload: string): void {
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmpPath = `${target}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+  const tmpPath = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    fs.chmodSync(tmpPath, 0o600);
-  } catch {
-    // Windows fallback no-op
+    fs.writeFileSync(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+    try {
+      fs.chmodSync(tmpPath, 0o600);
+    } catch {
+      // Windows fallback no-op
+    }
+    fs.renameSync(tmpPath, target);
+  } catch (error) {
+    // A failed write/chmod/rename must not leave a partial backup beside the target.
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the original persistence error.
+    }
+    throw error;
   }
-  fs.renameSync(tmpPath, target);
 }
 
 export async function writeSnapshotAtomicallyAsync(target: string, payload: string): Promise<void> {
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  const tmpPath = `${target}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}.tmp`;
-  await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+  const tmpPath = `${target}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    await fs.promises.chmod(tmpPath, 0o600);
-  } catch {
-    // Windows fallback no-op
+    await fs.promises.writeFile(tmpPath, payload, { encoding: 'utf-8', mode: 0o600 });
+    try {
+      await fs.promises.chmod(tmpPath, 0o600);
+    } catch {
+      // Windows fallback no-op
+    }
+    await fs.promises.rename(tmpPath, target);
+  } catch (error) {
+    // Keep sync and async writers consistent when the final rename fails.
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => {});
+    throw error;
   }
-  await fs.promises.rename(tmpPath, target);
 }
 
 export function saveSnapshotToSqlite(createdAt: string, payload: string): boolean {
