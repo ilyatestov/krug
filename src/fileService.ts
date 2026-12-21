@@ -452,7 +452,8 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       skipped += 1;
       continue;
     }
-    const innerPlain = decryptBuffer(encryptedData, file.iv, file.auth_tag, currentKeyId);
+    const previousEncryptedData = Buffer.from(encryptedData);
+    const innerPlain = decryptBuffer(previousEncryptedData, file.iv, file.auth_tag, currentKeyId);
     const reEncrypted = encryptBuffer(innerPlain, nextKeyId);
     const candidate: FileRecord = {
       ...file,
@@ -462,10 +463,27 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       stored_size: reEncrypted.encrypted.length,
       data: driver === 'memory' ? reEncrypted.encrypted : file.data,
     };
+
+    // Keep the old ciphertext so a failed metadata transaction can restore the
+    // object that the still-current database record references.
     if (driver !== 'memory') {
       await putEncryptedObject(storageKey, reEncrypted.encrypted);
     }
-    await persistFileAsync(candidate, driver === 'memory' ? null : storageKey);
+    try {
+      await persistFileAsync(candidate, driver === 'memory' ? null : storageKey);
+    } catch (error) {
+      if (driver !== 'memory') {
+        try {
+          await putEncryptedObject(storageKey, previousEncryptedData);
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            `Не удалось сохранить метаданные ротации файла ${id} и восстановить исходный зашифрованный объект`
+          );
+        }
+      }
+      throw error;
+    }
     Object.assign(file, candidate);
     cacheDelete(`filedata:${id}`);
     rotated += 1;
