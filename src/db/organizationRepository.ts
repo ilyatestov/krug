@@ -514,7 +514,7 @@ export async function getOrganizationStorageUsageBytesFromPostgres(organizationI
   await ensureReady();
   try {
     const result = await pool.query(
-      `SELECT COALESCE(SUM(f.stored_size), 0)::bigint AS used_bytes
+      `SELECT COALESCE(SUM(COALESCE(NULLIF(f.stored_size, 0), f.size, 0)), 0)::bigint AS used_bytes
        FROM public.files f
        WHERE EXISTS (
          SELECT 1
@@ -711,7 +711,7 @@ export async function getOrganizationViewerDataFromPostgres(
         [organizationId]
       ),
       client.query(
-        `SELECT COALESCE(SUM(f.stored_size), 0)::bigint AS used_bytes
+        `SELECT COALESCE(SUM(COALESCE(NULLIF(f.stored_size, 0), f.size, 0)), 0)::bigint AS used_bytes
          FROM public.files f
          WHERE EXISTS (
            SELECT 1
