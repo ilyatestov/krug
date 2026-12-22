@@ -16,6 +16,11 @@ import {
 import {
   DatabasePersistenceError,
   deleteFileAsync,
+  hasActiveUserAvatarFileFromDb,
+  isChatMemberOrAdminFromDb,
+  isSystemAdminFromDb,
+  listChatIdsReferencingFileFromDb,
+  listChatIdsWithAvatarFileFromDb,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
@@ -105,6 +110,15 @@ function isChatMemberOrAdmin(chatId: number, userId: number): boolean {
   return isChatMember(chatId, userId);
 }
 
+async function isChatMemberOrAdminAsync(chatId: number, userId: number): Promise<boolean> {
+  const databaseResult = await isChatMemberOrAdminFromDb(chatId, userId);
+  return databaseResult ?? isChatMemberOrAdmin(chatId, userId);
+}
+
+async function isSystemAdminAsync(userId: number): Promise<boolean> {
+  const databaseResult = await isSystemAdminFromDb(userId);
+  return databaseResult ?? db.users.get(userId)?.role === 'admin';
+}
 
 filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upload')), async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
