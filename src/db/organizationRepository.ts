@@ -527,12 +527,12 @@ export async function applyOrganizationRetentionInPostgres(input: {
   organizationId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<{ removedMessages: number; retentionDays: number }> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
     const organization = await client.query(
       'SELECT retention_days FROM public.organizations WHERE id = $1 FOR UPDATE',
       [input.organizationId]
     );
     if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
     const retentionDays = Number(organization.rows[0].retention_days);
     if (retentionDays <= 0) return { removedMessages: 0, retentionDays: 0 };
     const cutoff = new Date(Date.parse(input.now) - retentionDays * 86_400_000).toISOString();
