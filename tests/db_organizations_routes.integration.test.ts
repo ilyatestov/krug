@@ -214,6 +214,12 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     resetOrganizationsForTests();
     assert.equal((await request('GET', `/orgs/${organizationId}`, { token: owner.token })).status, 200);
 
+    const unlinked = await request('DELETE', `/orgs/${organizationId}/workspaces/${workspaceId}`, {
+      token: owner.token,
+    });
+    assert.equal(unlinked.status, 200, JSON.stringify(unlinked.json));
+    assert.equal(unlinked.json.organization.workspaces.some((item: any) => item.id === workspaceId), false);
+
     assert.equal((await request('DELETE', `/orgs/${organizationId}/members/${member.userId}`, {
       token: owner.token,
     })).status, 200);
