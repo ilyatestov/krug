@@ -410,7 +410,7 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
 
   const etag = `"${file.checksum}"`;
   res.setHeader('ETag', etag);
-  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
   const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
   if (ifNoneMatch && (ifNoneMatch === etag || ifNoneMatch === `W/${etag}` || ifNoneMatch === file.checksum)) {
     res.status(304).end();
