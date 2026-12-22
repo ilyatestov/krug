@@ -261,7 +261,7 @@ describe('Block 5: Async Auth, Cursor Pagination, Media Security, OAuth UX & Pro
     assert.equal(download1.status, 200);
     const etag = download1.headers.get('etag');
     assert.equal(etag, `"${okPng.json.checksum}"`);
-    assert.equal(download1.headers.get('cache-control'), 'private, max-age=300');
+    assert.equal(download1.headers.get('cache-control'), 'private, no-store, max-age=0');
     assert.equal(download1.headers.get('x-content-type-options'), 'nosniff');
     const downloadedBuf = Buffer.from(await download1.arrayBuffer());
     assert.ok(downloadedBuf.equals(pngBytes));
