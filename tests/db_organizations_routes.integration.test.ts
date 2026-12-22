@@ -11,6 +11,7 @@ let organizationIdToCleanup = 0;
 let workspaceIdToCleanup = 0;
 let foreignWorkspaceIdToCleanup = 0;
 let chatIdToCleanup = 0;
+const fileIdsToCleanup: number[] = [];
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
   process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
 );
@@ -19,7 +20,7 @@ async function request(
   method: string,
   path: string,
   options: { token?: string; body?: unknown } = {}
-): Promise<{ status: number; json: any }> {
+): Promise<{ status: number; json: any; cacheControl: string | null }> {
   const headers: Record<string, string> = {};
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
   let body: BodyInit | undefined;
@@ -35,7 +36,7 @@ async function request(
   } catch {
     json = { raw };
   }
-  return { status: response.status, json };
+  return { status: response.status, json, cacheControl: response.headers.get('cache-control') };
 }
 
 async function registerUser(username: string): Promise<{ token: string; userId: number }> {
@@ -79,6 +80,7 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     if (organizationIdToCleanup) await pool.query('DELETE FROM public.organizations WHERE id = $1', [organizationIdToCleanup]);
     if (workspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceIdToCleanup]);
     if (foreignWorkspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [foreignWorkspaceIdToCleanup]);
+    if (fileIdsToCleanup.length) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [fileIdsToCleanup]);
     if (chatIdToCleanup) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatIdToCleanup]);
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
@@ -196,12 +198,63 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('POST', `/chats/${chatId}/members`, {
       token: owner.token, body: { user_id: member.userId },
     })).status, 200);
-    assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
+    // The local file cache is deliberately cleared to simulate a cold replica.
+    const { db: fileCache } = await import('../src/store.ts');
+    fileCache.files.delete(uploadedFile.json.id);
+    const coldReplicaDownload = await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token });
+    assert.equal(coldReplicaDownload.status, 200);
+    assert.match(coldReplicaDownload.cacheControl ?? '', /no-store/i);
+
+    const memberUploadedFile = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-owned-chat-attachment.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('uploader must lose access after revocation').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(memberUploadedFile.status, 200, JSON.stringify(memberUploadedFile.json));
+    fileIdsToCleanup.push(memberUploadedFile.json.id);
+
+    // A standalone upload can later be attached to a message; that association
+    // must switch authorization from uploader ownership to live chat membership.
+    const memberMessageFile = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-message-attachment.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('message attachment ACL').toString('base64'),
+      },
+    });
+    assert.equal(memberMessageFile.status, 200, JSON.stringify(memberMessageFile.json));
+    fileIdsToCleanup.push(memberMessageFile.json.id);
+    const attachedMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: member.token,
+      body: { body: 'member file attachment', file_id: memberMessageFile.json.id },
+    });
+    assert.equal(attachedMessage.status, 200, JSON.stringify(attachedMessage.json));
+
+    // Chat avatar references must also be protected by current membership.
+    const memberChatAvatar = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-chat-avatar.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('chat avatar ACL').toString('base64'),
+      },
+    });
+    assert.equal(memberChatAvatar.status, 200, JSON.stringify(memberChatAvatar.json));
+    fileIdsToCleanup.push(memberChatAvatar.json.id);
+
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
     });
     assert.equal(searchableMessage.status, 200, JSON.stringify(searchableMessage.json));
+    // Set the avatar after message creation: message persistence upserts the local chat
+    // snapshot, so writing this first would be overwritten by a stale null avatar_path.
+    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [`/files/${memberChatAvatar.json.id}`, chatId]);
     // Simulate a fresh replica with no local copy of the message or chat message index.
     const { db: localStore } = await import('../src/store.ts');
     localStore.messages.delete(searchableMessage.json.id);
@@ -215,6 +268,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(revokedSearch.status, 200, JSON.stringify(revokedSearch.json));
     assert.equal(revokedSearch.json.messages.some((item: any) => item.body.includes(searchMarker)), false);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
+    // The uploader is also a former member now: ownership must not bypass chat ACL.
+    assert.equal((await request('GET', `/files/${memberUploadedFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files/${memberMessageFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files/${memberChatAvatar.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
     const revokedUpload = await request('POST', '/files/upload', {
