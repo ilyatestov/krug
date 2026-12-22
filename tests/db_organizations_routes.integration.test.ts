@@ -178,14 +178,25 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 200);
     assert.equal((await request('GET', `/chats/${chatId}/messages`, { token: member.token })).status, 403);
 
+    const linkedTask = await request('POST', `/chats/${chatId}/tasks`, {
+      token: owner.token,
+      body: { title: 'Private linked task' },
+    });
+    assert.equal(linkedTask.status, 200, JSON.stringify(linkedTask.json));
     const wikiPage = await request('POST', `/workspaces/${workspaceId}/wiki`, {
       token: owner.token,
-      body: { title: 'Linked chat access', content: 'Workspace note', linked_chat_ids: [chatId] },
+      body: {
+        title: 'Linked chat access',
+        content: 'Workspace note',
+        linked_chat_ids: [chatId],
+        linked_task_ids: [linkedTask.json.task.id],
+      },
     });
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
     const visibleWikiPage = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
     assert.deepEqual(visibleWikiPage.json.page.linked_chat_ids, [chatId]);
+    assert.deepEqual(visibleWikiPage.json.page.linked_task_ids, [linkedTask.json.task.id]);
 
     const uploadedFile = await request('POST', '/files/upload', {
       token: owner.token,
@@ -208,7 +219,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     const revokedWikiPage = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
     assert.equal(revokedWikiPage.status, 200, JSON.stringify(revokedWikiPage.json));
     assert.deepEqual(revokedWikiPage.json.page.linked_chat_ids, []);
+    assert.deepEqual(revokedWikiPage.json.page.linked_task_ids, []);
     assert.ok(!JSON.stringify(revokedWikiPage.json).includes('Organization retention test'));
+    assert.ok(!JSON.stringify(revokedWikiPage.json).includes('Private linked task'));
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
