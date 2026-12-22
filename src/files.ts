@@ -16,6 +16,9 @@ import {
 import {
   DatabasePersistenceError,
   deleteFileAsync,
+  fetchFileFromDb,
+  getFileStorageUsageFromDb,
+  listFilesFromDb,
   hasActiveUserAvatarFileFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
@@ -241,13 +244,22 @@ filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Re
       .json({ detail: 'Не удалось проверить права доступа к файлу' });
     return;
   }
-  res.json({
-    user_used_bytes: getUserStorageUsageBytes(userId),
-    user_quota_bytes: getMaxUserStorageBytes(),
-    chat_id: chatId,
-    chat_used_bytes: chatId !== null ? getChatStorageUsageBytes(chatId) : null,
-    chat_quota_bytes: chatId !== null ? getMaxChatStorageBytes() : null,
-  });
+  try {
+    const databaseUserUsage = await getFileStorageUsageFromDb({ userId });
+    const databaseChatUsage = chatId !== null ? await getFileStorageUsageFromDb({ chatId }) : null;
+    res.json({
+      user_used_bytes: databaseUserUsage ?? getUserStorageUsageBytes(userId),
+      user_quota_bytes: getMaxUserStorageBytes(),
+      chat_id: chatId,
+      chat_used_bytes: chatId !== null
+        ? (databaseChatUsage ?? getChatStorageUsageBytes(chatId))
+        : null,
+      chat_quota_bytes: chatId !== null ? getMaxChatStorageBytes() : null,
+    });
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось рассчитать использование хранилища' });
+  }
 });
 
 filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -274,13 +286,25 @@ filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
-  const candidateIds = chatId !== null ? getChatFileIds(chatId) : getUserFileIds(userId);
-  const matchedFiles: FileRecord[] = [];
-  for (const fid of candidateIds) {
-    const f = db.files.get(fid);
-    if (f && (f.expires_at === null || f.expires_at > now)) {
-      matchedFiles.push(f);
+  let matchedFiles: FileRecord[];
+  try {
+    const databaseFiles = await listFilesFromDb(
+      chatId !== null ? { chatId, limit } : { userId, limit }
+    );
+    if (databaseFiles !== null) {
+      matchedFiles = databaseFiles;
+    } else {
+      const candidateIds = chatId !== null ? getChatFileIds(chatId) : getUserFileIds(userId);
+      matchedFiles = [];
+      for (const fid of candidateIds) {
+        const f = db.files.get(fid);
+        if (f && (f.expires_at === null || f.expires_at > now)) matchedFiles.push(f);
+      }
     }
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось получить список файлов' });
+    return;
   }
   const items = matchedFiles
     .sort((a, b) => b.id - a.id)
@@ -303,7 +327,15 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   pruneExpiredFilesIfDue();
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
-  const file = db.files.get(fileId);
+  let file: FileRecord | null;
+  try {
+    const databaseFile = await fetchFileFromDb(fileId);
+    file = databaseFile === undefined ? (db.files.get(fileId) ?? null) : databaseFile;
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось получить файл из базы данных' });
+    return;
+  }
   if (!file) {
     res.status(404).json({ detail: 'Файл не найден' });
     return;
@@ -439,7 +471,15 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
 filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
-  const file = db.files.get(fileId);
+  let file: FileRecord | null;
+  try {
+    const databaseFile = await fetchFileFromDb(fileId);
+    file = databaseFile === undefined ? (db.files.get(fileId) ?? null) : databaseFile;
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось получить файл из базы данных' });
+    return;
+  }
   if (!file) {
     res.status(404).json({ detail: 'Файл не найден' });
     return;
