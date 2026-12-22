@@ -248,7 +248,7 @@ export async function addOrganizationMemberInPostgres(input: {
 }): Promise<boolean> {
   return transaction(async (client) => {
     await requireOrgAdmin(client, input.organizationId, input.actorUserId);
-    const target = await client.query('SELECT username FROM public.users WHERE id = $1 AND is_active = 1 LIMIT 1', [input.userId]);
+    const target = await client.query('SELECT username FROM public.users WHERE id = $1 AND is_active = 1 LIMIT 1 FOR SHARE', [input.userId]);
     if (target.rowCount !== 1) return false;
     await client.query(
       `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
