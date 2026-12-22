@@ -373,6 +373,70 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
           .onConflictDoNothing();
       }
     },
+    async insertFileWithinQuota(
+      file: FileRecord,
+      storageKey: string | null,
+      userQuotaBytes: number,
+      chatQuotaBytes: number,
+      now: Date
+    ): Promise<'inserted' | 'user_quota' | 'chat_quota'> {
+      // All upload transactions acquire locks in the same order: user, then chat.
+      // This serializes quota decisions across app replicas without a separate
+      // quota-counter table that could drift from the files table.
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext('krug:file:user'), ${file.uploader_id})`);
+      if (file.chat_id !== null) {
+        await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext('krug:file:chat'), ${file.chat_id})`);
+      }
+
+      if (userQuotaBytes > 0) {
+        const usage = await exec.execute(sql`
+          SELECT COALESCE(SUM(size), 0)::bigint AS total
+          FROM public.files
+          WHERE uploader_id = ${file.uploader_id}
+            AND (expires_at IS NULL OR expires_at > ${now})
+        `);
+        const total = Number((usage.rows?.[0] as { total?: number | string } | undefined)?.total ?? 0);
+        if (total + file.size > userQuotaBytes) return 'user_quota';
+      }
+
+      if (file.chat_id !== null && chatQuotaBytes > 0) {
+        const usage = await exec.execute(sql`
+          SELECT COALESCE(SUM(size), 0)::bigint AS total
+          FROM public.files
+          WHERE chat_id = ${file.chat_id}
+            AND (expires_at IS NULL OR expires_at > ${now})
+        `);
+        const total = Number((usage.rows?.[0] as { total?: number | string } | undefined)?.total ?? 0);
+        if (total + file.size > chatQuotaBytes) return 'chat_quota';
+      }
+
+      const inserted = await exec
+        .insert(files)
+        .values({
+          id: file.id,
+          uploaderId: file.uploader_id,
+          chatId: file.chat_id,
+          filename: file.filename,
+          mimeType: file.mime_type,
+          size: file.size,
+          storedSize: file.stored_size,
+          compressed: file.compressed,
+          encrypted: file.encrypted,
+          keyId: file.key_id || 'v1',
+          ivB64: file.iv.toString('base64'),
+          authTagB64: file.auth_tag.toString('base64'),
+          checksum: file.checksum,
+          scanStatus: file.scan_status,
+          storageKey: storageKey ?? file.storage_key ?? null,
+          dataB64: (storageKey ?? file.storage_key) ? null : file.data.toString('base64'),
+          createdAt: new Date(file.created_at),
+          expiresAt: file.expires_at ? new Date(file.expires_at) : null,
+        })
+        .onConflictDoNothing()
+        .returning({ id: files.id });
+      if (inserted.length !== 1) throw new Error('Не удалось создать запись файла');
+      return 'inserted';
+    },
     async upsertFile(file: FileRecord, storageKey: string | null): Promise<void> {
       await exec
         .insert(files)
