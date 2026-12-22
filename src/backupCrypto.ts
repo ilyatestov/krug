@@ -19,6 +19,7 @@ import {
   type WorkspaceMemberRecord,
   type WorkspaceRecord,
 } from './store.ts';
+import type { OrganizationSnapshot } from './db/organizationRepository.ts';
 
 export const MAX_SNAPSHOTS = 10;
 export const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
