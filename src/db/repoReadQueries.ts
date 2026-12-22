@@ -57,7 +57,7 @@ export async function hasActiveUserAvatarFileFromDb(fileId: number): Promise<boo
     const rows = await pgDb.select({ id: users.id })
       .from(users)
       .where(and(
-        eq(users.isActive, true),
+        eq(users.isActive, 1),
         or(eq(users.avatarPath, `/files/${fileId}`), like(users.avatarPath, `/files/${fileId}?%`))
       ))
       .limit(1);
