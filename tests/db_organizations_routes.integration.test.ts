@@ -135,6 +135,7 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(workspace.status, 200, JSON.stringify(workspace.json));
     const workspaceId = workspace.json.workspace.id;
     workspaceIdToCleanup = workspaceId;
+
     const {
       linkWorkspaceToOrganizationInPostgres,
       OrganizationRepositoryActionError,
@@ -153,6 +154,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(linked.status, 200, JSON.stringify(linked.json));
     assert.equal(linked.json.organization.workspaces.some((item: any) => item.id === workspaceId), true);
 
+    // Organization membership alone must not grant access to a workspace linked to that organization.
+    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 403);
+
     const chat = await request('POST', '/chats', {
       token: owner.token,
       body: { kind: 'group', title: 'Organization retention test', member_ids: [] },
@@ -163,6 +168,29 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('POST', `/workspaces/${workspaceId}/chats`, {
       token: owner.token, body: { chat_id: chatId },
     })).status, 200);
+
+    // Workspace membership grants workspace/Wiki access, but not access to a linked chat.
+    const workspaceMember = await request('POST', `/workspaces/${workspaceId}/members`, {
+      token: owner.token, body: { user_id: member.userId, role: 'member' },
+    });
+    assert.equal(workspaceMember.status, 200, JSON.stringify(workspaceMember.json));
+    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 200);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 200);
+    assert.equal((await request('GET', `/chats/${chatId}/messages`, { token: member.token })).status, 403);
+
+    const uploadedFile = await request('POST', '/files/upload', {
+      token: owner.token,
+      body: {
+        filename: 'acl-boundary.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('private chat attachment').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(uploadedFile.status, 200, JSON.stringify(uploadedFile.json));
+    assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('DELETE', `/files/${uploadedFile.json.id}`, { token: owner.token })).status, 200);
+
     const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: 'old message to remove' },
     });
