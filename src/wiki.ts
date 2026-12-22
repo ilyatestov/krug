@@ -7,7 +7,7 @@ import {
   isPostgresWorkspacePersistenceActive,
   isSystemAdminFromPostgres,
 } from './db/workspaceRepository.ts';
-import { fetchChatAndMembersFromDb, isChatMemberOrAdminFromDb, isDbPersistenceActive } from './db/repository.ts';
+import { fetchChatAndMembersFromDb, getWikiTaskFromDb, isChatMemberOrAdminFromDb, isDbPersistenceActive } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, getChatMembers, isChatMember, nowIso, type WorkspaceRole } from './store.ts';
 
@@ -108,10 +108,16 @@ async function filterAuthorizedChatIds(rawIds: number[], userId: number, sysAdmi
   return authorized;
 }
 
+async function getWikiTask(taskId: number) {
+  const databaseTask = await getWikiTaskFromDb(taskId);
+  if (databaseTask !== undefined) return databaseTask;
+  return db.chatTasks.get(taskId) ?? null;
+}
+
 async function filterAuthorizedTaskIds(rawIds: number[], userId: number, sysAdmin: boolean): Promise<number[]> {
   const authorized: number[] = [];
   for (const taskId of rawIds) {
-    const task = db.chatTasks.get(taskId);
+    const task = await getWikiTask(taskId);
     if (task && await hasWikiChatAccess(task.chat_id, userId, sysAdmin)) authorized.push(taskId);
   }
   return authorized;
@@ -185,10 +191,13 @@ async function serializePage(
     };
   });
   const linkedTaskIds = await filterAuthorizedTaskIds(page.linked_task_ids, viewerId, sysAdmin);
-  const linkedTasks = linkedTaskIds
-    .map((taskId) => db.chatTasks.get(taskId))
-    .filter((task): task is NonNullable<typeof task> => Boolean(task))
-    .map((task) => ({ id: task.id, chat_id: task.chat_id, title: task.title, is_done: Boolean(task.is_done) }));
+  const linkedTasks = [];
+  for (const taskId of linkedTaskIds) {
+    const task = await getWikiTask(taskId);
+    if (task) {
+      linkedTasks.push({ id: task.id, chat_id: task.chat_id, title: task.title, is_done: Boolean(task.is_done) });
+    }
+  }
 
   return {
     id: page.id,
