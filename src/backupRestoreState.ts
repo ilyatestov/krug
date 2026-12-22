@@ -14,7 +14,6 @@ import { isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
 import { isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
 import type { OrganizationSnapshot } from './db/organizationRepository.ts';
-import { restoreOrganizationsSnapshotToMemory } from './organizations.ts';
 import {
   db,
   rebuildIndexes,
@@ -527,7 +526,6 @@ function applyPreparedSnapshotToMemDb(prepared: PreparedSnapshotState): {
     map.set(wc.chat_id, { ...wc });
   }
   db.auditLog.push(...prepared.auditLog.map((a) => ({ ...a })));
-  restoreOrganizationsSnapshotToMemory(prepared.organizations);
   db.seq = { ...prepared.seq };
   rebuildIndexes();
 
@@ -547,6 +545,10 @@ export function restoreStoreSnapshot(raw: unknown): {
     throw new Error('Для PostgreSQL используйте асинхронное восстановление резервной копии');
   }
   const prepared = prepareSnapshotForRestore(raw);
+  if (prepared.organizations.organizations.length || prepared.organizations.members.length ||
+      prepared.organizations.workspaces.length || prepared.organizations.audit.length) {
+    throw new Error('Для восстановления организаций используйте асинхронное восстановление резервной копии');
+  }
   for (const fileId of prepared.externalStorageFileIds) {
     const file = prepared.files.find((item) => item.id === fileId);
     if (!file) {
@@ -615,9 +617,13 @@ export async function restoreStoreSnapshotAsync(raw: unknown): Promise<{
   if (isPostgresBackupRestoreActive()) {
     await restorePreparedSnapshotToPostgres(prepared);
     const stats = applyPreparedSnapshotToMemDb(prepared);
+    const { restoreOrganizationsSnapshotToMemory } = await import('./organizations.ts');
+    restoreOrganizationsSnapshotToMemory(prepared.organizations);
     markDbHydrated(true);
     return { ...stats, restored_backend: 'postgres' };
   }
   const stats = applyPreparedSnapshotToMemDb(prepared);
+  const { restoreOrganizationsSnapshotToMemory } = await import('./organizations.ts');
+  restoreOrganizationsSnapshotToMemory(prepared.organizations);
   return { ...stats, restored_backend: 'memory' };
 }
