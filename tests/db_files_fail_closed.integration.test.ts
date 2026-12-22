@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import http from 'node:http';
+import type { PoolClient } from 'pg';
 
 let server: http.Server;
 let baseUrl = '';
 let pool: (typeof import('../src/db/index.ts'))['pool'];
 let userId = 0;
-let poolClosed = false;
+let lockClient: PoolClient | null = null;
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
   process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
 );
@@ -61,22 +62,25 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
   });
 
   after(async () => {
-    if (!poolClosed && userId > 0) {
-      await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
+    if (lockClient) {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      lockClient.release();
+      lockClient = null;
     }
+    if (userId > 0) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    if (!poolClosed) await pool.end();
+    await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
     delete process.env.KRUG_SKIP_AUTO_LISTEN;
   });
 
   it('returns 503 instead of consulting stale local file state after PostgreSQL becomes unavailable', async () => {
-    // Remove the account before taking the pool offline; the authenticated token
-    // remains valid for this process and lets the route reach its repository read.
-    await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
-    userId = 0;
-    await pool.end();
-    poolClosed = true;
+    // Hold an ACCESS EXCLUSIVE lock from a separate connection. Repository reads
+    // hit PostgreSQL, time out, and must return 503 instead of falling back to cache.
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query("SET LOCAL statement_timeout = '500ms'");
+    await lockClient.query('LOCK TABLE public.files IN ACCESS EXCLUSIVE MODE');
 
     const download = await request('/files/2147483000', token);
     assert.equal(download.status, 503, JSON.stringify(download.json));
