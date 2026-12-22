@@ -84,6 +84,7 @@ export interface StoreSnapshot {
   workspaces?: Array<[number, ReturnType<typeof db.workspaces.get>]>;
   workspaceMembers?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceMembers.get>> extends Map<number, infer M> ? M : never>]>;
   workspaceChats?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceChats.get>> extends Map<number, infer C> ? C : never>]>;
+  organizations?: OrganizationSnapshot;
   auditLog: typeof db.auditLog;
   seq: typeof db.seq;
 }
