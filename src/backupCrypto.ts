@@ -94,6 +94,7 @@ export interface SnapshotPersistenceOverrides {
   workspaces?: Array<[number, WorkspaceRecord]>;
   workspaceMembers?: Array<[number, WorkspaceMemberRecord[]]>;
   workspaceChats?: Array<[number, WorkspaceChatRecord[]]>;
+  organizations?: OrganizationSnapshot;
   workspaceSeq?: number;
   taskSeq?: number;
 }
@@ -245,6 +246,7 @@ export function sealSnapshotComponents(
       wsId,
       Array.from(map.values()),
     ]),
+    ...(overrides.organizations ? { organizations: overrides.organizations } : {}),
     auditLog: [...db.auditLog],
     seq: {
       ...db.seq,
