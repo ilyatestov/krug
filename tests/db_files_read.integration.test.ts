@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
+import { allocateFileIdAsync, persistFileWithQuotaAsync } from '../src/db/repository.ts';
+import type { FileRecord } from '../src/storeTypes.ts';
 import {
   fetchFileFromDb,
   getFileStorageUsageFromDb,
@@ -15,9 +17,13 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
   const previousDbTests = process.env['KRUG_ENABLE_DB_TESTS'];
   let userId: number | null = null;
   let fileId: number | null = null;
+  let quotaUserId: number | null = null;
+  const quotaFileIds: number[] = [];
 
   after(async () => {
     if (fileId !== null) await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
+    if (quotaFileIds.length > 0) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [quotaFileIds]);
+    if (quotaUserId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [quotaUserId]);
     if (userId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     if (previousDbTests === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
     else process.env['KRUG_ENABLE_DB_TESTS'] = previousDbTests;
@@ -67,4 +73,52 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
 
     assert.equal(await getFileStorageUsageFromDb({ userId }), 123);
   });
+  it('serializes concurrent uploads against the same PostgreSQL user quota', async () => {
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    await runPendingMigrations();
+
+    const suffix = randomUUID().replace(/-/g, '');
+    const userResult = await pool.query(
+      'INSERT INTO public.users (username, password_hash, salt) VALUES ($1, $2, $3) RETURNING id',
+      [`file_quota_${suffix}`, 'integration-test-hash', 'integration-test-salt']
+    );
+    quotaUserId = Number(userResult.rows[0].id);
+
+    const makeFile = async (label: string): Promise<FileRecord> => {
+      const id = await allocateFileIdAsync();
+      quotaFileIds.push(id);
+      return {
+        id,
+        uploader_id: quotaUserId!,
+        chat_id: null,
+        filename: `${label}.txt`,
+        mime_type: 'text/plain',
+        size: 60,
+        stored_size: 60,
+        compressed: false,
+        encrypted: true,
+        key_id: 'v1',
+        storage_key: null,
+        iv: Buffer.alloc(12, 1),
+        auth_tag: Buffer.alloc(16, 2),
+        checksum: id.toString(16).padStart(64, '0'),
+        scan_status: 'clean',
+        data: Buffer.from(label),
+        created_at: new Date().toISOString(),
+        expires_at: null,
+      };
+    };
+
+    const [first, second] = await Promise.all([makeFile('quota-first'), makeFile('quota-second')]);
+    const results = await Promise.all([
+      persistFileWithQuotaAsync(first, null, 100, 0),
+      persistFileWithQuotaAsync(second, null, 100, 0),
+    ]);
+
+    assert.equal(results.filter((result) => result === 'inserted').length, 1);
+    assert.equal(results.filter((result) => result === 'user_quota').length, 1);
+    const persisted = await pool.query('SELECT COALESCE(SUM(size), 0)::int AS total FROM public.files WHERE uploader_id = $1', [quotaUserId]);
+    assert.equal(Number(persisted.rows[0].total), 60);
+  });
+
 });
