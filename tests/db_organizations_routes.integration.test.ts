@@ -11,6 +11,7 @@ let organizationIdToCleanup = 0;
 let workspaceIdToCleanup = 0;
 let foreignWorkspaceIdToCleanup = 0;
 let chatIdToCleanup = 0;
+const fileIdsToCleanup: number[] = [];
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
   process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
 );
@@ -79,6 +80,7 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     if (organizationIdToCleanup) await pool.query('DELETE FROM public.organizations WHERE id = $1', [organizationIdToCleanup]);
     if (workspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceIdToCleanup]);
     if (foreignWorkspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [foreignWorkspaceIdToCleanup]);
+    if (fileIdsToCleanup.length) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [fileIdsToCleanup]);
     if (chatIdToCleanup) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatIdToCleanup]);
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
@@ -196,7 +198,23 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('POST', `/chats/${chatId}/members`, {
       token: owner.token, body: { user_id: member.userId },
     })).status, 200);
+    // The local file cache is deliberately cleared to simulate a cold replica.
+    const { db: fileCache } = await import('../src/store.ts');
+    fileCache.files.delete(uploadedFile.json.id);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
+
+    const memberUploadedFile = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-owned-chat-attachment.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('uploader must lose access after revocation').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(memberUploadedFile.status, 200, JSON.stringify(memberUploadedFile.json));
+    fileIdsToCleanup.push(memberUploadedFile.json.id);
+
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
@@ -215,6 +233,8 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(revokedSearch.status, 200, JSON.stringify(revokedSearch.json));
     assert.equal(revokedSearch.json.messages.some((item: any) => item.body.includes(searchMarker)), false);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
+    // The uploader is also a former member now: ownership must not bypass chat ACL.
+    assert.equal((await request('GET', `/files/${memberUploadedFile.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
     const revokedUpload = await request('POST', '/files/upload', {
