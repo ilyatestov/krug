@@ -282,7 +282,7 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
     if (workspace.rowCount !== 1) throw new OrganizationRepositoryActionError('Рабочее пространство не найдено', 404);
     if (!input.isSystemAdmin) {
       const membership = await client.query(
-        'SELECT 1 FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1',
+        'SELECT 1 FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1 FOR UPDATE',
         [input.workspaceId, input.actorUserId]
       );
       if (membership.rowCount !== 1) {
