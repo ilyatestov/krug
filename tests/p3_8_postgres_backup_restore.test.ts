@@ -16,7 +16,7 @@ import {
 } from '../src/db/backupRestore.ts';
 import { DatabasePersistenceError } from '../src/db/repository.ts';
 import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
-import { exportOrganizationsSnapshotFromMemory, resetOrganizationsForTests, restoreOrganizationsSnapshotToMemory } from '../src/organizations.ts';
+import { resetOrganizationsForTests, restoreOrganizationsSnapshotToMemory } from '../src/organizations.ts';
 
 interface RecordedQuery {
   text: string;
@@ -274,7 +274,7 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
 
   it('rolls back PostgreSQL and leaves in-memory state untouched on mid-transaction failure', async () => {
     seedSampleWorkspaceAndTaskState();
-    const targetSnapshot = encryptBackupEnvelope(exportStoreSnapshot());
+    const targetSnapshot = encryptBackupEnvelope(await exportStoreSnapshotAsync());
 
     // Live state before failed restore
     resetStore();
