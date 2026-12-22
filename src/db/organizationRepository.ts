@@ -378,6 +378,8 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
       if (Number(existing.rows[0]?.organization_id) !== input.organizationId) {
         throw new OrganizationRepositoryActionError('Это рабочее пространство уже привязано к другой организации', 409);
       }
+      await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_linked',
+        `workspace_id=${input.workspaceId}`, input.now);
       return 'already_linked';
     }
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_linked',
@@ -395,10 +397,9 @@ export async function unlinkWorkspaceFromOrganizationInPostgres(input: {
       'DELETE FROM public.organization_workspaces WHERE organization_id = $1 AND workspace_id = $2 RETURNING workspace_id',
       [input.organizationId, input.workspaceId]
     );
-    if (result.rowCount === 0) return false;
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_unlinked',
       `workspace_id=${input.workspaceId}`, input.now);
-    return true;
+    return (result.rowCount || 0) > 0;
   });
 }
 
