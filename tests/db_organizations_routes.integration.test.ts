@@ -189,6 +189,27 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(uploadedFile.status, 200, JSON.stringify(uploadedFile.json));
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
+
+    // Simulate a revocation on another replica: the local chat-membership cache stays stale.
+    assert.equal((await request('POST', `/chats/${chatId}/members`, {
+      token: owner.token, body: { user_id: member.userId },
+    })).status, 200);
+    assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
+    assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
+    const revokedUpload = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'revoked-acl.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('must not upload').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(revokedUpload.status, 403);
+
     assert.equal((await request('DELETE', `/files/${uploadedFile.json.id}`, { token: owner.token })).status, 200);
 
     const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
