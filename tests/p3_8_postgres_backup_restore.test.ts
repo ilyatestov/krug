@@ -5,7 +5,7 @@ import { createApp } from '../server.ts';
 import { hashPassword } from '../src/auth.ts';
 import {
   encryptBackupEnvelope,
-  exportStoreSnapshot,
+  exportStoreSnapshotAsync,
   isPostgresBackupRestoreUnsupported,
   restoreStoreSnapshotAsync,
 } from '../src/backup.ts';
@@ -207,7 +207,7 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
   it('commits all tables in FK order with parameterized inserts and resets all serial sequences', async () => {
     assert.equal(isPostgresBackupRestoreUnsupported(), false);
     seedSampleWorkspaceAndTaskState();
-    const encrypted = encryptBackupEnvelope(exportStoreSnapshot());
+    const encrypted = encryptBackupEnvelope(await exportStoreSnapshotAsync());
 
     // Mutate memory to simulate already populated instance before restore
     resetStore();
