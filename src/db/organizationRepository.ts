@@ -427,23 +427,6 @@ export async function isSystemAdminForOrganizationsFromPostgres(userId: number):
   }
 }
 
-export async function findActiveOrganizationUserIdFromPostgres(input: {
-  userId?: number; username?: string;
-}): Promise<number | null> {
-  await ensureReady();
-  try {
-    const result = await pool.query(
-      `SELECT id FROM public.users
-       WHERE is_active = 1 AND
-         (($1::integer IS NOT NULL AND id = $1) OR ($2::text IS NOT NULL AND lower(username) = lower($2)))
-       LIMIT 1`,
-      [input.userId ?? null, input.username ?? null]
-    );
-    return result.rows[0] ? Number(result.rows[0].id) : null;
-  } catch (error) {
-    throw persistenceError(error);
-  }
-}
 
 export async function getOrganizationMembersFromPostgres(organizationId: number): Promise<Array<{
   user_id: number; username: string; display_name: string | null; role: OrganizationRole; joined_at: string;
