@@ -478,12 +478,12 @@ export async function getOrganizationMembersFromPostgres(organizationId: number)
        FROM public.organization_members m
        JOIN public.users u ON u.id = m.user_id
        WHERE m.organization_id = $1
-       ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, lower(u.username), m.user_id`,
+       ORDER BY m.joined_at, m.user_id`,
       [organizationId]
     );
     return result.rows.map((row) => ({
       user_id: Number(row.user_id), username: String(row.username),
-      display_name: row.display_name === null ? null : String(row.display_name),
+      display_name: row.display_name ? String(row.display_name) : null,
       role: row.role as OrganizationRole, joined_at: toIso(row.joined_at),
     }));
   } catch (error) {
@@ -501,7 +501,7 @@ export async function getOrganizationWorkspacesFromPostgres(organizationId: numb
        FROM public.organization_workspaces ow
        JOIN public.workspaces w ON w.id = ow.workspace_id
        WHERE ow.organization_id = $1
-       ORDER BY w.name, w.id`,
+       ORDER BY ow.linked_at, ow.workspace_id`,
       [organizationId]
     );
     return result.rows.map((row) => ({ id: Number(row.id), name: String(row.name), color: String(row.color) }));
@@ -699,7 +699,7 @@ export async function getOrganizationViewerDataFromPostgres(
          FROM public.organization_members m
          JOIN public.users u ON u.id = m.user_id
          WHERE m.organization_id = $1
-         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, lower(u.username), m.user_id`,
+         ORDER BY m.joined_at, m.user_id`,
         [organizationId]
       ),
       client.query(
@@ -707,7 +707,7 @@ export async function getOrganizationViewerDataFromPostgres(
          FROM public.organization_workspaces ow
          JOIN public.workspaces w ON w.id = ow.workspace_id
          WHERE ow.organization_id = $1
-         ORDER BY w.name, w.id`,
+         ORDER BY ow.linked_at, ow.workspace_id`,
         [organizationId]
       ),
       client.query(
@@ -729,7 +729,7 @@ export async function getOrganizationViewerDataFromPostgres(
       isSystemAdmin,
       members: members.rows.map((row) => ({
         user_id: Number(row.user_id), username: String(row.username),
-        display_name: row.display_name === null ? null : String(row.display_name),
+        display_name: row.display_name ? String(row.display_name) : null,
         role: row.role as OrganizationRole, joined_at: toIso(row.joined_at),
       })),
       workspaces: workspaces.rows.map((row) => ({
