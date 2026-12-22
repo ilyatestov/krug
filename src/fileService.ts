@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileAsync, persistFileAsync, persistFileRotationAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteFileAsync, getCustomDbBackendForTests, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
@@ -104,17 +104,22 @@ function precheckUploadConstraints(userId: number, originalName: string, size: n
   if (size > MAX_FILE_SIZE) {
     throw new FileQuotaError('Файл превышает максимально допустимый размер');
   }
-  pruneExpiredFiles();
-  const userQuota = getMaxUserStorageBytes();
-  if (userQuota > 0 && getUserStorageUsageBytes(userId) + size > userQuota) {
-    logAction(userId, 'user_storage_quota_exceeded', `quota=${userQuota} incoming=${size}`);
-    throw new FileQuotaError('Превышена квота хранилища пользователя');
-  }
-  if (chatId !== null) {
-    const chatQuota = getMaxChatStorageBytes();
-    if (chatQuota > 0 && getChatStorageUsageBytes(chatId) + size > chatQuota) {
-      logAction(userId, 'chat_storage_quota_exceeded', `chat_id=${chatId} quota=${chatQuota} incoming=${size}`);
-      throw new FileQuotaError('Превышена квота хранилища чата');
+
+  // PostgreSQL mode performs quota validation atomically with the file insert.
+  // Keep the process-local precheck only for standalone and legacy custom test backends.
+  if (!isDbPersistenceActive() || getCustomDbBackendForTests()) {
+    pruneExpiredFiles();
+    const userQuota = getMaxUserStorageBytes();
+    if (userQuota > 0 && getUserStorageUsageBytes(userId) + size > userQuota) {
+      logAction(userId, 'user_storage_quota_exceeded', `quota=${userQuota} incoming=${size}`);
+      throw new FileQuotaError('Превышена квота хранилища пользователя');
+    }
+    if (chatId !== null) {
+      const chatQuota = getMaxChatStorageBytes();
+      if (chatQuota > 0 && getChatStorageUsageBytes(chatId) + size > chatQuota) {
+        logAction(userId, 'chat_storage_quota_exceeded', `chat_id=${chatId} quota=${chatQuota} incoming=${size}`);
+        throw new FileQuotaError('Превышена квота хранилища чата');
+      }
     }
   }
   return { safeName, ext };
@@ -161,10 +166,24 @@ async function finalizeFileRecord(
     expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
   try {
-    await persistFileAsync(record, driver === 'memory' ? null : storageKey);
+    const quotaResult = await persistFileWithQuotaAsync(
+      record,
+      driver === 'memory' ? null : storageKey,
+      getMaxUserStorageBytes(),
+      getMaxChatStorageBytes()
+    );
+    if (quotaResult !== 'inserted') {
+      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey);
+      if (quotaResult === 'user_quota') {
+        logAction(userId, 'user_storage_quota_exceeded', `quota=${getMaxUserStorageBytes()} incoming=${size}`);
+        throw new FileQuotaError('Превышена квота хранилища пользователя');
+      }
+      logAction(userId, 'chat_storage_quota_exceeded', `chat_id=${chatId} quota=${getMaxChatStorageBytes()} incoming=${size}`);
+      throw new FileQuotaError('Превышена квота хранилища чата');
+    }
   } catch (err) {
-    // The database commit outcome may be ambiguous. Keep the immutable object;
-    // deleting it here could leave a committed row pointing at missing data.
+    // A DB error can have an ambiguous commit outcome. Do not remove the object
+    // on transport/transaction failures; a committed row may already reference it.
     throw err;
   }
   db.files.set(id, record);
