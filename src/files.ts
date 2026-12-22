@@ -444,7 +444,14 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
-  const isAdmin = db.users.get(userId)?.role === 'admin';
+  let isAdmin = false;
+  try {
+    isAdmin = await isSystemAdminAsync(userId);
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось проверить права доступа к файлу' });
+    return;
+  }
   if (file.uploader_id !== userId && !isAdmin) {
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
