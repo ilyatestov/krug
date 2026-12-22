@@ -30,7 +30,7 @@ KRUG — модульный монолит на Express 5 и TypeScript с от�
 | Realtime и звонки | `src/ws.ts`, `src/calls.ts`, `src/redis.ts` |
 | Файлы и резервное копирование | `src/files.ts`, `src/storage.ts`, `src/cryptoKeys.ts`, `src/backup.ts`, `src/store.ts` |
 | База данных (PostgreSQL) | `src/db/index.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/db/repository.ts`, `src/db/taskRepository.ts`, `src/db/workspaceRepository.ts`, `src/db/scheduledRepository.ts`, `src/db/backupRestore.ts`, `src/db/drizzle.config.ts` |
-| Организации | `src/organizationPostgresRoutes.ts`, `src/organizations.ts`, `src/db/organizationRepository.ts` | PostgreSQL API при включённой БД; автономный in-memory fallback без PostgreSQL |
+| Организации | `src/organizationPostgresRoutes.ts`, `src/organizations.ts`, `src/db/organizationRepository.ts` — PostgreSQL API при включённой БД; автономный in-memory fallback без PostgreSQL |
 | Интеграции и уведомления | `src/oauth.ts`, `src/push.ts`, `src/mailer.ts`, `src/webhooks.ts`, `src/lib/` |
 | Служебные функции | `src/cache.ts`, `src/logging.ts`, `src/linkPreview.ts`, `src/graphql.ts` |
 
