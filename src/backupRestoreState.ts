@@ -76,12 +76,12 @@ function prepareOrganizationSnapshot(
   for (const organization of candidate.organizations) {
     if (
       !organization || !Number.isSafeInteger(organization.id) || organization.id <= 0 ||
-      !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(String(organization.slug || '')) ||
-      !String(organization.name || '').trim() ||
-      !userIds.has(organization.owner_id) ||
-      !Number.isInteger(organization.storage_quota_mb) ||
+      typeof organization.slug !== 'string' || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(organization.slug) ||
+      typeof organization.name !== 'string' || !organization.name.trim() ||
+      !Number.isSafeInteger(organization.owner_id) || !userIds.has(organization.owner_id) ||
+      !Number.isSafeInteger(organization.storage_quota_mb) ||
       organization.storage_quota_mb < 10 || organization.storage_quota_mb > 102_400 ||
-      !Number.isInteger(organization.retention_days) ||
+      !Number.isSafeInteger(organization.retention_days) ||
       organization.retention_days < 0 || organization.retention_days > 3650 ||
       seenSlugs.has(organization.slug) || seenOrganizationIds.has(organization.id)
     ) continue;
@@ -101,8 +101,8 @@ function prepareOrganizationSnapshot(
   const memberKeys = new Set<string>();
   for (const member of candidate.members) {
     if (
-      !member || !validOrganizationIds.has(member.organization_id) ||
-      !userIds.has(member.user_id) ||
+      !member || !Number.isSafeInteger(member.organization_id) || !validOrganizationIds.has(member.organization_id) ||
+      !Number.isSafeInteger(member.user_id) || !userIds.has(member.user_id) ||
       !['owner', 'admin', 'member'].includes(member.role)
     ) continue;
     const organization = organizations.find((item) => item.id === member.organization_id)!;
@@ -131,9 +131,8 @@ function prepareOrganizationSnapshot(
   const workspaces: OrganizationSnapshot['workspaces'] = [];
   for (const link of candidate.workspaces) {
     if (
-      !link || !validOrganizationIds.has(link.organization_id) ||
-      !workspaceIds.has(link.workspace_id) ||
-      !Number.isSafeInteger(link.workspace_id) || link.workspace_id <= 0 ||
+      !link || !Number.isSafeInteger(link.organization_id) || !validOrganizationIds.has(link.organization_id) ||
+      !Number.isSafeInteger(link.workspace_id) || !workspaceIds.has(link.workspace_id) || link.workspace_id <= 0 ||
       linkedWorkspaceIds.has(link.workspace_id)
     ) continue;
     const organization = organizations.find((item) => item.id === link.organization_id)!;
@@ -149,9 +148,9 @@ function prepareOrganizationSnapshot(
   const auditIds = new Set<number>();
   for (const entry of candidate.audit) {
     if (
-      !entry || !validOrganizationIds.has(entry.organization_id) ||
+      !entry || !Number.isSafeInteger(entry.organization_id) || !validOrganizationIds.has(entry.organization_id) ||
       !Number.isSafeInteger(entry.id) || entry.id <= 0 || auditIds.has(entry.id) ||
-      !String(entry.action || '')
+      typeof entry.action !== 'string' || !entry.action.trim()
     ) continue;
     auditIds.add(entry.id);
     let entries = auditByOrganization.get(entry.organization_id);
