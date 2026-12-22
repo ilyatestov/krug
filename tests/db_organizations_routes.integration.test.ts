@@ -194,6 +194,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
+    // Simulate a fresh replica with no chat row cached locally.
+    const { db: localStore } = await import('../src/store.ts');
+    localStore.chats.delete(chatId);
     const visibleWikiPage = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
     assert.deepEqual(visibleWikiPage.json.page.linked_chat_ids, [chatId]);
     assert.deepEqual(visibleWikiPage.json.page.linked_task_ids, [linkedTask.json.task.id]);
