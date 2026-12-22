@@ -148,7 +148,10 @@ async function requireOrgAdmin(
     'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
     [actorUserId]
   );
-  const isSystemAdmin = actor.rows[0]?.role === 'admin' && Number(actor.rows[0]?.is_active) === 1;
+  if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1) {
+    throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+  }
+  const isSystemAdmin = actor.rows[0].role === 'admin';
   const organization = await client.query(
     `SELECT 1 FROM public.organizations WHERE id = $1 FOR ${organizationLock === 'update' ? 'UPDATE' : 'SHARE'}`,
     [organizationId]
@@ -279,14 +282,14 @@ export async function removeOrganizationMemberInPostgres(input: {
       await requireOrgAdmin(client, input.organizationId, input.actorUserId);
     } else {
       const actor = await client.query(
-        'SELECT id FROM public.users WHERE id = $1 FOR SHARE',
+        'SELECT id, is_active FROM public.users WHERE id = $1 FOR SHARE',
         [input.actorUserId]
       );
       const organization = await client.query(
         'SELECT id FROM public.organizations WHERE id = $1 FOR SHARE',
         [input.organizationId]
       );
-      if (!actor.rows[0] || !organization.rows[0]) {
+      if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1 || !organization.rows[0]) {
         throw new OrganizationRepositoryActionError('Организация не найдена', 404);
       }
     }
@@ -523,7 +526,10 @@ export async function deleteOrganizationInPostgres(input: {
       'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
       [input.actorUserId]
     );
-    const isSystemAdmin = actor.rows[0]?.role === 'admin' && Number(actor.rows[0]?.is_active) === 1;
+    if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = actor.rows[0].role === 'admin';
     const organization = await client.query(
       'SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE',
       [input.organizationId]
@@ -608,7 +614,10 @@ export async function listOrganizationsForViewerFromPostgres(viewerId: number): 
       "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
       [viewerId]
     );
-    const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
     const result = await client.query(
       `SELECT o.id, o.slug, o.name, o.description, o.owner_id, o.storage_quota_mb, o.retention_days, o.created_at, o.updated_at
        FROM public.organizations o
@@ -636,7 +645,10 @@ export async function getOrganizationViewerDataFromPostgres(
       [organizationId]
     );
     if (!organization.rows[0]) return null;
-    const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
     const membership = await client.query(
       'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR SHARE',
       [organizationId, viewerId]
@@ -704,7 +716,10 @@ export async function listOrganizationAuditForViewerFromPostgres(input: {
       [input.organizationId]
     );
     if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
-    const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
     if (!isSystemAdmin) {
       const membership = await client.query(
         `SELECT role FROM public.organization_members
