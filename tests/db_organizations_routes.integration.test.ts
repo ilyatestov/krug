@@ -20,7 +20,7 @@ async function request(
   method: string,
   path: string,
   options: { token?: string; body?: unknown } = {}
-): Promise<{ status: number; json: any }> {
+): Promise<{ status: number; json: any; cacheControl: string | null }> {
   const headers: Record<string, string> = {};
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
   let body: BodyInit | undefined;
@@ -36,7 +36,7 @@ async function request(
   } catch {
     json = { raw };
   }
-  return { status: response.status, json };
+  return { status: response.status, json, cacheControl: response.headers.get('cache-control') };
 }
 
 async function registerUser(username: string): Promise<{ token: string; userId: number }> {
@@ -201,7 +201,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     // The local file cache is deliberately cleared to simulate a cold replica.
     const { db: fileCache } = await import('../src/store.ts');
     fileCache.files.delete(uploadedFile.json.id);
-    assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
+    const coldReplicaDownload = await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token });
+    assert.equal(coldReplicaDownload.status, 200);
+    assert.match(coldReplicaDownload.cacheControl ?? '', /no-store/i);
 
     const memberUploadedFile = await request('POST', '/files/upload', {
       token: member.token,
