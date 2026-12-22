@@ -293,19 +293,13 @@ export async function addOrganizationMemberInPostgres(input: {
     if (!isSystemAdmin && !['owner', 'admin'].includes(String(actorMembership?.role || ''))) {
       throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
     }
-    const targetMembership = memberships.rows.find((row) => Number(row.user_id) === targetUserId);
-    if (!targetMembership) {
-      await client.query(
-        `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, user_id) DO NOTHING`,
-        [input.organizationId, targetUserId, input.role, input.now]
-      );
-    } else if (targetMembership.role !== 'owner') {
-      await client.query(
-        'UPDATE public.organization_members SET role = $3 WHERE organization_id = $1 AND user_id = $2',
-        [input.organizationId, targetUserId, input.role]
-      );
-    }
+    await client.query(
+      `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (organization_id, user_id) DO UPDATE
+       SET role = CASE WHEN organization_members.role = 'owner' THEN 'owner' ELSE EXCLUDED.role END`,
+      [input.organizationId, targetUserId, input.role, input.now]
+    );
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_member_added',
       `target=${String(target.rows[0].username)} role=${input.role}`, input.now);
     return true;
