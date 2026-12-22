@@ -579,7 +579,7 @@ export async function applyOrganizationRetentionInPostgres(input: {
            SELECT 1
            FROM jsonb_array_elements_text(
              CASE
-               WHEN c.pinned_message_ids ~ '^\\s*\\[\\s*([0-9]+\\s*(,\\s*[0-9]+\\s*)*)?\\]\\s* c.pinned_message_ids::jsonb
+               WHEN c.pinned_message_ids ~ '^\\s*\\[\\s*([0-9]+\\s*(,\\s*[0-9]+\\s*)*)?\\]\\s*$' THEN c.pinned_message_ids::jsonb
                ELSE '[]'::jsonb
              END
            ) AS pinned(message_id)
