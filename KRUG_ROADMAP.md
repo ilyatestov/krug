@@ -34,11 +34,12 @@
 - [x] Перевести HTTP API `/orgs` на PostgreSQL при активной БД; сохранить in-memory fallback для автономного режима.
 - [x] Проверять системную роль и membership в БД внутри транзакций; сериализовать конфликтующие операции и запретить удаление owner membership до отдельной передачи владения.
 - [x] Добавить PostgreSQL integration tests для CRUD, участников, workspace linking, квот, retention, pinned messages, аудита и tenant access.
-- [ ] Провести отдельный cross-domain ACL audit для сообщений, файлов и Wiki: org membership не должен заменять chat/workspace membership.
-- [ ] Добавить негативные интеграционные тесты на попытки чтения данных другого workspace/organization через все связанные API.
+- [ ] Провести полный cross-domain ACL audit для сообщений, файлов и Wiki: проверить все read/write/export/media endpoints и межрепликовые пути авторизации.
+- [x] Добавить первые негативные PostgreSQL integration tests: членство в организации не даёт доступ к workspace/Wiki; членство в workspace не даёт доступ к сообщениям и файлам связанного чата.
+- [ ] Расширить негативные тесты на остальные связанные API, включая media, search, exports, revisions и cross-workspace IDOR.
 - [ ] Спроектировать отдельную транзакционную операцию передачи владения организацией.
 
-**Статус:** durable persistence и API организаций готовы; считать tenant isolation завершённой можно только после проверки всех доменных ACL и cross-tenant сценариев.
+**Статус:** durable persistence и API организаций готовы. Начат cross-domain ACL audit; первые отрицательные сценарии для workspace, Wiki, chat messages и files добавлены, но полный аудит и покрытие всех связанных endpoints ещё не завершены.
 
 ## Этап 4. Опциональные AI-возможности (strictly opt-in)
 
