@@ -10,6 +10,9 @@ let resetOrganizationsForTests: () => void;
 let organizationIdToCleanup = 0;
 let workspaceIdToCleanup = 0;
 let chatIdToCleanup = 0;
+const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
+  process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
+);
 
 async function request(
   method: string,
@@ -49,7 +52,7 @@ async function registerUser(username: string): Promise<{ token: string; userId: 
   };
 }
 
-describe('PostgreSQL-backed organization HTTP routes', () => {
+describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () => {
   before(async () => {
     process.env.KRUG_ENABLE_DB_TESTS = '1';
     process.env.KRUG_SKIP_AUTO_LISTEN = '1';
