@@ -9,6 +9,7 @@ let baseUrl = '';
 let pool: (typeof import('../src/db/index.ts'))['pool'];
 let userId = 0;
 let lockClient: PoolClient | null = null;
+const previousStatementTimeout = process.env.KRUG_PG_STATEMENT_TIMEOUT_MS;
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
   process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
 );
@@ -33,6 +34,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
   before(async () => {
     process.env.KRUG_ENABLE_DB_TESTS = '1';
     process.env.KRUG_SKIP_AUTO_LISTEN = '1';
+    process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = '500';
 
     const serverModule = await import('../server.ts');
     ({ pool } = await import('../src/db/index.ts'));
@@ -72,6 +74,8 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
     delete process.env.KRUG_SKIP_AUTO_LISTEN;
+    if (previousStatementTimeout === undefined) delete process.env.KRUG_PG_STATEMENT_TIMEOUT_MS;
+    else process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = previousStatementTimeout;
   });
 
   it('returns 503 instead of consulting stale local file state after PostgreSQL becomes unavailable', async () => {
@@ -79,16 +83,15 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     // hit PostgreSQL, time out, and must return 503 instead of falling back to cache.
     lockClient = await pool.connect();
     await lockClient.query('BEGIN');
-    await lockClient.query("SET LOCAL statement_timeout = '500ms'");
     await lockClient.query('LOCK TABLE public.files IN ACCESS EXCLUSIVE MODE');
 
-    const download = await request('/files/2147483000', token);
+    const [download, listing, quota] = await Promise.all([
+      request('/files/2147483000', token),
+      request('/files?limit=10', token),
+      request('/files/quota', token),
+    ]);
     assert.equal(download.status, 503, JSON.stringify(download.json));
-
-    const listing = await request('/files?limit=10', token);
     assert.equal(listing.status, 503, JSON.stringify(listing.json));
-
-    const quota = await request('/files/quota', token);
     assert.equal(quota.status, 503, JSON.stringify(quota.json));
   });
 });
