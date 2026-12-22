@@ -212,6 +212,16 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
     assert.equal((await request('DELETE', `/files/${uploadedFile.json.id}`, { token: owner.token })).status, 200);
 
+    const mediaMarker = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: 'workspace-media-acl-marker-7391' },
+    });
+    assert.equal(mediaMarker.status, 200, JSON.stringify(mediaMarker.json));
+    const workspaceMedia = await request('GET', `/workspaces/${workspaceId}/media`, { token: member.token });
+    assert.equal(workspaceMedia.status, 200, JSON.stringify(workspaceMedia.json));
+    assert.equal(workspaceMedia.json.chat_count, 0);
+    assert.equal(workspaceMedia.json.items.some((item: any) =>
+      String(item.body).includes('workspace-media-acl-marker-7391')), false);
+
     const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: 'old message to remove' },
     });

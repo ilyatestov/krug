@@ -1,7 +1,7 @@
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
 import { isSystemAdmin, resolveChatTitleForViewer } from './chatService.ts';
-import { fetchChatAndMembersFromDb, isDbPersistenceActive } from './db/repository.ts';
+import { fetchChatAndMembersFromDb, isChatMemberOrAdminFromDb, isDbPersistenceActive } from './db/repository.ts';
 import {
   getWorkspaceDetailFromPostgres,
   getWorkspaceFromPostgres,
@@ -125,8 +125,15 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
     }
     const chat = db.chats.get(chatId);
     if (!chat) continue;
-    // Strict ACL: only include chats the viewer is a member of (or system admin).
-    if (!isChatMember(chatId, userId) && !viewerIsSystemAdmin) continue;
+    // Re-check chat membership in PostgreSQL so a stale replica cache cannot expose revoked content.
+    let databaseAccess: boolean | null;
+    try {
+      databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+    } catch {
+      res.status(503).json({ detail: 'Не удалось проверить доступ к материалам рабочего пространства' });
+      return;
+    }
+    if (!(databaseAccess ?? isChatMember(chatId, userId)) && !viewerIsSystemAdmin) continue;
     accessibleChatCount += 1;
 
     const chatTitle = resolveChatTitleForViewer(chat, getChatMembers(chatId), userId) || `Чат #${chatId}`;
