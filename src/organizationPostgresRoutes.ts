@@ -14,13 +14,11 @@ import {
   deleteOrganizationInPostgres,
   findActiveOrganizationUserIdFromPostgres,
   getOrganizationFromPostgres,
-  getOrganizationMembersFromPostgres,
   getOrganizationRoleFromPostgres,
-  getOrganizationStorageUsageBytesFromPostgres,
-  getOrganizationWorkspacesFromPostgres,
+  getOrganizationViewerDataFromPostgres,
+  listOrganizationAuditForViewerFromPostgres,
   isSystemAdminForOrganizationsFromPostgres,
   linkWorkspaceToOrganizationInPostgres,
-  listOrganizationAuditFromPostgres,
   listOrganizationsFromPostgres,
   OrganizationRepositoryActionError,
   removeOrganizationMemberInPostgres,
@@ -73,14 +71,9 @@ function clampInt(raw: unknown, fallback: number, min: number, max: number): num
 }
 
 async function getOrganizationView(organizationId: number, viewerId: number, includeDetail: boolean) {
-  const organization = await getOrganizationFromPostgres(organizationId);
-  if (!organization) return null;
-  const [role, members, workspaces, usedBytes] = await Promise.all([
-    getOrganizationRoleFromPostgres(organizationId, viewerId),
-    getOrganizationMembersFromPostgres(organizationId),
-    getOrganizationWorkspacesFromPostgres(organizationId),
-    getOrganizationStorageUsageBytesFromPostgres(organizationId),
-  ]);
+  const data = await getOrganizationViewerDataFromPostgres(organizationId, viewerId);
+  if (!data) return null;
+  const { organization, role, members, workspaces, usedBytes } = data;
   const quotaBytes = organization.storage_quota_mb * 1024 * 1024;
   const quota = {
     org_id: organizationId,
@@ -107,14 +100,6 @@ async function getOrganizationView(organizationId: number, viewerId: number, inc
     updated_at: organization.updated_at,
   };
   return includeDetail ? { ...summary, members, workspaces } : summary;
-}
-
-async function canReadOrganization(organizationId: number, userId: number): Promise<boolean> {
-  const [role, isSystemAdmin] = await Promise.all([
-    getOrganizationRoleFromPostgres(organizationId, userId),
-    isSystemAdminForOrganizationsFromPostgres(userId),
-  ]);
-  return role !== null || isSystemAdmin;
 }
 
 async function canAdminOrganization(organizationId: number, userId: number): Promise<boolean> {
@@ -180,16 +165,12 @@ postgresOrganizationsRouter.get('/:org_id', requireUser, asyncRoute(async (req, 
     res.status(404).json({ detail: 'Организация не найдена' });
     return;
   }
-  const organization = await getOrganizationFromPostgres(organizationId);
-  if (!organization) {
+  const view = await getOrganizationView(organizationId, req.userId!, true);
+  if (!view) {
     res.status(404).json({ detail: 'Организация не найдена' });
     return;
   }
-  if (!(await canReadOrganization(organizationId, req.userId!))) {
-    res.status(403).json({ detail: 'Нет доступа к этой организации' });
-    return;
-  }
-  res.json({ organization: await getOrganizationView(organizationId, req.userId!, true) });
+  res.json({ organization: view });
 }));
 
 postgresOrganizationsRouter.put('/:org_id', requireUser, asyncRoute(async (req, res) => {
@@ -400,10 +381,6 @@ postgresOrganizationsRouter.get('/:org_id/quota', requireUser, asyncRoute(async 
     res.status(404).json({ detail: 'Организация не найдена' });
     return;
   }
-  if (!(await canReadOrganization(organizationId, userId))) {
-    res.status(403).json({ detail: 'Нет доступа к этой организации' });
-    return;
-  }
   res.json({ quota: view.quota });
 }));
 
@@ -440,12 +417,10 @@ postgresOrganizationsRouter.get('/:org_id/audit', requireUser, asyncRoute(async 
     res.status(404).json({ detail: 'Организация не найдена' });
     return;
   }
-  if (!(await canAdminOrganization(organizationId, userId))) {
-    res.status(403).json({ detail: 'Журнал аудита организации доступен только администраторам' });
-    return;
-  }
   const limit = clampInt(req.query.limit, 50, 1, 200);
-  const entries = await listOrganizationAuditFromPostgres(organizationId, limit);
+  const entries = await listOrganizationAuditForViewerFromPostgres({
+    organizationId, viewerId: userId, limit,
+  });
   res.json({ entries: entries.map((entry) => ({
     id: entry.id,
     org_id: entry.organization_id,
