@@ -347,7 +347,9 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     return;
   }
 
-  let allowed = file.uploader_id === userId;
+  // A chat-attached file is governed by live chat membership even for its uploader.
+  // Removing a member must revoke access to the attachment on every replica.
+  let allowed = file.chat_id === null && file.uploader_id === userId;
   try {
     if (!allowed && await isSystemAdminAsync(userId)) {
       allowed = true;
