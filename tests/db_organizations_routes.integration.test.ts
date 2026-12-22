@@ -9,6 +9,7 @@ let pool: (typeof import('../src/db/index.ts'))['pool'];
 let resetOrganizationsForTests: () => void;
 let organizationIdToCleanup = 0;
 let workspaceIdToCleanup = 0;
+let foreignWorkspaceIdToCleanup = 0;
 let chatIdToCleanup = 0;
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
   process.env.SQL_HOST && process.env.SQL_USER && process.env.SQL_PASSWORD && process.env.SQL_DB_NAME
@@ -77,6 +78,7 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (organizationIdToCleanup) await pool.query('DELETE FROM public.organizations WHERE id = $1', [organizationIdToCleanup]);
     if (workspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceIdToCleanup]);
+    if (foreignWorkspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [foreignWorkspaceIdToCleanup]);
     if (chatIdToCleanup) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatIdToCleanup]);
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
@@ -238,6 +240,37 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
+
+    // A page ID from another workspace must not be usable through this workspace's routes.
+    const foreignWorkspace = await request('POST', '/workspaces', {
+      token: outsider.token,
+      body: { name: 'Foreign Wiki Workspace', color: '#9333ea' },
+    });
+    assert.equal(foreignWorkspace.status, 200, JSON.stringify(foreignWorkspace.json));
+    const foreignWorkspaceId = foreignWorkspace.json.workspace.id;
+    foreignWorkspaceIdToCleanup = foreignWorkspaceId;
+    const foreignPage = await request('POST', `/workspaces/${foreignWorkspaceId}/wiki`, {
+      token: outsider.token,
+      body: { title: 'Foreign private page', content: 'Must not cross workspace boundary' },
+    });
+    assert.equal(foreignPage.status, 200, JSON.stringify(foreignPage.json));
+    const foreignPageId = foreignPage.json.page.id;
+    const foreignRevisions = await request('GET', `/workspaces/${foreignWorkspaceId}/wiki/${foreignPageId}/revisions`, {
+      token: outsider.token,
+    });
+    assert.equal(foreignRevisions.status, 200, JSON.stringify(foreignRevisions.json));
+    const foreignRevisionId = foreignRevisions.json.revisions[0].id;
+
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki/${foreignPageId}`, { token: owner.token })).status, 404);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki/${foreignPageId}/export?format=json`, { token: owner.token })).status, 404);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki/${foreignPageId}/revisions`, { token: owner.token })).status, 404);
+    assert.equal((await request('PUT', `/workspaces/${workspaceId}/wiki/${foreignPageId}`, {
+      token: owner.token, body: { content: 'attempted cross-workspace overwrite' },
+    })).status, 404);
+    assert.equal((await request('DELETE', `/workspaces/${workspaceId}/wiki/${foreignPageId}`, { token: owner.token })).status, 404);
+    assert.equal((await request('POST', `/workspaces/${workspaceId}/wiki/${foreignPageId}/revisions/${foreignRevisionId}/restore`, {
+      token: owner.token,
+    })).status, 404);
     // Simulate another replica retaining a deleted task in its local cache.
     const { db: localStore } = await import('../src/store.ts');
     localStore.chatTasks.set(wikiTask.json.task.id, {
