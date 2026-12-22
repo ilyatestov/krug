@@ -79,6 +79,7 @@ export {
 export {
   deletePushSubscriptionInDb,
   hasActiveUserAvatarFileFromDb,
+  getWikiTaskFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
   listChatIdsReferencingFileFromDb,
