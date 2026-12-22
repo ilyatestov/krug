@@ -171,11 +171,10 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
   const accessibleSet = new Set(accessibleChatIds);
 
   if (isDbPersistenceActive() && accessibleChatIds.length > 0) {
-    const dbMsgIds = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
-    for (const id of dbMsgIds) {
-      const m = db.messages.get(id);
-      if (m && !m.is_deleted && accessibleSet.has(m.chat_id)) {
-        matchedMsgMap.set(m.id, m);
+    const dbMessages = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
+    for (const message of dbMessages) {
+      if (!message.is_deleted && accessibleSet.has(message.chat_id)) {
+        matchedMsgMap.set(message.id, message);
       }
     }
   }
