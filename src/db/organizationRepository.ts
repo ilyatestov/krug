@@ -732,27 +732,6 @@ export async function listOrganizationAuditForViewerFromPostgres(input: {
     }));
   });
 }
- THEN c.pinned_message_ids::jsonb
-               ELSE '[]'::jsonb
-             END
-           ) AS pinned(message_id)
-           WHERE pinned.message_id ~ '^[0-9]+$' AND pinned.message_id::bigint = m.id
-         )
-       RETURNING m.id, m.chat_id`,
-      [cutoff, input.actorUserId, input.organizationId]
-    );
-    for (const row of removed.rows) {
-      const message = memDb.messages.get(Number(row.id));
-      if (message) {
-        setMessageDeletedFlag(message, 1);
-        message.deleted_by = input.actorUserId;
-      }
-    }
-    await appendAudit(client, input.organizationId, input.actorUserId, 'org_retention_applied',
-      `days=${retentionDays} removed_messages=${removed.rowCount || 0}`, input.now);
-    return { removedMessages: removed.rowCount || 0, retentionDays };
-  });
-}
 
 
 export interface OrganizationViewerData {
