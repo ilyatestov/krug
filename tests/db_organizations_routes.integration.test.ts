@@ -7,6 +7,9 @@ let server: http.Server;
 let baseUrl = '';
 let pool: (typeof import('../src/db/index.ts'))['pool'];
 let resetOrganizationsForTests: () => void;
+let organizationIdToCleanup = 0;
+let workspaceIdToCleanup = 0;
+let chatIdToCleanup = 0;
 
 async function request(
   method: string,
@@ -69,6 +72,9 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
   after(async () => {
     resetOrganizationsForTests();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (organizationIdToCleanup) await pool.query('DELETE FROM public.organizations WHERE id = $1', [organizationIdToCleanup]);
+    if (workspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceIdToCleanup]);
+    if (chatIdToCleanup) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatIdToCleanup]);
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
     delete process.env.KRUG_SKIP_AUTO_LISTEN;
@@ -91,6 +97,7 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
     });
     assert.equal(created.status, 200, JSON.stringify(created.json));
     const organizationId = created.json.organization.id;
+    organizationIdToCleanup = organizationId;
     assert.equal(created.json.organization.my_role, 'owner');
 
     assert.equal((await request('GET', '/orgs', { token: owner.token })).status, 200);
@@ -112,11 +119,11 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
 
     const updated = await request('PUT', `/orgs/${organizationId}`, {
       token: owner.token,
-      body: { name: 'Persistent Route Organization Updated', retention_days: 0 },
+      body: { name: 'Persistent Route Organization Updated' },
     });
     assert.equal(updated.status, 200, JSON.stringify(updated.json));
     assert.equal(updated.json.organization.name, 'Persistent Route Organization Updated');
-    assert.equal(updated.json.organization.retention_days, 0);
+    assert.equal(updated.json.organization.retention_days, 30);
 
     const workspace = await request('POST', '/workspaces', {
       token: owner.token,
@@ -124,6 +131,7 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
     });
     assert.equal(workspace.status, 200, JSON.stringify(workspace.json));
     const workspaceId = workspace.json.workspace.id;
+    workspaceIdToCleanup = workspaceId;
     const linked = await request('POST', `/orgs/${organizationId}/workspaces`, {
       token: owner.token,
       body: { workspace_id: workspaceId },
@@ -131,19 +139,62 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
     assert.equal(linked.status, 200, JSON.stringify(linked.json));
     assert.equal(linked.json.organization.workspaces.some((item: any) => item.id === workspaceId), true);
 
+    const chat = await request('POST', '/chats', {
+      token: owner.token,
+      body: { kind: 'group', title: 'Organization retention test', member_ids: [] },
+    });
+    assert.equal(chat.status, 200, JSON.stringify(chat.json));
+    const chatId = chat.json.id;
+    chatIdToCleanup = chatId;
+    assert.equal((await request('POST', `/workspaces/${workspaceId}/chats`, {
+      token: owner.token, body: { chat_id: chatId },
+    })).status, 200);
+    const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: 'old message to remove' },
+    });
+    const pinnedMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: 'old pinned message to preserve' },
+    });
+    assert.equal(oldMessage.status, 200, JSON.stringify(oldMessage.json));
+    assert.equal(pinnedMessage.status, 200, JSON.stringify(pinnedMessage.json));
+    const oldTimestamp = new Date(Date.now() - 90 * 86_400_000).toISOString();
+    await pool.query('UPDATE public.messages SET created_at = $2 WHERE id = ANY($1::integer[])', [
+      [oldMessage.json.id, pinnedMessage.json.id], oldTimestamp,
+    ]);
+    await pool.query(
+      'UPDATE public.chats SET pinned_message_id = $2, pinned_message_ids = $3 WHERE id = $1',
+      [chatId, pinnedMessage.json.id, JSON.stringify([pinnedMessage.json.id])]
+    );
+
     const quota = await request('GET', `/orgs/${organizationId}/quota`, { token: member.token });
     assert.equal(quota.status, 200, JSON.stringify(quota.json));
     assert.equal(quota.json.quota.storage_quota_mb, 50);
     const retention = await request('POST', `/orgs/${organizationId}/retention/apply`, { token: owner.token });
     assert.equal(retention.status, 200, JSON.stringify(retention.json));
-    assert.equal(retention.json.retention_days, 0);
-    assert.equal(retention.json.removed_messages, 0);
+    assert.equal(retention.json.retention_days, 30);
+    assert.equal(retention.json.removed_messages, 1);
+    const retainedMessages = await pool.query(
+      'SELECT id, is_deleted FROM public.messages WHERE id = ANY($1::integer[]) ORDER BY id',
+      [[oldMessage.json.id, pinnedMessage.json.id]]
+    );
+    assert.equal(Number(retainedMessages.rows.find((row) => Number(row.id) === oldMessage.json.id)?.is_deleted), 1);
+    assert.equal(Number(retainedMessages.rows.find((row) => Number(row.id) === pinnedMessage.json.id)?.is_deleted), 0);
+
+    const noRetention = await request('PUT', `/orgs/${organizationId}`, {
+      token: owner.token, body: { retention_days: 0 },
+    });
+    assert.equal(noRetention.status, 200, JSON.stringify(noRetention.json));
+    const unlimited = await request('POST', `/orgs/${organizationId}/retention/apply`, { token: owner.token });
+    assert.equal(unlimited.status, 200, JSON.stringify(unlimited.json));
+    assert.equal(unlimited.json.retention_days, 0);
+    assert.equal(unlimited.json.removed_messages, 0);
 
     const audit = await request('GET', `/orgs/${organizationId}/audit`, { token: owner.token });
     assert.equal(audit.status, 200, JSON.stringify(audit.json));
     assert.ok(audit.json.entries.some((entry: any) => entry.action === 'org_created'));
     assert.ok(audit.json.entries.some((entry: any) => entry.action === 'org_member_added'));
     assert.ok(audit.json.entries.some((entry: any) => entry.action === 'org_workspace_linked'));
+    assert.ok(audit.json.entries.some((entry: any) => entry.action === 'org_retention_applied'));
 
     // The durable router must not depend on the legacy process-local organization maps.
     resetOrganizationsForTests();
