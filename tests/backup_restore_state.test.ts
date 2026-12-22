@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { restoreStoreSnapshot } from '../src/backupRestoreState.ts';
+import { exportStoreSnapshot } from '../src/backup.ts';
+import { resetOrganizationsForTests, restoreOrganizationsSnapshotToMemory } from '../src/organizations.ts';
 import { db } from '../src/store.ts';
 
 test('normalizes leased scheduled messages before either memory or PostgreSQL restore', () => {
@@ -58,4 +60,23 @@ test('normalizes leased scheduled messages before either memory or PostgreSQL re
   assert.equal(pending?.claim_token, null);
   assert.equal(pending?.lease_until, null);
   assert.equal(pending?.attempts, 0);
+});
+
+
+test('synchronous memory snapshots include organization records', () => {
+  restoreOrganizationsSnapshotToMemory({
+    organizations: [{
+      id: 901, slug: 'sync-backup-org', name: 'Sync Backup Org', description: null, owner_id: 1,
+      storage_quota_mb: 128, retention_days: 30,
+      created_at: '2026-12-22T00:00:00.000Z', updated_at: '2026-12-22T00:00:00.000Z',
+    }],
+    members: [{ organization_id: 901, user_id: 1, role: 'owner', joined_at: '2026-12-22T00:00:00.000Z' }],
+    workspaces: [],
+    audit: [],
+  });
+
+  const snapshot = exportStoreSnapshot({ includeExternalFileData: false });
+  assert.equal(snapshot.organizations?.organizations[0]?.slug, 'sync-backup-org');
+  assert.equal(snapshot.organizations?.members[0]?.role, 'owner');
+  resetOrganizationsForTests();
 });
