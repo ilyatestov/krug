@@ -178,6 +178,15 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 200);
     assert.equal((await request('GET', `/chats/${chatId}/messages`, { token: member.token })).status, 403);
 
+    const wikiPage = await request('POST', `/workspaces/${workspaceId}/wiki`, {
+      token: owner.token,
+      body: { title: 'Linked chat access', content: 'Workspace note', linked_chat_ids: [chatId] },
+    });
+    assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
+    const wikiPageId = wikiPage.json.page.id;
+    const visibleWikiPage = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
+    assert.deepEqual(visibleWikiPage.json.page.linked_chat_ids, [chatId]);
+
     const uploadedFile = await request('POST', '/files/upload', {
       token: owner.token,
       body: {
@@ -196,6 +205,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     })).status, 200);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
+    const revokedWikiPage = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
+    assert.equal(revokedWikiPage.status, 200, JSON.stringify(revokedWikiPage.json));
+    assert.deepEqual(revokedWikiPage.json.page.linked_chat_ids, []);
+    assert.ok(!JSON.stringify(revokedWikiPage.json).includes('Organization retention test'));
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
