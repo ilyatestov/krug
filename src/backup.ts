@@ -78,7 +78,7 @@ export type {
 };
 
 export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
-  if (isPostgresOrganizationPersistenceActive()) {
+  if (isDbPersistenceActive()) {
     throw new Error('Для резервного копирования PostgreSQL используйте асинхронный экспорт');
   }
   const includeExternalFileData = options?.includeExternalFileData !== false;
