@@ -347,20 +347,22 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     return;
   }
 
-  // A chat-attached file is governed by live chat membership even for its uploader.
-  // Removing a member must revoke access to the attachment on every replica.
-  let allowed = file.chat_id === null && file.uploader_id === userId;
+  let allowed = false;
+  let hasChatAssociation = file.chat_id !== null;
   try {
-    if (!allowed && await isSystemAdminAsync(userId)) {
+    if (await isSystemAdminAsync(userId)) {
       allowed = true;
     }
     if (!allowed && file.chat_id !== null) {
       allowed = await isChatMemberOrAdminAsync(file.chat_id, userId);
     }
 
+    // A standalone upload may later become a message attachment. In that case
+    // uploader ownership must not bypass the live membership check either.
     if (!allowed) {
       const databaseChatIds = await listChatIdsReferencingFileFromDb(fileId);
       const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
+      hasChatAssociation ||= referencingChatIds.length > 0;
       for (const cid of referencingChatIds) {
         const hasAccess = databaseChatIds !== null
           ? await isChatMemberOrAdminAsync(cid, userId)
@@ -381,12 +383,19 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     if (!allowed) {
       const databaseChatAvatarOwners = await listChatIdsWithAvatarFileFromDb(fileId);
       const chatAvatarOwners = databaseChatAvatarOwners ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
+      hasChatAssociation ||= chatAvatarOwners.length > 0;
       for (const cid of chatAvatarOwners) {
         if (await isChatMemberOrAdminAsync(cid, userId)) {
           allowed = true;
           break;
         }
       }
+    }
+
+    // An uploader may always retrieve an unattached personal file, but once
+    // referenced by a chat, access is controlled by that chat's membership.
+    if (!allowed && !hasChatAssociation && file.uploader_id === userId) {
+      allowed = true;
     }
   } catch (error) {
     res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
