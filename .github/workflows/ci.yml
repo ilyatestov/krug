@@ -92,6 +92,7 @@ jobs:
             tests/db_chat_tasks.integration.test.ts \
             tests/db_workspaces.integration.test.ts \
             tests/db_organizations.integration.test.ts \
+            tests/db_organizations_routes.integration.test.ts \
             tests/db_scheduled_messages.integration.test.ts \
             tests/db_backup_restore.integration.test.ts \
             tests/db_file_rotation.integration.test.ts; do

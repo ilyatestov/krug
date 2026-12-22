@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { db as memDb, setMessageDeletedFlag } from '../store.ts';
 import { isDatabaseConfigured, pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
@@ -137,14 +138,44 @@ async function appendAudit(
   );
 }
 
-async function requireOrgAdmin(client: PoolClient, organizationId: number, actorUserId: number, isSystemAdmin: boolean): Promise<void> {
-  if (isSystemAdmin) return;
+async function lockOrganizationActor(
+  client: PoolClient,
+  organizationId: number,
+  actorUserId: number,
+  organizationLock: 'share' | 'update' = 'share'
+): Promise<boolean> {
+  const actor = await client.query(
+    'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+    [actorUserId]
+  );
+  if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1) {
+    throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+  }
+  const organization = await client.query(
+    `SELECT 1 FROM public.organizations WHERE id = $1 FOR ${organizationLock === 'update' ? 'UPDATE' : 'SHARE'}`,
+    [organizationId]
+  );
+  if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+  return actor.rows[0].role === 'admin';
+}
+
+async function requireOrgAdmin(
+  client: PoolClient,
+  organizationId: number,
+  actorUserId: number,
+  organizationLock: 'share' | 'update' = 'share'
+): Promise<boolean> {
+  const isSystemAdmin = await lockOrganizationActor(client, organizationId, actorUserId, organizationLock);
+  if (isSystemAdmin) return true;
   const result = await client.query(
-    `SELECT 1 FROM public.organization_members
-     WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1 FOR UPDATE`,
+    `SELECT role FROM public.organization_members
+     WHERE organization_id = $1 AND user_id = $2 LIMIT 1 FOR SHARE`,
     [organizationId, actorUserId]
   );
-  if (result.rowCount !== 1) throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+  if (result.rowCount !== 1 || !['owner', 'admin'].includes(String(result.rows[0].role))) {
+    throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+  }
+  return false;
 }
 
 export function isPostgresOrganizationPersistenceActive(): boolean {
@@ -227,18 +258,47 @@ export async function getOrganizationRoleFromPostgres(organizationId: number, us
 }
 
 export async function addOrganizationMemberInPostgres(input: {
-  organizationId: number; actorUserId: number; userId: number; role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
+  organizationId: number; actorUserId: number; userId?: number; username?: string;
+  role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
-    const target = await client.query('SELECT username FROM public.users WHERE id = $1 AND is_active = 1 LIMIT 1', [input.userId]);
+    const isSystemAdmin = await lockOrganizationActor(client, input.organizationId, input.actorUserId);
+    if (!isSystemAdmin) {
+      const precheck = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2`,
+        [input.organizationId, input.actorUserId]
+      );
+      if (!['owner', 'admin'].includes(String(precheck.rows[0]?.role || ''))) {
+        throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+      }
+    }
+    const target = await client.query(
+      `SELECT id, username FROM public.users
+       WHERE is_active = 1 AND
+         (($1::integer IS NOT NULL AND id = $1) OR ($2::text IS NOT NULL AND lower(username) = lower($2)))
+       LIMIT 1 FOR SHARE`,
+      [input.userId ?? null, input.username ?? null]
+    );
     if (target.rowCount !== 1) return false;
+    const targetUserId = Number(target.rows[0].id);
+    const lockUserIds = Array.from(new Set([input.actorUserId, targetUserId])).sort((a, b) => a - b);
+    const memberships = await client.query(
+      `SELECT user_id, role FROM public.organization_members
+       WHERE organization_id = $1 AND user_id = ANY($2::integer[])
+       ORDER BY user_id FOR UPDATE`,
+      [input.organizationId, lockUserIds]
+    );
+    const actorMembership = memberships.rows.find((row) => Number(row.user_id) === input.actorUserId);
+    if (!isSystemAdmin && !['owner', 'admin'].includes(String(actorMembership?.role || ''))) {
+      throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+    }
     await client.query(
       `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (organization_id, user_id) DO UPDATE
        SET role = CASE WHEN organization_members.role = 'owner' THEN 'owner' ELSE EXCLUDED.role END`,
-      [input.organizationId, input.userId, input.role, input.now]
+      [input.organizationId, targetUserId, input.role, input.now]
     );
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_member_added',
       `target=${String(target.rows[0].username)} role=${input.role}`, input.now);
@@ -250,16 +310,32 @@ export async function removeOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<OrganizationRole | null> {
   return transaction(async (client) => {
-    if (input.userId !== input.actorUserId) {
-      await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    const isSystemAdmin = await lockOrganizationActor(client, input.organizationId, input.actorUserId);
+    if (input.userId !== input.actorUserId && !isSystemAdmin) {
+      const precheck = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2`,
+        [input.organizationId, input.actorUserId]
+      );
+      if (!['owner', 'admin'].includes(String(precheck.rows[0]?.role || ''))) {
+        throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+      }
     }
-    const existing = await client.query(
-      'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE',
-      [input.organizationId, input.userId]
+    const lockUserIds = Array.from(new Set([input.actorUserId, input.userId])).sort((a, b) => a - b);
+    const memberships = await client.query(
+      `SELECT user_id, role FROM public.organization_members
+       WHERE organization_id = $1 AND user_id = ANY($2::integer[])
+       ORDER BY user_id FOR UPDATE`,
+      [input.organizationId, lockUserIds]
     );
-    if (!existing.rows[0]) return null;
-    const role = existing.rows[0].role as OrganizationRole;
-    // Ownership transfer is a separate operation; never leave owner_id without an owner membership.
+    const actorMembership = memberships.rows.find((row) => Number(row.user_id) === input.actorUserId);
+    if (input.userId !== input.actorUserId && !isSystemAdmin &&
+        !['owner', 'admin'].includes(String(actorMembership?.role || ''))) {
+      throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+    }
+    const existing = memberships.rows.find((row) => Number(row.user_id) === input.userId);
+    if (!existing) return null;
+    const role = existing.role as OrganizationRole;
     if (role === 'owner') {
       throw new OrganizationRepositoryActionError('Владельца нельзя удалить из организации', 400);
     }
@@ -277,10 +353,10 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
   organizationId: number; workspaceId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<'linked' | 'already_linked'> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
-    const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 LIMIT 1', [input.workspaceId]);
+    const isSystemAdmin = await requireOrgAdmin(client, input.organizationId, input.actorUserId);
+    const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 FOR SHARE', [input.workspaceId]);
     if (workspace.rowCount !== 1) throw new OrganizationRepositoryActionError('Рабочее пространство не найдено', 404);
-    if (!input.isSystemAdmin) {
+    if (!isSystemAdmin) {
       const membership = await client.query(
         'SELECT 1 FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1 FOR UPDATE',
         [input.workspaceId, input.actorUserId]
@@ -302,6 +378,8 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
       if (Number(existing.rows[0]?.organization_id) !== input.organizationId) {
         throw new OrganizationRepositoryActionError('Это рабочее пространство уже привязано к другой организации', 409);
       }
+      await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_linked',
+        `workspace_id=${input.workspaceId}`, input.now);
       return 'already_linked';
     }
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_linked',
@@ -314,15 +392,14 @@ export async function unlinkWorkspaceFromOrganizationInPostgres(input: {
   organizationId: number; workspaceId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId);
     const result = await client.query(
       'DELETE FROM public.organization_workspaces WHERE organization_id = $1 AND workspace_id = $2 RETURNING workspace_id',
       [input.organizationId, input.workspaceId]
     );
-    if (result.rowCount === 0) return false;
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_workspace_unlinked',
       `workspace_id=${input.workspaceId}`, input.now);
-    return true;
+    return (result.rowCount || 0) > 0;
   });
 }
 
@@ -374,4 +451,336 @@ export async function exportOrganizationsSnapshotFromPostgres(): Promise<Organiz
   } catch (error) {
     throw persistenceError(error);
   }
+}
+
+
+export async function isSystemAdminForOrganizationsFromPostgres(userId: number): Promise<boolean> {
+  await ensureReady();
+  try {
+    const result = await pool.query(
+      "SELECT 1 FROM public.users WHERE id = $1 AND role = 'admin' AND is_active = 1 LIMIT 1",
+      [userId]
+    );
+    return result.rowCount === 1;
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+
+export async function getOrganizationMembersFromPostgres(organizationId: number): Promise<Array<{
+  user_id: number; username: string; display_name: string | null; role: OrganizationRole; joined_at: string;
+}>> {
+  await ensureReady();
+  try {
+    const result = await pool.query(
+      `SELECT m.user_id, u.username, u.display_name, m.role, m.joined_at
+       FROM public.organization_members m
+       JOIN public.users u ON u.id = m.user_id
+       WHERE m.organization_id = $1
+       ORDER BY m.joined_at, m.user_id`,
+      [organizationId]
+    );
+    return result.rows.map((row) => ({
+      user_id: Number(row.user_id), username: String(row.username),
+      display_name: row.display_name ? String(row.display_name) : null,
+      role: row.role as OrganizationRole, joined_at: toIso(row.joined_at),
+    }));
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function getOrganizationWorkspacesFromPostgres(organizationId: number): Promise<Array<{
+  id: number; name: string; color: string;
+}>> {
+  await ensureReady();
+  try {
+    const result = await pool.query(
+      `SELECT w.id, w.name, w.color
+       FROM public.organization_workspaces ow
+       JOIN public.workspaces w ON w.id = ow.workspace_id
+       WHERE ow.organization_id = $1
+       ORDER BY ow.linked_at, ow.workspace_id`,
+      [organizationId]
+    );
+    return result.rows.map((row) => ({ id: Number(row.id), name: String(row.name), color: String(row.color) }));
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function getOrganizationStorageUsageBytesFromPostgres(organizationId: number): Promise<number> {
+  await ensureReady();
+  try {
+    const result = await pool.query(
+      `SELECT COALESCE(SUM(COALESCE(NULLIF(f.stored_size, 0), f.size, 0)), 0)::bigint AS used_bytes
+       FROM public.files f
+       WHERE EXISTS (
+         SELECT 1
+         FROM public.messages m
+         JOIN public.workspace_chats wc ON wc.chat_id = m.chat_id
+         JOIN public.organization_workspaces ow ON ow.workspace_id = wc.workspace_id
+         WHERE ow.organization_id = $1 AND m.file_id = f.id AND m.is_deleted = 0
+       )`,
+      [organizationId]
+    );
+    return Number(result.rows[0]?.used_bytes || 0);
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
+export async function updateOrganizationInPostgres(input: {
+  organizationId: number; actorUserId: number; isSystemAdmin?: boolean;
+  name?: string; description?: string | null; storageQuotaMb?: number; retentionDays?: number; now: string;
+}): Promise<OrganizationRow | null> {
+  return transaction(async (client) => {
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId, 'update');
+    const updated = await client.query(
+      `UPDATE public.organizations SET
+         name = COALESCE($2, name),
+         description = CASE WHEN $3::boolean THEN $4::text ELSE description END,
+         storage_quota_mb = COALESCE($5, storage_quota_mb),
+         retention_days = COALESCE($6, retention_days),
+         updated_at = $7
+       WHERE id = $1
+       RETURNING id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at`,
+      [input.organizationId, input.name ?? null, input.description !== undefined, input.description ?? null,
+       input.storageQuotaMb ?? null, input.retentionDays ?? null, input.now]
+    );
+    await appendAudit(client, input.organizationId, input.actorUserId, 'org_updated',
+      `quota_mb=${updated.rows[0].storage_quota_mb} retention_days=${updated.rows[0].retention_days}`, input.now);
+    return normalizeOrganization(updated.rows[0]);
+  });
+}
+
+export async function deleteOrganizationInPostgres(input: {
+  organizationId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
+}): Promise<boolean> {
+  return transaction(async (client) => {
+    const actor = await client.query(
+      'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+      [input.actorUserId]
+    );
+    if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = actor.rows[0].role === 'admin';
+    const organization = await client.query(
+      'SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE',
+      [input.organizationId]
+    );
+    if (!organization.rows[0]) return false;
+    if (!isSystemAdmin) {
+      const owner = await client.query(
+        "SELECT 1 FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' FOR UPDATE",
+        [input.organizationId, input.actorUserId]
+      );
+      if (owner.rowCount !== 1) {
+        throw new OrganizationRepositoryActionError('Удалить организацию может только владелец', 403);
+      }
+    }
+    await client.query('DELETE FROM public.organizations WHERE id = $1', [input.organizationId]);
+    return true;
+  });
+}
+
+export async function applyOrganizationRetentionInPostgres(input: {
+  organizationId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
+}): Promise<{ removedMessages: number; retentionDays: number }> {
+  return transaction(async (client) => {
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId, 'update');
+    const organization = await client.query(
+      'SELECT retention_days FROM public.organizations WHERE id = $1',
+      [input.organizationId]
+    );
+    const retentionDays = Number(organization.rows[0].retention_days);
+    if (retentionDays <= 0) return { removedMessages: 0, retentionDays: 0 };
+    const cutoff = new Date(Date.parse(input.now) - retentionDays * 86_400_000).toISOString();
+    const removed = await client.query(
+      `UPDATE public.messages m
+       SET is_deleted = 1, deleted_by = $2
+       FROM public.workspace_chats wc
+       JOIN public.organization_workspaces ow ON ow.workspace_id = wc.workspace_id
+       JOIN public.chats c ON c.id = wc.chat_id
+       WHERE ow.organization_id = $3
+         AND m.chat_id = c.id
+         AND m.is_deleted = 0
+         AND m.created_at < $1
+         AND m.id <> COALESCE(c.pinned_message_id, 0)
+         AND NOT EXISTS (
+           SELECT 1
+           FROM jsonb_array_elements_text(
+             CASE
+               WHEN c.pinned_message_ids ~ '^\\s*\\[\\s*([0-9]+\\s*(,\\s*[0-9]+\\s*)*)?\\]\\s*$' THEN c.pinned_message_ids::jsonb
+               ELSE '[]'::jsonb
+             END
+           ) AS pinned(message_id)
+           WHERE pinned.message_id ~ '^[0-9]+$' AND pinned.message_id::bigint = m.id
+         )
+       RETURNING m.id, m.chat_id`,
+      [cutoff, input.actorUserId, input.organizationId]
+    );
+    for (const row of removed.rows) {
+      const message = memDb.messages.get(Number(row.id));
+      if (message) {
+        setMessageDeletedFlag(message, 1);
+        message.deleted_by = input.actorUserId;
+      }
+    }
+    await appendAudit(client, input.organizationId, input.actorUserId, 'org_retention_applied',
+      `days=${retentionDays} removed_messages=${removed.rowCount || 0}`, input.now);
+    return { removedMessages: removed.rowCount || 0, retentionDays };
+  });
+}
+
+
+export interface OrganizationViewerData {
+  organization: OrganizationRow;
+  role: OrganizationRole | null;
+  isSystemAdmin: boolean;
+  members: Array<{ user_id: number; username: string; display_name: string | null; role: OrganizationRole; joined_at: string }>;
+  workspaces: Array<{ id: number; name: string; color: string }>;
+  usedBytes: number;
+}
+
+export async function listOrganizationsForViewerFromPostgres(viewerId: number): Promise<OrganizationRow[]> {
+  return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [viewerId]
+    );
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
+    const result = await client.query(
+      `SELECT o.id, o.slug, o.name, o.description, o.owner_id, o.storage_quota_mb, o.retention_days, o.created_at, o.updated_at
+       FROM public.organizations o
+       LEFT JOIN public.organization_members m ON m.organization_id = o.id AND m.user_id = $1
+       WHERE $2::boolean OR m.user_id IS NOT NULL
+       ORDER BY o.name ASC, o.id ASC`,
+      [viewerId, isSystemAdmin]
+    );
+    return result.rows.map(normalizeOrganization);
+  });
+}
+
+export async function getOrganizationViewerDataFromPostgres(
+  organizationId: number,
+  viewerId: number
+): Promise<OrganizationViewerData | null> {
+  return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [viewerId]
+    );
+    const organization = await client.query(
+      `SELECT id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at
+       FROM public.organizations WHERE id = $1 FOR SHARE`,
+      [organizationId]
+    );
+    if (!organization.rows[0]) return null;
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
+    const membership = await client.query(
+      'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR SHARE',
+      [organizationId, viewerId]
+    );
+    if (!isSystemAdmin && !membership.rows[0]) {
+      throw new OrganizationRepositoryActionError('Нет доступа к этой организации', 403);
+    }
+    const [members, workspaces, usage] = await Promise.all([
+      client.query(
+        `SELECT m.user_id, u.username, u.display_name, m.role, m.joined_at
+         FROM public.organization_members m
+         JOIN public.users u ON u.id = m.user_id
+         WHERE m.organization_id = $1
+         ORDER BY m.joined_at, m.user_id`,
+        [organizationId]
+      ),
+      client.query(
+        `SELECT w.id, w.name, w.color
+         FROM public.organization_workspaces ow
+         JOIN public.workspaces w ON w.id = ow.workspace_id
+         WHERE ow.organization_id = $1
+         ORDER BY ow.linked_at, ow.workspace_id`,
+        [organizationId]
+      ),
+      client.query(
+        `SELECT COALESCE(SUM(COALESCE(NULLIF(f.stored_size, 0), f.size, 0)), 0)::bigint AS used_bytes
+         FROM public.files f
+         WHERE EXISTS (
+           SELECT 1
+           FROM public.messages m
+           JOIN public.workspace_chats wc ON wc.chat_id = m.chat_id
+           JOIN public.organization_workspaces ow ON ow.workspace_id = wc.workspace_id
+           WHERE ow.organization_id = $1 AND m.file_id = f.id AND m.is_deleted = 0
+         )`,
+        [organizationId]
+      ),
+    ]);
+    return {
+      organization: normalizeOrganization(organization.rows[0]),
+      role: membership.rows[0] ? membership.rows[0].role as OrganizationRole : null,
+      isSystemAdmin,
+      members: members.rows.map((row) => ({
+        user_id: Number(row.user_id), username: String(row.username),
+        display_name: row.display_name ? String(row.display_name) : null,
+        role: row.role as OrganizationRole, joined_at: toIso(row.joined_at),
+      })),
+      workspaces: workspaces.rows.map((row) => ({
+        id: Number(row.id), name: String(row.name), color: String(row.color),
+      })),
+      usedBytes: Number(usage.rows[0]?.used_bytes || 0),
+    };
+  });
+}
+
+export async function listOrganizationAuditForViewerFromPostgres(input: {
+  organizationId: number; viewerId: number; limit?: number;
+}): Promise<OrganizationAuditRow[]> {
+  return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [input.viewerId]
+    );
+    const organization = await client.query(
+      'SELECT 1 FROM public.organizations WHERE id = $1 FOR SHARE',
+      [input.organizationId]
+    );
+    if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+    if (!user.rows[0] || Number(user.rows[0].is_active) !== 1) {
+      throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
+    }
+    const isSystemAdmin = user.rows[0].role === 'admin';
+    if (!isSystemAdmin) {
+      const membership = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin')
+         LIMIT 1 FOR SHARE`,
+        [input.organizationId, input.viewerId]
+      );
+      if (membership.rowCount !== 1) {
+        throw new OrganizationRepositoryActionError('Журнал аудита организации доступен только администраторам', 403);
+      }
+    }
+    const requestedLimit = Number(input.limit ?? 50);
+    const boundedLimit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(1, Math.floor(requestedLimit))) : 50;
+    const result = await client.query(
+      `SELECT id, organization_id, user_id, username, action, details, created_at
+       FROM public.organization_audit WHERE organization_id = $1
+       ORDER BY id DESC LIMIT $2`,
+      [input.organizationId, boundedLimit]
+    );
+    return result.rows.map((row) => ({
+      id: Number(row.id), organization_id: Number(row.organization_id),
+      user_id: row.user_id === null ? null : Number(row.user_id),
+      username: row.username === null ? null : String(row.username),
+      action: String(row.action), details: String(row.details), created_at: toIso(row.created_at),
+    }));
+  });
 }
