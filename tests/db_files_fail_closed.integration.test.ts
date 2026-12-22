@@ -57,10 +57,18 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     });
     const registration = await registered.json() as any;
     assert.equal(registered.status, 200, JSON.stringify(registration));
-    token = registration.token;
     userId = Number(registration.user?.id || registration.id);
-    assert.ok(token);
     assert.ok(userId > 0);
+
+    const login = await fetch(`${baseUrl}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: `file_fail_closed_${suffix}`, password }),
+    });
+    const loginResult = await login.json() as any;
+    assert.equal(login.status, 200, JSON.stringify(loginResult));
+    token = loginResult.token || loginResult.access_token;
+    assert.ok(token);
   });
 
   after(async () => {
