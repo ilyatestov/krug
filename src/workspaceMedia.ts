@@ -121,107 +121,107 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
 
   try {
     for (const chatId of linkedChatIds) {
-    if (isDbPersistenceActive() && !db.chats.has(chatId)) {
-      await fetchChatAndMembersFromDb(chatId);
-    }
-    const chat = db.chats.get(chatId);
-    if (!chat) continue;
-    // Re-check chat membership in PostgreSQL so a stale replica cache cannot expose revoked content.
-    const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
-    if (!(databaseAccess ?? isChatMember(chatId, userId)) && !viewerIsSystemAdmin) continue;
-    accessibleChatCount += 1;
-
-    const chatTitle = resolveChatTitleForViewer(chat, getChatMembers(chatId), userId) || `Чат #${chatId}`;
-    const messages = getChatMessages(chatId);
-
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m.is_deleted) continue;
-      const file = m.file_id ? db.files.get(m.file_id) : undefined;
-      const fileMeta = file
-        ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
-        : null;
-      const senderName = getSenderName(m.sender_id);
-
-      const pushIfMatch = (item: WorkspaceMediaItem) => {
-        if (!matchesSearchQuery(item, queryLower)) return;
-        counts[item.kind] += 1;
-        if (tab === 'all' || tab === item.kind) {
-          collected.push(item);
-        }
-      };
-
-      if (m.msg_type === 'voice') {
-        pushIfMatch({
-          id: `voice-${chatId}-${m.id}`,
-          chat_id: chatId,
-          chat_title: chatTitle,
-          message_id: m.id,
-          kind: 'voice',
-          created_at: m.created_at,
-          sender_id: m.sender_id,
-          sender_username: senderName,
-          body: m.body,
-          file: fileMeta,
-          voice_duration_sec: m.voice_duration_sec ?? null,
-          url: null,
-          link_preview: null,
-        });
-      } else if (file && isImageFile(file.mime_type, file.filename)) {
-        pushIfMatch({
-          id: `media-${chatId}-${m.id}`,
-          chat_id: chatId,
-          chat_title: chatTitle,
-          message_id: m.id,
-          kind: 'media',
-          created_at: m.created_at,
-          sender_id: m.sender_id,
-          sender_username: senderName,
-          body: m.body,
-          file: fileMeta,
-          voice_duration_sec: null,
-          url: null,
-          link_preview: null,
-        });
-      } else if (file) {
-        pushIfMatch({
-          id: `files-${chatId}-${m.id}`,
-          chat_id: chatId,
-          chat_title: chatTitle,
-          message_id: m.id,
-          kind: 'files',
-          created_at: m.created_at,
-          sender_id: m.sender_id,
-          sender_username: senderName,
-          body: m.body,
-          file: fileMeta,
-          voice_duration_sec: null,
-          url: null,
-          link_preview: null,
-        });
+      if (isDbPersistenceActive() && !db.chats.has(chatId)) {
+        await fetchChatAndMembersFromDb(chatId);
       }
-
-      const urls = extractAllHttpUrls(m.body);
-      if (urls.length > 0) {
-        urls.forEach((url, idx) => {
+      const chat = db.chats.get(chatId);
+      if (!chat) continue;
+      // Re-check chat membership in PostgreSQL so a stale replica cache cannot expose revoked content.
+      const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+      if (!(databaseAccess ?? isChatMember(chatId, userId)) && !viewerIsSystemAdmin) continue;
+      accessibleChatCount += 1;
+  
+      const chatTitle = resolveChatTitleForViewer(chat, getChatMembers(chatId), userId) || `Чат #${chatId}`;
+      const messages = getChatMessages(chatId);
+  
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const m = messages[i];
+        if (m.is_deleted) continue;
+        const file = m.file_id ? db.files.get(m.file_id) : undefined;
+        const fileMeta = file
+          ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
+          : null;
+        const senderName = getSenderName(m.sender_id);
+  
+        const pushIfMatch = (item: WorkspaceMediaItem) => {
+          if (!matchesSearchQuery(item, queryLower)) return;
+          counts[item.kind] += 1;
+          if (tab === 'all' || tab === item.kind) {
+            collected.push(item);
+          }
+        };
+  
+        if (m.msg_type === 'voice') {
           pushIfMatch({
-            id: `links-${chatId}-${m.id}-${idx}`,
+            id: `voice-${chatId}-${m.id}`,
             chat_id: chatId,
             chat_title: chatTitle,
             message_id: m.id,
-            kind: 'links',
+            kind: 'voice',
             created_at: m.created_at,
             sender_id: m.sender_id,
             sender_username: senderName,
             body: m.body,
-            file: null,
-            voice_duration_sec: null,
-            url,
-            link_preview: idx === 0 && m.link_preview?.url === url ? m.link_preview : null,
+            file: fileMeta,
+            voice_duration_sec: m.voice_duration_sec ?? null,
+            url: null,
+            link_preview: null,
           });
-        });
+        } else if (file && isImageFile(file.mime_type, file.filename)) {
+          pushIfMatch({
+            id: `media-${chatId}-${m.id}`,
+            chat_id: chatId,
+            chat_title: chatTitle,
+            message_id: m.id,
+            kind: 'media',
+            created_at: m.created_at,
+            sender_id: m.sender_id,
+            sender_username: senderName,
+            body: m.body,
+            file: fileMeta,
+            voice_duration_sec: null,
+            url: null,
+            link_preview: null,
+          });
+        } else if (file) {
+          pushIfMatch({
+            id: `files-${chatId}-${m.id}`,
+            chat_id: chatId,
+            chat_title: chatTitle,
+            message_id: m.id,
+            kind: 'files',
+            created_at: m.created_at,
+            sender_id: m.sender_id,
+            sender_username: senderName,
+            body: m.body,
+            file: fileMeta,
+            voice_duration_sec: null,
+            url: null,
+            link_preview: null,
+          });
+        }
+  
+        const urls = extractAllHttpUrls(m.body);
+        if (urls.length > 0) {
+          urls.forEach((url, idx) => {
+            pushIfMatch({
+              id: `links-${chatId}-${m.id}-${idx}`,
+              chat_id: chatId,
+              chat_title: chatTitle,
+              message_id: m.id,
+              kind: 'links',
+              created_at: m.created_at,
+              sender_id: m.sender_id,
+              sender_username: senderName,
+              body: m.body,
+              file: null,
+              voice_duration_sec: null,
+              url,
+              link_preview: idx === 0 && m.link_preview?.url === url ? m.link_preview : null,
+            });
+          });
+        }
       }
-    }
     }
   } catch {
     res.status(503).json({ detail: 'Не удалось проверить доступ к материалам рабочего пространства' });
