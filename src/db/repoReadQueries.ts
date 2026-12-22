@@ -23,6 +23,18 @@ export async function isSystemAdminFromDb(userId: number): Promise<boolean | nul
   }
 }
 
+export async function listUserChatIdsFromDb(userId: number): Promise<number[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ chatId: chatMembers.chatId })
+      .from(chatMembers)
+      .where(eq(chatMembers.userId, userId));
+    return Array.from(new Set(rows.map((row) => row.chatId)));
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось проверить доступ к чатам', 503, { cause: error });
+  }
+}
+
 export async function isChatMemberOrAdminFromDb(chatId: number, userId: number): Promise<boolean | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
@@ -177,14 +189,14 @@ export async function searchMessagesRussianFts(chatId: number, query: string): P
   }
 }
 
-export async function searchGlobalMessagesInDb(chatIds: number[], query: string, limit = 30): Promise<number[]> {
+export async function searchGlobalMessagesInDb(chatIds: number[], query: string, limit = 30): Promise<MessageRecord[]> {
   if (!isDbPersistenceActive() || getCustomDbBackendForTests() || chatIds.length === 0) return [];
   try {
     const trimmed = query.trim();
     if (!trimmed) return [];
     const safeLimit = Math.min(100, Math.max(1, limit));
     const rows = await pgDb
-      .select({ id: messages.id })
+      .select()
       .from(messages)
       .where(
         and(
@@ -195,7 +207,9 @@ export async function searchGlobalMessagesInDb(chatIds: number[], query: string,
       )
       .orderBy(desc(messages.id))
       .limit(safeLimit);
-    return rows.map((r) => r.id);
+    const mapped = rows.map(mapMessageRow);
+    for (const message of mapped) mergeMessageIntoMemDb(message);
+    return mapped;
   } catch (error) {
     console.error('Global message search failed:', error);
     return [];

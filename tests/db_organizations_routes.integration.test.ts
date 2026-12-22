@@ -197,7 +197,23 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token, body: { user_id: member.userId },
     })).status, 200);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 200);
+    const searchMarker = 'cross-replica-search-secret-4821';
+    const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: searchMarker },
+    });
+    assert.equal(searchableMessage.status, 200, JSON.stringify(searchableMessage.json));
+    // Simulate a fresh replica with no local copy of the message or chat message index.
+    const { db: localStore } = await import('../src/store.ts');
+    localStore.messages.delete(searchableMessage.json.id);
+    localStore.messagesByChat.delete(chatId);
+    const visibleSearch = await request('GET', `/search?q=${encodeURIComponent(searchMarker)}`, { token: member.token });
+    assert.equal(visibleSearch.status, 200, JSON.stringify(visibleSearch.json));
+    assert.ok(visibleSearch.json.messages.some((item: any) => item.body.includes(searchMarker)));
+
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
+    const revokedSearch = await request('GET', `/search?q=${encodeURIComponent(searchMarker)}`, { token: member.token });
+    assert.equal(revokedSearch.status, 200, JSON.stringify(revokedSearch.json));
+    assert.equal(revokedSearch.json.messages.some((item: any) => item.body.includes(searchMarker)), false);
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
@@ -272,7 +288,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token,
     })).status, 404);
     // Simulate another replica retaining a deleted task in its local cache.
-    const { db: localStore } = await import('../src/store.ts');
     localStore.chatTasks.set(wikiTask.json.task.id, {
       id: wikiTask.json.task.id,
       chat_id: chatId,

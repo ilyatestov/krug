@@ -4,7 +4,9 @@ import { schedulePersistenceFlush } from './backup.ts';
 import {
   addChatMemberWithNotificationTx,
   DatabasePersistenceError,
+  fetchChatAndMembersFromDb,
   isDbPersistenceActive,
+  listUserChatIdsFromDb,
   searchGlobalMessagesInDb,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
@@ -108,6 +110,18 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
   }
 
   const qLower = query.toLowerCase();
+  let userChatIds: number[];
+  try {
+    const databaseChatIds = await listUserChatIdsFromDb(userId);
+    userChatIds = databaseChatIds ?? Array.from(getUserChatIds(userId));
+  } catch (error) {
+    if (error instanceof DatabasePersistenceError) {
+      res.status(error.statusCode).json({ detail: 'Не удалось проверить доступ к чатам' });
+      return;
+    }
+    throw error;
+  }
+
   const accessibleChatIds: number[] = [];
   const cachedChatTitles = new Map<number, string | null>();
   const matchedChats: Array<{
@@ -121,7 +135,8 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
     is_pinned: number;
   }> = [];
 
-  for (const cid of getUserChatIds(userId)) {
+  for (const cid of userChatIds) {
+    if (isDbPersistenceActive() && !db.chats.has(cid)) await fetchChatAndMembersFromDb(cid);
     const c = db.chats.get(cid);
     if (!c || c.is_archived) continue;
     accessibleChatIds.push(cid);
@@ -156,11 +171,10 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
   const accessibleSet = new Set(accessibleChatIds);
 
   if (isDbPersistenceActive() && accessibleChatIds.length > 0) {
-    const dbMsgIds = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
-    for (const id of dbMsgIds) {
-      const m = db.messages.get(id);
-      if (m && !m.is_deleted && accessibleSet.has(m.chat_id)) {
-        matchedMsgMap.set(m.id, m);
+    const dbMessages = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
+    for (const message of dbMessages) {
+      if (!message.is_deleted && accessibleSet.has(message.chat_id)) {
+        matchedMsgMap.set(message.id, message);
       }
     }
   }
