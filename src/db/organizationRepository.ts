@@ -138,7 +138,7 @@ async function appendAudit(
   );
 }
 
-async function requireOrgAdmin(
+async function lockOrganizationActor(
   client: PoolClient,
   organizationId: number,
   actorUserId: number,
@@ -151,19 +151,30 @@ async function requireOrgAdmin(
   if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1) {
     throw new OrganizationRepositoryActionError('Доступ запрещён', 403);
   }
-  const isSystemAdmin = actor.rows[0].role === 'admin';
   const organization = await client.query(
     `SELECT 1 FROM public.organizations WHERE id = $1 FOR ${organizationLock === 'update' ? 'UPDATE' : 'SHARE'}`,
     [organizationId]
   );
   if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+  return actor.rows[0].role === 'admin';
+}
+
+async function requireOrgAdmin(
+  client: PoolClient,
+  organizationId: number,
+  actorUserId: number,
+  organizationLock: 'share' | 'update' = 'share'
+): Promise<boolean> {
+  const isSystemAdmin = await lockOrganizationActor(client, organizationId, actorUserId, organizationLock);
   if (isSystemAdmin) return true;
   const result = await client.query(
-    `SELECT 1 FROM public.organization_members
-     WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1 FOR UPDATE`,
+    `SELECT role FROM public.organization_members
+     WHERE organization_id = $1 AND user_id = $2 LIMIT 1 FOR SHARE`,
     [organizationId, actorUserId]
   );
-  if (result.rowCount !== 1) throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+  if (result.rowCount !== 1 || !['owner', 'admin'].includes(String(result.rows[0].role))) {
+    throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+  }
   return false;
 }
 
@@ -251,7 +262,17 @@ export async function addOrganizationMemberInPostgres(input: {
   role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId);
+    const isSystemAdmin = await lockOrganizationActor(client, input.organizationId, input.actorUserId);
+    if (!isSystemAdmin) {
+      const precheck = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2`,
+        [input.organizationId, input.actorUserId]
+      );
+      if (!['owner', 'admin'].includes(String(precheck.rows[0]?.role || ''))) {
+        throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+      }
+    }
     const target = await client.query(
       `SELECT id, username FROM public.users
        WHERE is_active = 1 AND
@@ -261,13 +282,30 @@ export async function addOrganizationMemberInPostgres(input: {
     );
     if (target.rowCount !== 1) return false;
     const targetUserId = Number(target.rows[0].id);
-    await client.query(
-      `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (organization_id, user_id) DO UPDATE
-       SET role = CASE WHEN organization_members.role = 'owner' THEN 'owner' ELSE EXCLUDED.role END`,
-      [input.organizationId, targetUserId, input.role, input.now]
+    const lockUserIds = Array.from(new Set([input.actorUserId, targetUserId])).sort((a, b) => a - b);
+    const memberships = await client.query(
+      `SELECT user_id, role FROM public.organization_members
+       WHERE organization_id = $1 AND user_id = ANY($2::integer[])
+       ORDER BY user_id FOR UPDATE`,
+      [input.organizationId, lockUserIds]
     );
+    const actorMembership = memberships.rows.find((row) => Number(row.user_id) === input.actorUserId);
+    if (!isSystemAdmin && !['owner', 'admin'].includes(String(actorMembership?.role || ''))) {
+      throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+    }
+    const targetMembership = memberships.rows.find((row) => Number(row.user_id) === targetUserId);
+    if (!targetMembership) {
+      await client.query(
+        `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
+         VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, user_id) DO NOTHING`,
+        [input.organizationId, targetUserId, input.role, input.now]
+      );
+    } else if (targetMembership.role !== 'owner') {
+      await client.query(
+        'UPDATE public.organization_members SET role = $3 WHERE organization_id = $1 AND user_id = $2',
+        [input.organizationId, targetUserId, input.role]
+      );
+    }
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_member_added',
       `target=${String(target.rows[0].username)} role=${input.role}`, input.now);
     return true;
@@ -278,28 +316,32 @@ export async function removeOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<OrganizationRole | null> {
   return transaction(async (client) => {
-    if (input.userId !== input.actorUserId) {
-      await requireOrgAdmin(client, input.organizationId, input.actorUserId);
-    } else {
-      const actor = await client.query(
-        'SELECT id, is_active FROM public.users WHERE id = $1 FOR SHARE',
-        [input.actorUserId]
+    const isSystemAdmin = await lockOrganizationActor(client, input.organizationId, input.actorUserId);
+    if (input.userId !== input.actorUserId && !isSystemAdmin) {
+      const precheck = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2`,
+        [input.organizationId, input.actorUserId]
       );
-      const organization = await client.query(
-        'SELECT id FROM public.organizations WHERE id = $1 FOR SHARE',
-        [input.organizationId]
-      );
-      if (!actor.rows[0] || Number(actor.rows[0].is_active) !== 1 || !organization.rows[0]) {
-        throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+      if (!['owner', 'admin'].includes(String(precheck.rows[0]?.role || ''))) {
+        throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
       }
     }
-    const existing = await client.query(
-      'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE',
-      [input.organizationId, input.userId]
+    const lockUserIds = Array.from(new Set([input.actorUserId, input.userId])).sort((a, b) => a - b);
+    const memberships = await client.query(
+      `SELECT user_id, role FROM public.organization_members
+       WHERE organization_id = $1 AND user_id = ANY($2::integer[])
+       ORDER BY user_id FOR UPDATE`,
+      [input.organizationId, lockUserIds]
     );
-    if (!existing.rows[0]) return null;
-    const role = existing.rows[0].role as OrganizationRole;
-    // Ownership transfer is a separate operation; never leave owner_id without an owner membership.
+    const actorMembership = memberships.rows.find((row) => Number(row.user_id) === input.actorUserId);
+    if (input.userId !== input.actorUserId && !isSystemAdmin &&
+        !['owner', 'admin'].includes(String(actorMembership?.role || ''))) {
+      throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+    }
+    const existing = memberships.rows.find((row) => Number(row.user_id) === input.userId);
+    if (!existing) return null;
+    const role = existing.role as OrganizationRole;
     if (role === 'owner') {
       throw new OrganizationRepositoryActionError('Владельца нельзя удалить из организации', 400);
     }
