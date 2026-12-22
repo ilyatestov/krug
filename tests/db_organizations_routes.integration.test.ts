@@ -202,6 +202,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token, body: { body: searchMarker },
     });
     assert.equal(searchableMessage.status, 200, JSON.stringify(searchableMessage.json));
+    // Simulate a fresh replica with no local copy of the message or chat message index.
+    const { db: localStore } = await import('../src/store.ts');
+    localStore.messages.delete(searchableMessage.json.id);
+    localStore.messagesByChat.delete(chatId);
     const visibleSearch = await request('GET', `/search?q=${encodeURIComponent(searchMarker)}`, { token: member.token });
     assert.equal(visibleSearch.status, 200, JSON.stringify(visibleSearch.json));
     assert.ok(visibleSearch.json.messages.some((item: any) => item.body.includes(searchMarker)));
