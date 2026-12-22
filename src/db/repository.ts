@@ -78,6 +78,9 @@ export {
 };
 export {
   deletePushSubscriptionInDb,
+  fetchFileFromDb,
+  getFileStorageUsageFromDb,
+  listFilesFromDb,
   hasActiveUserAvatarFileFromDb,
   getWikiTaskFromDb,
   isChatMemberOrAdminFromDb,
