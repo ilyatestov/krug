@@ -221,7 +221,7 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
   }
 });
 
-filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response) => {
+filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   pruneExpiredFilesIfDue();
   const userId = req.userId!;
   let chatId: number | null = null;
@@ -231,8 +231,14 @@ filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректный chat_id' });
     return;
   }
-  if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
-    res.status(403).json({ detail: 'Доступ запрещен' });
+  try {
+    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось проверить права доступа к файлу' });
     return;
   }
   res.json({
@@ -244,7 +250,7 @@ filesRouter.get('/quota', requireUser, (req: AuthenticatedRequest, res: Response
   });
 });
 
-filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => {
+filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   pruneExpiredFilesIfDue();
   const now = Date.now();
   const userId = req.userId!;
@@ -257,8 +263,14 @@ filesRouter.get('/', requireUser, (req: AuthenticatedRequest, res: Response) => 
     return;
   }
 
-  if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
-    res.status(403).json({ detail: 'Доступ запрещен' });
+  try {
+    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось проверить права доступа к файлу' });
     return;
   }
 
