@@ -72,6 +72,13 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
     );
     assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);
     assert.equal(await getOrganizationRoleFromPostgres(organization.id, ownerId), 'owner');
+    await assert.rejects(
+      removeOrganizationMemberInPostgres({
+        organizationId: organization.id, actorUserId: ownerId, userId: ownerId, isSystemAdmin: true, now,
+      }),
+      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 400
+    );
+    assert.equal(await getOrganizationRoleFromPostgres(organization.id, ownerId), 'owner');
     assert.deepEqual((await listOrganizationsFromPostgres(ownerId)).map((item) => item.id), [organization.id]);
     assert.deepEqual(await listOrganizationsFromPostgres(otherId), []);
 
