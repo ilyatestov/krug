@@ -109,7 +109,7 @@ export function restoreOrganizationsSnapshotToMemory(snapshot: OrganizationSnaps
   const validOrganizations = new Set<number>();
   for (const organization of snapshot.organizations) {
     if (
-      !Number.isInteger(organization.id) || organization.id <= 0 ||
+      !Number.isInteger(organization.id) || organization.id <= 0 || orgsById.has(organization.id) ||
       !organization.slug || !organization.name || orgsBySlug.has(organization.slug)
     ) continue;
     const restored = { ...organization };
