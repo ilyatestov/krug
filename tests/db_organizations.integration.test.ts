@@ -79,9 +79,13 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
       organizationId: organization.id, actorUserId: ownerId, userId: memberId, role: 'admin', now,
     }), true);
     assert.equal(await getOrganizationRoleFromPostgres(organization.id, memberId), 'admin');
+    assert.equal(await addOrganizationMemberInPostgres({
+      organizationId: organization.id, actorUserId: memberId, userId: otherId, role: 'member', now,
+    }), true);
+    assert.equal(await getOrganizationRoleFromPostgres(organization.id, otherId), 'member');
     await assert.rejects(
       addOrganizationMemberInPostgres({
-        organizationId: organization.id, actorUserId: memberId, userId: otherId, role: 'member', now,
+        organizationId: organization.id, actorUserId: otherId, userId: memberId, role: 'member', now,
       }),
       (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 403
     );
