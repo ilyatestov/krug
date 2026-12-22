@@ -92,7 +92,7 @@ function prepareOrganizationSnapshot(
     organizations.push({
       ...organization,
       name: String(organization.name).slice(0, 80),
-      description: organization.description === null ? null : String(organization.description).slice(0, 280),
+      description: typeof organization.description === 'string' ? organization.description.slice(0, 280) : null,
       created_at: String(organization.created_at || ''),
       updated_at: String(organization.updated_at || ''),
     });
@@ -163,7 +163,7 @@ function prepareOrganizationSnapshot(
     entries.push({
       ...entry,
       user_id: entry.user_id !== null && userIds.has(entry.user_id) ? entry.user_id : null,
-      username: entry.username === null ? null : String(entry.username),
+      username: typeof entry.username === 'string' ? entry.username : null,
       action: String(entry.action),
       details: String(entry.details || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 300),
       created_at: String(entry.created_at || ''),
