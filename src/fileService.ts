@@ -8,7 +8,8 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileAsync, getCustomDbBackendForTests, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
+import { getCustomDbBackendForTests } from './db/repoTypes.ts';
 import { logAction } from './logging.ts';
 import {
   createEncryptedObjectWriteStream,
