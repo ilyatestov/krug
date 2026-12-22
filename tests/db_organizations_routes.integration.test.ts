@@ -136,10 +136,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     const workspaceId = workspace.json.workspace.id;
     workspaceIdToCleanup = workspaceId;
 
-    // Organization membership alone must not grant workspace or Wiki access.
-    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 403);
-    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 403);
-
     const {
       linkWorkspaceToOrganizationInPostgres,
       OrganizationRepositoryActionError,
@@ -157,6 +153,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(linked.status, 200, JSON.stringify(linked.json));
     assert.equal(linked.json.organization.workspaces.some((item: any) => item.id === workspaceId), true);
+
+    // Organization membership alone must not grant access to a workspace linked to that organization.
+    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 403);
 
     const chat = await request('POST', '/chats', {
       token: owner.token,
