@@ -51,15 +51,15 @@ export async function listChatIdsReferencingFileFromDb(fileId: number): Promise<
   }
 }
 
-const avatarFilePathCondition = (column: typeof users.avatarPath, fileId: number) =>
-  or(eq(column, `/files/${fileId}`), like(column, `/files/${fileId}?%`));
-
 export async function hasActiveUserAvatarFileFromDb(fileId: number): Promise<boolean | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
     const rows = await pgDb.select({ id: users.id })
       .from(users)
-      .where(and(eq(users.isActive, true), avatarFilePathCondition(users.avatarPath, fileId)))
+      .where(and(
+        eq(users.isActive, true),
+        or(eq(users.avatarPath, `/files/${fileId}`), like(users.avatarPath, `/files/${fileId}?%`))
+      ))
       .limit(1);
     return rows.length > 0;
   } catch (error) {
@@ -72,7 +72,7 @@ export async function listChatIdsWithAvatarFileFromDb(fileId: number): Promise<n
   try {
     const rows = await pgDb.select({ id: chats.id })
       .from(chats)
-      .where(avatarFilePathCondition(chats.avatarPath, fileId));
+      .where(or(eq(chats.avatarPath, `/files/${fileId}`), like(chats.avatarPath, `/files/${fileId}?%`)));
     return rows.map((row) => row.id);
   } catch (error) {
     throw fileAclFailure(error);
