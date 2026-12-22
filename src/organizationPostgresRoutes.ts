@@ -19,7 +19,7 @@ import {
   listOrganizationAuditForViewerFromPostgres,
   isSystemAdminForOrganizationsFromPostgres,
   linkWorkspaceToOrganizationInPostgres,
-  listOrganizationsFromPostgres,
+  listOrganizationsForViewerFromPostgres,
   OrganizationRepositoryActionError,
   removeOrganizationMemberInPostgres,
   unlinkWorkspaceFromOrganizationInPostgres,
@@ -112,8 +112,7 @@ async function canAdminOrganization(organizationId: number, userId: number): Pro
 
 postgresOrganizationsRouter.get('/', requireUser, asyncRoute(async (req, res) => {
   const userId = req.userId!;
-  const isSystemAdmin = await isSystemAdminForOrganizationsFromPostgres(userId);
-  const organizations = await listOrganizationsFromPostgres(userId, isSystemAdmin);
+  const organizations = await listOrganizationsForViewerFromPostgres(userId);
   const views = await Promise.all(organizations.map((organization) =>
     getOrganizationView(organization.id, userId, false)
   ));
