@@ -132,13 +132,12 @@ filesRouter.post('/upload', requireUser, wrapMulter(uploadMiddleware.single('upl
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректные параметры загрузки' });
     return;
   }
-  if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
-    cleanupTempFile(req.file?.path);
-    res.status(403).json({ detail: 'Доступ запрещен' });
-    return;
-  }
-
   try {
+    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+      cleanupTempFile(req.file?.path);
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
     if (req.file) {
       const info = await storeUploadedFilePath(
         userId,
@@ -183,12 +182,12 @@ filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.ar
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректные параметры загрузки' });
     return;
   }
-  if (chatId !== null && !isChatMemberOrAdmin(chatId, userId)) {
-    for (const f of uploaded) cleanupTempFile(f.path);
-    res.status(403).json({ detail: 'Доступ запрещен' });
-    return;
-  }
   try {
+    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+      for (const f of uploaded) cleanupTempFile(f.path);
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
     const results = [];
     for (const f of uploaded) {
       results.push(await storeUploadedFilePath(userId, f.originalname, f.mimetype, f.path, f.size, chatId, ttl));
