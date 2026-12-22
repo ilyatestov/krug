@@ -364,7 +364,7 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/export', requireUser, async (req: A
   if (format === 'json') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', buildAttachmentDisposition(page.title, 'json', `page_${page.id}`));
-    res.send(JSON.stringify({ page: serializePage(page, req.userId!, access.sysAdmin, true) }, null, 2));
+    res.send(JSON.stringify({ page: await serializePage(page, req.userId!, access.sysAdmin, true) }, null, 2));
     return;
   }
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -419,7 +419,7 @@ wikiRouter.post('/:workspace_id/wiki', requireUser, async (req: AuthenticatedReq
   set.add(id);
   appendRevision(page, req.userId!);
   logAction(req.userId!, 'wiki_page_created', `workspace_id=${access.wsId} page_id=${id}`, getClientIp(req));
-  res.json({ page: serializePage(page, req.userId!, access.sysAdmin, true) });
+  res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
 
 wikiRouter.put('/:workspace_id/wiki/:page_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -472,7 +472,7 @@ wikiRouter.put('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
   page.updated_at = nowIso();
   appendRevision(page, req.userId!);
   logAction(req.userId!, 'wiki_page_updated', `workspace_id=${access.wsId} page_id=${page.id} v=${page.version}`, getClientIp(req));
-  res.json({ page: serializePage(page, req.userId!, access.sysAdmin, true) });
+  res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
 
 wikiRouter.delete('/:workspace_id/wiki/:page_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -557,5 +557,5 @@ wikiRouter.post('/:workspace_id/wiki/:page_id/revisions/:rev_id/restore', requir
   page.updated_at = nowIso();
   appendRevision(page, req.userId!);
   logAction(req.userId!, 'wiki_revision_restored', `workspace_id=${access.wsId} page_id=${pageId} from_v=${rev.version}`, getClientIp(req));
-  res.json({ page: serializePage(page, req.userId!, access.sysAdmin, true) });
+  res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
