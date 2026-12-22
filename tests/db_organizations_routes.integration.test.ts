@@ -238,6 +238,14 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
+    // Simulate another replica retaining a deleted task in its local cache.
+    const { db: localStore } = await import('../src/store.ts');
+    localStore.chatTasks.set(wikiTask.json.task.id, {
+      id: wikiTask.json.task.id,
+      chat_id: chatId,
+      title: 'Deleted linked task marker',
+      is_done: 0,
+    } as any);
     const ownerWikiBeforeTaskDelete = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: owner.token });
     assert.deepEqual(ownerWikiBeforeTaskDelete.json.page.linked_task_ids, [wikiTask.json.task.id]);
     await pool.query('DELETE FROM public.chat_tasks WHERE id = $1', [wikiTask.json.task.id]);
