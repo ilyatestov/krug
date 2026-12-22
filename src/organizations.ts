@@ -501,7 +501,10 @@ organizationsRouter.delete('/:org_id', requireUser, (req: AuthenticatedRequest, 
   }
   const wsSet = workspaceIdsByOrg.get(orgId);
   if (wsSet) {
-    for (const wsId of wsSet) {\n      orgIdByWorkspace.delete(wsId);\n      workspaceLinkMetadata.delete(wsId);\n    }
+    for (const wsId of wsSet) {
+      orgIdByWorkspace.delete(wsId);
+      workspaceLinkMetadata.delete(wsId);
+    }
   }
   workspaceIdsByOrg.delete(orgId);
   membersByOrg.delete(orgId);
