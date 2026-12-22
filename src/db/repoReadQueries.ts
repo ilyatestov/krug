@@ -1,9 +1,83 @@
-import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, lte, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, like, lt, lte, or, sql } from 'drizzle-orm';
 import { db as pgDb } from './index.ts';
 import { mapMessageRow, mergeMessageIntoMemDb, toIso } from './repoMappers.ts';
-import { getCustomDbBackendForTests, isDbPersistenceActive, type DbMessagesQueryOptions } from './repoTypes.ts';
-import { auditLog, messages, pushSubscriptions } from './schema.ts';
+import { DatabasePersistenceError, getCustomDbBackendForTests, isDbPersistenceActive, type DbMessagesQueryOptions } from './repoTypes.ts';
+import { auditLog, chatMembers, chats, messages, pushSubscriptions, users } from './schema.ts';
 import type { AuditLogRecord, MessageRecord } from '../store.ts';
+
+function useAuthoritativePostgresReads(): boolean {
+  return isDbPersistenceActive() && !getCustomDbBackendForTests();
+}
+
+function fileAclFailure(error: unknown): DatabasePersistenceError {
+  return new DatabasePersistenceError('Не удалось проверить права доступа к файлу', 503, { cause: error });
+}
+
+export async function isSystemAdminFromDb(userId: number): Promise<boolean | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1);
+    return rows[0]?.role === 'admin';
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
+export async function isChatMemberOrAdminFromDb(chatId: number, userId: number): Promise<boolean | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const [userRows, memberRows] = await Promise.all([
+      pgDb.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1),
+      pgDb.select({ userId: chatMembers.userId })
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, userId)))
+        .limit(1),
+    ]);
+    return userRows[0]?.role === 'admin' || memberRows.length > 0;
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
+export async function listChatIdsReferencingFileFromDb(fileId: number): Promise<number[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ chatId: messages.chatId })
+      .from(messages)
+      .where(and(eq(messages.fileId, fileId), eq(messages.isDeleted, 0)));
+    return Array.from(new Set(rows.map((row) => row.chatId)));
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
+const avatarFilePathCondition = (column: typeof users.avatarPath, fileId: number) =>
+  or(eq(column, `/files/${fileId}`), like(column, `/files/${fileId}?%`));
+
+export async function hasActiveUserAvatarFileFromDb(fileId: number): Promise<boolean | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.isActive, true), avatarFilePathCondition(users.avatarPath, fileId)))
+      .limit(1);
+    return rows.length > 0;
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
+export async function listChatIdsWithAvatarFileFromDb(fileId: number): Promise<number[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ id: chats.id })
+      .from(chats)
+      .where(avatarFilePathCondition(chats.avatarPath, fileId));
+    return rows.map((row) => row.id);
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
 
 export async function savePushSubscriptionInDb(
   userId: number,
