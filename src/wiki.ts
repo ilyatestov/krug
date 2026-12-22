@@ -7,6 +7,7 @@ import {
   isPostgresWorkspacePersistenceActive,
   isSystemAdminFromPostgres,
 } from './db/workspaceRepository.ts';
+import { isChatMemberOrAdminFromDb, getWikiTaskFromDb } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, getChatMembers, isChatMember, nowIso, type WorkspaceRole } from './store.ts';
 
@@ -85,15 +86,31 @@ function normalizeIdList(raw: unknown): number[] {
   return Array.from(out);
 }
 
-function filterAuthorizedChatIds(rawIds: number[], userId: number, sysAdmin: boolean): number[] {
-  return rawIds.filter((cid) => db.chats.has(cid) && (sysAdmin || isChatMember(cid, userId)));
+async function canViewChatLink(chatId: number, userId: number, sysAdmin: boolean): Promise<boolean> {
+  if (!db.chats.has(chatId)) return false;
+  if (sysAdmin) return true;
+  const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+  return databaseAccess ?? isChatMember(chatId, userId);
 }
 
-function filterAuthorizedTaskIds(rawIds: number[], userId: number, sysAdmin: boolean): number[] {
-  return rawIds.filter((tid) => {
-    const t = db.chatTasks.get(tid);
-    return Boolean(t && (sysAdmin || isChatMember(t.chat_id, userId)));
-  });
+async function filterAuthorizedChatIds(rawIds: number[], userId: number, sysAdmin: boolean): Promise<number[]> {
+  const allowed: number[] = [];
+  for (const chatId of rawIds) {
+    if (await canViewChatLink(chatId, userId, sysAdmin)) allowed.push(chatId);
+  }
+  return allowed;
+}
+
+async function filterAuthorizedTaskIds(rawIds: number[], userId: number, sysAdmin: boolean): Promise<number[]> {
+  const allowed: number[] = [];
+  for (const taskId of rawIds) {
+    const databaseTask = await getWikiTaskFromDb(taskId);
+    if (databaseTask === null) continue;
+    const localTask = databaseTask === undefined ? db.chatTasks.get(taskId) : undefined;
+    const task = databaseTask ?? localTask;
+    if (task && (await canViewChatLink(task.chat_id, userId, sysAdmin))) allowed.push(taskId);
+  }
+  return allowed;
 }
 
 function getWorkspacePages(wsId: number): WikiPageRecord[] {
@@ -142,7 +159,7 @@ function appendRevision(page: WikiPageRecord, editorId: number): WikiRevision {
   return rev;
 }
 
-function serializePage(page: WikiPageRecord, viewerId: number, sysAdmin: boolean, includeContent: boolean) {
+async function serializePage(page: WikiPageRecord, viewerId: number, sysAdmin: boolean, includeContent: boolean) {
   const wsPages = pageIdsByWorkspace.get(page.workspace_id);
   let childCount = 0;
   if (wsPages) {
@@ -150,19 +167,24 @@ function serializePage(page: WikiPageRecord, viewerId: number, sysAdmin: boolean
       if (pagesById.get(id)?.parent_id === page.id) childCount += 1;
     }
   }
-  const linkedChats = page.linked_chat_ids
-    .filter((cid) => db.chats.has(cid) && (sysAdmin || isChatMember(cid, viewerId)))
-    .map((cid) => {
-      const chat = db.chats.get(cid)!;
-      return {
-        id: cid,
-        title: resolveChatTitleForViewer(chat, getChatMembers(cid), viewerId) || `Чат #${cid}`,
-      };
+  const linkedChats = [];
+  for (const chatId of page.linked_chat_ids) {
+    if (!(await canViewChatLink(chatId, viewerId, sysAdmin))) continue;
+    const chat = db.chats.get(chatId)!;
+    linkedChats.push({
+      id: chatId,
+      title: resolveChatTitleForViewer(chat, getChatMembers(chatId), viewerId) || `Чат #${chatId}`,
     });
-  const linkedTasks = page.linked_task_ids
-    .map((tid) => db.chatTasks.get(tid))
-    .filter((t): t is NonNullable<typeof t> => Boolean(t && (sysAdmin || isChatMember(t.chat_id, viewerId))))
-    .map((t) => ({ id: t.id, chat_id: t.chat_id, title: t.title, is_done: Boolean(t.is_done) }));
+  }
+  const linkedTasks = [];
+  for (const taskId of page.linked_task_ids) {
+    const databaseTask = await getWikiTaskFromDb(taskId);
+    if (databaseTask === null) continue;
+    const localTask = databaseTask === undefined ? db.chatTasks.get(taskId) : undefined;
+    const task = databaseTask ?? localTask;
+    if (!task || !(await canViewChatLink(task.chat_id, viewerId, sysAdmin))) continue;
+    linkedTasks.push({ id: task.id, chat_id: task.chat_id, title: task.title, is_done: Boolean(task.is_done) });
+  }
 
   return {
     id: page.id,
@@ -280,7 +302,7 @@ wikiRouter.get('/:workspace_id/wiki', requireUser, async (req: AuthenticatedRequ
 
   res.json({
     workspace_id: access.wsId,
-    pages: pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, false)),
+    pages: await Promise.all(pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, false))),
   });
 });
 
@@ -299,7 +321,7 @@ wikiRouter.get('/:workspace_id/wiki/export', requireUser, async (req: Authentica
           workspace_id: access.wsId,
           workspace_name: access.wsName,
           exported_at: nowIso(),
-          pages: pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, true)),
+          pages: await Promise.all(pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, true))),
         },
         null,
         2
@@ -321,7 +343,7 @@ wikiRouter.get('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
     res.status(404).json({ detail: 'Страница Wiki не найдена' });
     return;
   }
-  res.json({ page: serializePage(page, req.userId!, access.sysAdmin, true) });
+  res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
 
 wikiRouter.get('/:workspace_id/wiki/:page_id/export', requireUser, async (req: AuthenticatedRequest, res: Response) => {
@@ -338,7 +360,7 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/export', requireUser, async (req: A
   if (format === 'json') {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Content-Disposition', buildAttachmentDisposition(page.title, 'json', `page_${page.id}`));
-    res.send(JSON.stringify({ page: serializePage(page, req.userId!, access.sysAdmin, true) }, null, 2));
+    res.send(JSON.stringify({ page: await serializePage(page, req.userId!, access.sysAdmin, true) }, null, 2));
     return;
   }
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -366,8 +388,8 @@ wikiRouter.post('/:workspace_id/wiki', requireUser, async (req: AuthenticatedReq
     parentId = pid;
   }
 
-  const linkedChatIds = filterAuthorizedChatIds(normalizeIdList(req.body?.linked_chat_ids), req.userId!, access.sysAdmin);
-  const linkedTaskIds = filterAuthorizedTaskIds(normalizeIdList(req.body?.linked_task_ids), req.userId!, access.sysAdmin);
+  const linkedChatIds = await filterAuthorizedChatIds(normalizeIdList(req.body?.linked_chat_ids), req.userId!, access.sysAdmin);
+  const linkedTaskIds = await filterAuthorizedTaskIds(normalizeIdList(req.body?.linked_task_ids), req.userId!, access.sysAdmin);
   const now = nowIso();
   const id = ++wikiPageSeq;
   const page: WikiPageRecord = {
@@ -435,10 +457,10 @@ wikiRouter.put('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
     }
   }
   if (req.body?.linked_chat_ids !== undefined) {
-    page.linked_chat_ids = filterAuthorizedChatIds(normalizeIdList(req.body.linked_chat_ids), req.userId!, access.sysAdmin);
+    page.linked_chat_ids = await filterAuthorizedChatIds(normalizeIdList(req.body.linked_chat_ids), req.userId!, access.sysAdmin);
   }
   if (req.body?.linked_task_ids !== undefined) {
-    page.linked_task_ids = filterAuthorizedTaskIds(normalizeIdList(req.body.linked_task_ids), req.userId!, access.sysAdmin);
+    page.linked_task_ids = await filterAuthorizedTaskIds(normalizeIdList(req.body.linked_task_ids), req.userId!, access.sysAdmin);
   }
 
   page.version += 1;
