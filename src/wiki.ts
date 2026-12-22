@@ -7,7 +7,7 @@ import {
   isPostgresWorkspacePersistenceActive,
   isSystemAdminFromPostgres,
 } from './db/workspaceRepository.ts';
-import { isChatMemberOrAdminFromDb, getWikiTaskFromDb } from './db/repository.ts';
+import { fetchChatAndMembersFromDb, isChatMemberOrAdminFromDb, getWikiTaskFromDb } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import { db, getChatMembers, isChatMember, nowIso, type WorkspaceRole } from './store.ts';
 
@@ -87,10 +87,13 @@ function normalizeIdList(raw: unknown): number[] {
 }
 
 async function canViewChatLink(chatId: number, userId: number, sysAdmin: boolean): Promise<boolean> {
-  if (!db.chats.has(chatId)) return false;
-  if (sysAdmin) return true;
   const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
-  return databaseAccess ?? isChatMember(chatId, userId);
+  if (databaseAccess === null) {
+    return db.chats.has(chatId) && (sysAdmin || isChatMember(chatId, userId));
+  }
+  if (!databaseAccess && !sysAdmin) return false;
+  if (!db.chats.has(chatId)) await fetchChatAndMembersFromDb(chatId);
+  return db.chats.has(chatId);
 }
 
 async function filterAuthorizedChatIds(rawIds: number[], userId: number, sysAdmin: boolean): Promise<number[]> {
