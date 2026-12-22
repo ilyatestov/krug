@@ -119,21 +119,26 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
   const collected: WorkspaceMediaItem[] = [];
   let accessibleChatCount = 0;
 
-  try {
-    for (const chatId of linkedChatIds) {
+  for (const chatId of linkedChatIds) {
       if (isDbPersistenceActive() && !db.chats.has(chatId)) {
         await fetchChatAndMembersFromDb(chatId);
       }
       const chat = db.chats.get(chatId);
       if (!chat) continue;
       // Re-check chat membership in PostgreSQL so a stale replica cache cannot expose revoked content.
-      const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+      let databaseAccess: boolean | null;
+      try {
+        databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+      } catch {
+        res.status(503).json({ detail: 'Не удалось проверить доступ к материалам рабочего пространства' });
+        return;
+      }
       if (!(databaseAccess ?? isChatMember(chatId, userId)) && !viewerIsSystemAdmin) continue;
       accessibleChatCount += 1;
-  
+
       const chatTitle = resolveChatTitleForViewer(chat, getChatMembers(chatId), userId) || `Чат #${chatId}`;
       const messages = getChatMessages(chatId);
-  
+
       for (let i = messages.length - 1; i >= 0; i--) {
         const m = messages[i];
         if (m.is_deleted) continue;
@@ -142,7 +147,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
           ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
           : null;
         const senderName = getSenderName(m.sender_id);
-  
+
         const pushIfMatch = (item: WorkspaceMediaItem) => {
           if (!matchesSearchQuery(item, queryLower)) return;
           counts[item.kind] += 1;
@@ -150,7 +155,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
             collected.push(item);
           }
         };
-  
+
         if (m.msg_type === 'voice') {
           pushIfMatch({
             id: `voice-${chatId}-${m.id}`,
@@ -200,7 +205,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
             link_preview: null,
           });
         }
-  
+
         const urls = extractAllHttpUrls(m.body);
         if (urls.length > 0) {
           urls.forEach((url, idx) => {
@@ -222,10 +227,6 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
           });
         }
       }
-    }
-  } catch {
-    res.status(503).json({ detail: 'Не удалось проверить доступ к материалам рабочего пространства' });
-    return;
   }
 
   collected.sort((a, b) => {
