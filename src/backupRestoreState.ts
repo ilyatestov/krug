@@ -73,6 +73,7 @@ function prepareOrganizationSnapshot(
   const organizations: OrganizationSnapshot['organizations'] = [];
   const validOrganizationIds = new Set<number>();
   const seenSlugs = new Set<string>();
+  const seenOrganizationIds = new Set<number>();
   for (const organization of candidate.organizations) {
     if (
       !organization || !Number.isSafeInteger(organization.id) || organization.id <= 0 ||
@@ -83,9 +84,10 @@ function prepareOrganizationSnapshot(
       organization.storage_quota_mb < 10 || organization.storage_quota_mb > 102_400 ||
       !Number.isInteger(organization.retention_days) ||
       organization.retention_days < 0 || organization.retention_days > 3650 ||
-      seenSlugs.has(organization.slug)
+      seenSlugs.has(organization.slug) || seenOrganizationIds.has(organization.id)
     ) continue;
     seenSlugs.add(organization.slug);
+    seenOrganizationIds.add(organization.id);
     validOrganizationIds.add(organization.id);
     organizations.push({
       ...organization,
