@@ -1,6 +1,7 @@
 import { pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
+import type { OrganizationSnapshot } from './organizationRepository.ts';
 import type {
   AuditLogRecord,
   ChatMemberRecord,
@@ -65,6 +66,7 @@ export interface PreparedSnapshotState {
   workspaces: WorkspaceRecord[];
   workspaceMembers: WorkspaceMemberRecord[];
   workspaceChats: WorkspaceChatRecord[];
+  organizations: OrganizationSnapshot;
   auditLog: AuditLogRecord[];
   seq: SnapshotSeqState;
 }
@@ -96,6 +98,10 @@ const VALID_WORKSPACE_ROLES = new Set(['owner', 'admin', 'member']);
 const VALID_SCHEDULED_STATUSES = new Set(['pending', 'processing', 'sent', 'failed']);
 
 const TRUNCATE_RESTORE_SQL = `TRUNCATE TABLE
+  public.organization_audit,
+  public.organization_workspaces,
+  public.organization_members,
+  public.organizations,
   public.workspace_chats,
   public.workspace_members,
   public.workspaces,
@@ -141,6 +147,8 @@ const SERIAL_SEQUENCE_TABLES: ReadonlyArray<{ table: string; seqKey?: keyof Snap
   { table: 'scheduled_messages', seqKey: 'scheduledMessage' },
   { table: 'chat_tasks', seqKey: 'task' },
   { table: 'workspaces', seqKey: 'workspace' },
+  { table: 'organizations' },
+  { table: 'organization_audit' },
 ];
 
 function serializePinnedIds(chat: ChatRecord): string | null {
