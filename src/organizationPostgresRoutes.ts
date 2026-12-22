@@ -354,6 +354,10 @@ postgresOrganizationsRouter.post('/:org_id/workspaces', requireUser, asyncRoute(
     return;
   }
   const userId = req.userId!;
+  if (!(await getOrganizationFromPostgres(organizationId))) {
+    res.status(404).json({ detail: 'Организация не найдена' });
+    return;
+  }
   await linkWorkspaceToOrganizationInPostgres({
     organizationId, workspaceId, actorUserId: userId,
     isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
