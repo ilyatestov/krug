@@ -288,7 +288,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token,
     })).status, 404);
     // Simulate another replica retaining a deleted task in its local cache.
-    const { db: localStore } = await import('../src/store.ts');
     localStore.chatTasks.set(wikiTask.json.task.id, {
       id: wikiTask.json.task.id,
       chat_id: chatId,
