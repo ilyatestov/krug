@@ -1,9 +1,60 @@
-import { and, asc, desc, eq, gt, gte, ilike, inArray, like, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { db as pgDb } from './index.ts';
 import { mapMessageRow, mergeMessageIntoMemDb, toIso } from './repoMappers.ts';
 import { DatabasePersistenceError, getCustomDbBackendForTests, isDbPersistenceActive, type DbMessagesQueryOptions } from './repoTypes.ts';
-import { auditLog, chatMembers, chatTasks, chats, messages, pushSubscriptions, users } from './schema.ts';
-import type { AuditLogRecord, MessageRecord } from '../store.ts';
+import { auditLog, chatMembers, chatTasks, chats, files, messages, pushSubscriptions, users } from './schema.ts';
+import type { AuditLogRecord, FileRecord, MessageRecord } from '../store.ts';
+
+
+function mapDbFileRow(row: typeof files.$inferSelect): FileRecord {
+  return {
+    id: row.id, uploader_id: row.uploaderId, chat_id: row.chatId,
+    filename: row.filename, mime_type: row.mimeType, size: row.size,
+    stored_size: row.storedSize, compressed: row.compressed, encrypted: row.encrypted,
+    key_id: row.keyId || 'v1', storage_key: row.storageKey ?? null,
+    iv: Buffer.from(row.ivB64, 'base64'), auth_tag: Buffer.from(row.authTagB64, 'base64'),
+    checksum: row.checksum, scan_status: row.scanStatus,
+    data: Buffer.from(row.dataB64 || '', 'base64'), created_at: toIso(row.createdAt),
+    expires_at: row.expiresAt ? row.expiresAt.getTime() : null,
+  };
+}
+
+export async function fetchFileFromDb(fileId: number): Promise<FileRecord | null | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  try {
+    const rows = await pgDb.select().from(files).where(eq(files.id, fileId)).limit(1);
+    return rows[0] ? mapDbFileRow(rows[0]) : null;
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить файл из базы данных', 503, { cause: error });
+  }
+}
+
+export async function listFilesFromDb(opts: { userId?: number; chatId?: number; limit: number }): Promise<FileRecord[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const conditions = [or(isNull(files.expiresAt), gt(files.expiresAt, new Date()))!];
+    if (opts.userId !== undefined) conditions.push(eq(files.uploaderId, opts.userId));
+    if (opts.chatId !== undefined) conditions.push(eq(files.chatId, opts.chatId));
+    const rows = await pgDb.select().from(files).where(and(...conditions))
+      .orderBy(desc(files.id)).limit(Math.min(200, Math.max(1, opts.limit)));
+    return rows.map(mapDbFileRow);
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить список файлов из базы данных', 503, { cause: error });
+  }
+}
+
+export async function getFileStorageUsageFromDb(opts: { userId?: number; chatId?: number }): Promise<number | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const conditions = [or(isNull(files.expiresAt), gt(files.expiresAt, new Date()))!];
+    if (opts.userId !== undefined) conditions.push(eq(files.uploaderId, opts.userId));
+    if (opts.chatId !== undefined) conditions.push(eq(files.chatId, opts.chatId));
+    const rows = await pgDb.select({ size: files.size }).from(files).where(and(...conditions));
+    return rows.reduce((total, row) => total + row.size, 0);
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось рассчитать использование хранилища', 503, { cause: error });
+  }
+}
 
 function useAuthoritativePostgresReads(): boolean {
   return isDbPersistenceActive() && !getCustomDbBackendForTests();
