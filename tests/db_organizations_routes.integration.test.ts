@@ -135,6 +135,11 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(workspace.status, 200, JSON.stringify(workspace.json));
     const workspaceId = workspace.json.workspace.id;
     workspaceIdToCleanup = workspaceId;
+
+    // Organization membership alone must not grant workspace or Wiki access.
+    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 403);
+
     const {
       linkWorkspaceToOrganizationInPostgres,
       OrganizationRepositoryActionError,
@@ -163,6 +168,16 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('POST', `/workspaces/${workspaceId}/chats`, {
       token: owner.token, body: { chat_id: chatId },
     })).status, 200);
+
+    // Workspace membership grants workspace/Wiki access, but not access to a linked chat.
+    const workspaceMember = await request('POST', `/workspaces/${workspaceId}/members`, {
+      token: owner.token, body: { user_id: member.userId, role: 'member' },
+    });
+    assert.equal(workspaceMember.status, 200, JSON.stringify(workspaceMember.json));
+    assert.equal((await request('GET', `/workspaces/${workspaceId}`, { token: member.token })).status, 200);
+    assert.equal((await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token })).status, 200);
+    assert.equal((await request('GET', `/chats/${chatId}/messages`, { token: member.token })).status, 403);
+
     const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: 'old message to remove' },
     });
