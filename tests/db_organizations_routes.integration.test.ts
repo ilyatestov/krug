@@ -246,13 +246,15 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(memberChatAvatar.status, 200, JSON.stringify(memberChatAvatar.json));
     fileIdsToCleanup.push(memberChatAvatar.json.id);
-    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [`/files/${memberChatAvatar.json.id}`, chatId]);
 
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
     });
     assert.equal(searchableMessage.status, 200, JSON.stringify(searchableMessage.json));
+    // Set the avatar after message creation: message persistence upserts the local chat
+    // snapshot, so writing this first would be overwritten by a stale null avatar_path.
+    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [`/files/${memberChatAvatar.json.id}`, chatId]);
     // Simulate a fresh replica with no local copy of the message or chat message index.
     const { db: localStore } = await import('../src/store.ts');
     localStore.messages.delete(searchableMessage.json.id);
