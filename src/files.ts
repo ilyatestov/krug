@@ -315,38 +315,49 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     return;
   }
 
-  const isAdmin = db.users.get(userId)?.role === 'admin';
-  let allowed =
-    file.uploader_id === userId ||
-    isAdmin ||
-    (file.chat_id !== null && isChatMemberOrAdmin(file.chat_id, userId));
+  let allowed = file.uploader_id === userId;
+  try {
+    if (!allowed && await isSystemAdminAsync(userId)) {
+      allowed = true;
+    }
+    if (!allowed && file.chat_id !== null) {
+      allowed = await isChatMemberOrAdminAsync(file.chat_id, userId);
+    }
 
-  if (!allowed) {
-    const referencingChatIds = getFileReferencingChatIds(fileId);
-    if (referencingChatIds && referencingChatIds.size > 0) {
+    if (!allowed) {
+      const databaseChatIds = await listChatIdsReferencingFileFromDb(fileId);
+      const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
       for (const cid of referencingChatIds) {
-        if (isChatMember(cid, userId) && getChatMessages(cid).some((m) => !m.is_deleted && m.file_id === fileId)) {
+        const hasAccess = databaseChatIds !== null
+          ? await isChatMemberOrAdminAsync(cid, userId)
+          : isChatMember(cid, userId);
+        if (hasAccess && (databaseChatIds !== null ||
+            getChatMessages(cid).some((message) => !message.is_deleted && message.file_id === fileId))) {
           allowed = true;
           break;
         }
       }
     }
-  }
 
-  if (!allowed && hasActiveUserAvatarFile(fileId)) {
-    allowed = true;
-  }
+    if (!allowed) {
+      const databaseAvatarAccess = await hasActiveUserAvatarFileFromDb(fileId);
+      allowed = databaseAvatarAccess ?? hasActiveUserAvatarFile(fileId);
+    }
 
-  if (!allowed) {
-    const chatAvatarOwners = getChatAvatarOwnerIds(fileId);
-    if (chatAvatarOwners && chatAvatarOwners.size > 0) {
+    if (!allowed) {
+      const databaseChatAvatarOwners = await listChatIdsWithAvatarFileFromDb(fileId);
+      const chatAvatarOwners = databaseChatAvatarOwners ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
       for (const cid of chatAvatarOwners) {
-        if (isChatMemberOrAdmin(cid, userId)) {
+        if (await isChatMemberOrAdminAsync(cid, userId)) {
           allowed = true;
           break;
         }
       }
     }
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось проверить права доступа к файлу' });
+    return;
   }
 
   if (!allowed) {
