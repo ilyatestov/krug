@@ -222,6 +222,25 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(workspaceMedia.json.items.some((item: any) =>
       String(item.body).includes('workspace-media-acl-marker-7391')), false);
 
+    const wikiPage = await request('POST', `/workspaces/${workspaceId}/wiki`, {
+      token: owner.token,
+      body: { title: 'ACL boundary', content: 'Workspace-only page', linked_chat_ids: [chatId] },
+    });
+    assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
+    const wikiPageId = wikiPage.json.page.id;
+    const wikiDetail = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
+    assert.equal(wikiDetail.status, 200, JSON.stringify(wikiDetail.json));
+    assert.deepEqual(wikiDetail.json.page.linked_chat_ids, []);
+    assert.deepEqual(wikiDetail.json.page.linked_chats, []);
+    const wikiExport = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}/export?format=json`, {
+      token: member.token,
+    });
+    assert.equal(wikiExport.status, 200, JSON.stringify(wikiExport.json));
+    assert.deepEqual(wikiExport.json.page.linked_chat_ids, []);
+    assert.equal((await request('DELETE', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, {
+      token: owner.token,
+    })).status, 200);
+
     const oldMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: 'old message to remove' },
     });
