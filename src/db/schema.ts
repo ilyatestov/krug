@@ -427,6 +427,75 @@ export const scheduledMessages = pgTable(
   ]
 );
 
+
+export const organizations = pgTable(
+  'organizations',
+  {
+    id: serial('id').primaryKey(),
+    slug: text('slug').notNull(),
+    name: text('name').notNull(),
+    description: text('description'),
+    ownerId: integer('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    storageQuotaMb: integer('storage_quota_mb').notNull().default(1024),
+    retentionDays: integer('retention_days').notNull().default(365),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('organizations_slug_uidx').on(table.slug),
+    index('organizations_owner_idx').on(table.ownerId),
+    check('organizations_storage_quota_mb_check', sql`${table.storageQuotaMb} BETWEEN 10 AND 102400`),
+    check('organizations_retention_days_check', sql`${table.retentionDays} BETWEEN 0 AND 3650`),
+  ]
+);
+
+export const organizationMembers = pgTable(
+  'organization_members',
+  {
+    organizationId: integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+    role: text('role').notNull().default('member'),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.userId] }),
+    check('organization_members_role_check', sql`${table.role} IN ('owner', 'admin', 'member')`),
+    index('organization_members_user_idx').on(table.userId),
+  ]
+);
+
+export const organizationWorkspaces = pgTable(
+  'organization_workspaces',
+  {
+    organizationId: integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    linkedBy: integer('linked_by').notNull().references(() => users.id),
+    linkedAt: timestamp('linked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.organizationId, table.workspaceId] }),
+    uniqueIndex('organization_workspaces_workspace_uidx').on(table.workspaceId),
+    index('organization_workspaces_org_idx').on(table.organizationId),
+  ]
+);
+
+export const organizationAudit = pgTable(
+  'organization_audit',
+  {
+    id: serial('id').primaryKey(),
+    organizationId: integer('organization_id').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
+    userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+    username: text('username'),
+    action: text('action').notNull(),
+    details: text('details').notNull().default(''),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('organization_audit_org_id_id_idx').on(table.organizationId, table.id),
+    index('organization_audit_user_idx').on(table.userId),
+  ]
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),

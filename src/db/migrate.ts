@@ -298,6 +298,44 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS scheduled_messages_terminal_cleanup_idx ON public.scheduled_messages (updated_at, id) WHERE status IN ('sent', 'failed')"));
     },
   },
+
+  {
+    version: '0013_organizations',
+    description: 'Persist organizations, memberships, workspace links, and tenant audit events',
+    checkExists: async () =>
+      (await tableExists('organizations')) &&
+      (await tableExists('organization_members')) &&
+      (await tableExists('organization_workspaces')) &&
+      (await tableExists('organization_audit')) &&
+      (await indexExists('organizations_slug_uidx')) &&
+      (await indexExists('organization_workspaces_workspace_uidx')) &&
+      (await primaryKeyExists('organization_members')) &&
+      (await primaryKeyExists('organization_workspaces')) &&
+      (await constraintExists('organizations_storage_quota_mb_check', 'organizations')) &&
+      (await constraintExists('organizations_retention_days_check', 'organizations')) &&
+      (await constraintExists('organization_members_role_check', 'organization_members')) &&
+      (await constraintExists('organizations_owner_id_fkey', 'organizations')) &&
+      (await constraintExists('organization_members_organization_id_fkey', 'organization_members')) &&
+      (await constraintExists('organization_members_user_id_fkey', 'organization_members')) &&
+      (await constraintExists('organization_workspaces_organization_id_fkey', 'organization_workspaces')) &&
+      (await constraintExists('organization_workspaces_workspace_id_fkey', 'organization_workspaces')) &&
+      (await constraintExists('organization_workspaces_linked_by_fkey', 'organization_workspaces')) &&
+      (await constraintExists('organization_audit_organization_id_fkey', 'organization_audit')) &&
+      (await constraintExists('organization_audit_user_id_fkey', 'organization_audit')),
+    up: async () => {
+      await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organizations (id serial PRIMARY KEY, slug text NOT NULL, name text NOT NULL, description text, owner_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, storage_quota_mb integer NOT NULL DEFAULT 1024 CHECK (storage_quota_mb BETWEEN 10 AND 102400), retention_days integer NOT NULL DEFAULT 365 CHECK (retention_days BETWEEN 0 AND 3650), created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"));
+      await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organization_members (organization_id integer NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE, user_id integer NOT NULL REFERENCES public.users(id) ON DELETE CASCADE, role text NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')), joined_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (organization_id, user_id))"));
+      await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organization_workspaces (organization_id integer NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE, workspace_id integer NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE, linked_by integer NOT NULL REFERENCES public.users(id), linked_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (organization_id, workspace_id))"));
+      await db.execute(sql.raw("CREATE TABLE IF NOT EXISTS public.organization_audit (id serial PRIMARY KEY, organization_id integer NOT NULL REFERENCES public.organizations(id) ON DELETE CASCADE, user_id integer REFERENCES public.users(id) ON DELETE SET NULL, username text, action text NOT NULL, details text NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now())"));
+      await db.execute(sql.raw("CREATE UNIQUE INDEX IF NOT EXISTS organizations_slug_uidx ON public.organizations (slug)"));
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organizations_owner_idx ON public.organizations (owner_id)"));
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organization_members_user_idx ON public.organization_members (user_id)"));
+      await db.execute(sql.raw("CREATE UNIQUE INDEX IF NOT EXISTS organization_workspaces_workspace_uidx ON public.organization_workspaces (workspace_id)"));
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organization_workspaces_org_idx ON public.organization_workspaces (organization_id)"));
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organization_audit_org_id_id_idx ON public.organization_audit (organization_id, id)"));
+      await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organization_audit_user_idx ON public.organization_audit (user_id)"));
+    },
+  },
 ];
 
 let migrationsApplied = false;
