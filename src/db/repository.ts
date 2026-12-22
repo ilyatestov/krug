@@ -78,6 +78,11 @@ export {
 };
 export {
   deletePushSubscriptionInDb,
+  hasActiveUserAvatarFileFromDb,
+  isChatMemberOrAdminFromDb,
+  isSystemAdminFromDb,
+  listChatIdsReferencingFileFromDb,
+  listChatIdsWithAvatarFileFromDb,
   loadPushSubscriptionsFromDb,
   queryAuditLogFromDb,
   queryChatMessagesFromDb,
