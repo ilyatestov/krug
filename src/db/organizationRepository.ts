@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { db as memDb, setMessageDeletedFlag } from '../store.ts';
 import { isDatabaseConfigured, pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
@@ -557,9 +558,16 @@ export async function applyOrganizationRetentionInPostgres(input: {
            ) AS pinned(message_id)
            WHERE pinned.message_id ~ '^[0-9]+$' AND pinned.message_id::bigint = m.id
          )
-       RETURNING m.id`,
+       RETURNING m.id, m.chat_id`,
       [cutoff, input.actorUserId, input.organizationId]
     );
+    for (const row of removed.rows) {
+      const message = memDb.messages.get(Number(row.id));
+      if (message) {
+        setMessageDeletedFlag(message, 1);
+        message.deleted_by = input.actorUserId;
+      }
+    }
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_retention_applied',
       `days=${retentionDays} removed_messages=${removed.rowCount || 0}`, input.now);
     return { removedMessages: removed.rowCount || 0, retentionDays };
