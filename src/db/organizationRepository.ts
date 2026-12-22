@@ -138,19 +138,30 @@ async function appendAudit(
   );
 }
 
-async function requireOrgAdmin(client: PoolClient, organizationId: number, actorUserId: number, isSystemAdmin: boolean): Promise<void> {
+async function requireOrgAdmin(
+  client: PoolClient,
+  organizationId: number,
+  actorUserId: number,
+  organizationLock: 'share' | 'update' = 'share'
+): Promise<boolean> {
+  const actor = await client.query(
+    'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+    [actorUserId]
+  );
+  const isSystemAdmin = actor.rows[0]?.role === 'admin' && Number(actor.rows[0]?.is_active) === 1;
   const organization = await client.query(
-    'SELECT 1 FROM public.organizations WHERE id = $1 FOR SHARE',
+    `SELECT 1 FROM public.organizations WHERE id = $1 FOR ${organizationLock === 'update' ? 'UPDATE' : 'SHARE'}`,
     [organizationId]
   );
   if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
-  if (isSystemAdmin) return;
+  if (isSystemAdmin) return true;
   const result = await client.query(
     `SELECT 1 FROM public.organization_members
      WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin') LIMIT 1 FOR UPDATE`,
     [organizationId, actorUserId]
   );
   if (result.rowCount !== 1) throw new OrganizationRepositoryActionError('Требуются права владельца или администратора организации', 403);
+  return false;
 }
 
 export function isPostgresOrganizationPersistenceActive(): boolean {
@@ -236,7 +247,7 @@ export async function addOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId);
     const target = await client.query('SELECT username FROM public.users WHERE id = $1 AND is_active = 1 LIMIT 1', [input.userId]);
     if (target.rowCount !== 1) return false;
     await client.query(
@@ -256,13 +267,20 @@ export async function removeOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<OrganizationRole | null> {
   return transaction(async (client) => {
-    const organization = await client.query(
-      'SELECT 1 FROM public.organizations WHERE id = $1 FOR SHARE',
-      [input.organizationId]
-    );
-    if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
     if (input.userId !== input.actorUserId) {
-      await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+      await requireOrgAdmin(client, input.organizationId, input.actorUserId);
+    } else {
+      const actor = await client.query(
+        'SELECT id FROM public.users WHERE id = $1 FOR SHARE',
+        [input.actorUserId]
+      );
+      const organization = await client.query(
+        'SELECT id FROM public.organizations WHERE id = $1 FOR SHARE',
+        [input.organizationId]
+      );
+      if (!actor.rows[0] || !organization.rows[0]) {
+        throw new OrganizationRepositoryActionError('Организация не найдена', 404);
+      }
     }
     const existing = await client.query(
       'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR UPDATE',
@@ -288,10 +306,10 @@ export async function linkWorkspaceToOrganizationInPostgres(input: {
   organizationId: number; workspaceId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<'linked' | 'already_linked'> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    const isSystemAdmin = await requireOrgAdmin(client, input.organizationId, input.actorUserId);
     const workspace = await client.query('SELECT 1 FROM public.workspaces WHERE id = $1 FOR SHARE', [input.workspaceId]);
     if (workspace.rowCount !== 1) throw new OrganizationRepositoryActionError('Рабочее пространство не найдено', 404);
-    if (!input.isSystemAdmin) {
+    if (!isSystemAdmin) {
       const membership = await client.query(
         'SELECT 1 FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 LIMIT 1 FOR UPDATE',
         [input.workspaceId, input.actorUserId]
@@ -325,7 +343,7 @@ export async function unlinkWorkspaceFromOrganizationInPostgres(input: {
   organizationId: number; workspaceId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId);
     const result = await client.query(
       'DELETE FROM public.organization_workspaces WHERE organization_id = $1 AND workspace_id = $2 RETURNING workspace_id',
       [input.organizationId, input.workspaceId]
@@ -487,12 +505,7 @@ export async function updateOrganizationInPostgres(input: {
   name?: string; description?: string | null; storageQuotaMb?: number; retentionDays?: number; now: string;
 }): Promise<OrganizationRow | null> {
   return transaction(async (client) => {
-    const current = await client.query(
-      `SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE`,
-      [input.organizationId]
-    );
-    if (!current.rows[0]) return null;
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId, 'update');
     const updated = await client.query(
       `UPDATE public.organizations SET
          name = COALESCE($2, name),
@@ -515,12 +528,17 @@ export async function deleteOrganizationInPostgres(input: {
   organizationId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
+    const actor = await client.query(
+      'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+      [input.actorUserId]
+    );
+    const isSystemAdmin = actor.rows[0]?.role === 'admin' && Number(actor.rows[0]?.is_active) === 1;
     const organization = await client.query(
       'SELECT id FROM public.organizations WHERE id = $1 FOR UPDATE',
       [input.organizationId]
     );
     if (!organization.rows[0]) return false;
-    if (!input.isSystemAdmin) {
+    if (!isSystemAdmin) {
       const owner = await client.query(
         "SELECT 1 FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 AND role = 'owner' FOR UPDATE",
         [input.organizationId, input.actorUserId]
@@ -538,12 +556,11 @@ export async function applyOrganizationRetentionInPostgres(input: {
   organizationId: number; actorUserId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<{ removedMessages: number; retentionDays: number }> {
   return transaction(async (client) => {
+    await requireOrgAdmin(client, input.organizationId, input.actorUserId, 'update');
     const organization = await client.query(
-      'SELECT retention_days FROM public.organizations WHERE id = $1 FOR UPDATE',
+      'SELECT retention_days FROM public.organizations WHERE id = $1',
       [input.organizationId]
     );
-    if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
-    await requireOrgAdmin(client, input.organizationId, input.actorUserId, input.isSystemAdmin === true);
     const retentionDays = Number(organization.rows[0].retention_days);
     if (retentionDays <= 0) return { removedMessages: 0, retentionDays: 0 };
     const cutoff = new Date(Date.parse(input.now) - retentionDays * 86_400_000).toISOString();
@@ -599,16 +616,16 @@ export async function getOrganizationViewerDataFromPostgres(
   viewerId: number
 ): Promise<OrganizationViewerData | null> {
   return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [viewerId]
+    );
     const organization = await client.query(
       `SELECT id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at
        FROM public.organizations WHERE id = $1 FOR SHARE`,
       [organizationId]
     );
     if (!organization.rows[0]) return null;
-    const user = await client.query(
-      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
-      [viewerId]
-    );
     const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
     const membership = await client.query(
       'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR SHARE',
@@ -668,15 +685,15 @@ export async function listOrganizationAuditForViewerFromPostgres(input: {
   organizationId: number; viewerId: number; limit?: number;
 }): Promise<OrganizationAuditRow[]> {
   return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [input.viewerId]
+    );
     const organization = await client.query(
       'SELECT 1 FROM public.organizations WHERE id = $1 FOR SHARE',
       [input.organizationId]
     );
     if (!organization.rows[0]) throw new OrganizationRepositoryActionError('Организация не найдена', 404);
-    const user = await client.query(
-      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
-      [input.viewerId]
-    );
     const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
     if (!isSystemAdmin) {
       const membership = await client.query(
