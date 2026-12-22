@@ -336,6 +336,15 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw("CREATE INDEX IF NOT EXISTS organization_audit_user_idx ON public.organization_audit (user_id)"));
     },
   },
+
+  {
+    version: '0014_file_quota_user_idx',
+    description: 'Index file uploader lookups used by transactional storage quota checks',
+    checkExists: () => indexExists('files_uploader_idx'),
+    up: async () => {
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS files_uploader_idx ON public.files (uploader_id)'));
+    },
+  },
 ];
 
 let migrationsApplied = false;
