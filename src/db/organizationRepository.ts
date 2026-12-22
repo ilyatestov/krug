@@ -259,7 +259,8 @@ export async function removeOrganizationMemberInPostgres(input: {
     );
     if (!existing.rows[0]) return null;
     const role = existing.rows[0].role as OrganizationRole;
-    if (role === 'owner' && input.isSystemAdmin !== true) {
+    // Ownership transfer is a separate operation; never leave owner_id without an owner membership.
+    if (role === 'owner') {
       throw new OrganizationRepositoryActionError('Владельца нельзя удалить из организации', 400);
     }
     await client.query(
