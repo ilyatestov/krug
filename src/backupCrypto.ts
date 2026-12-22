@@ -19,6 +19,7 @@ import {
   type WorkspaceMemberRecord,
   type WorkspaceRecord,
 } from './store.ts';
+import type { OrganizationSnapshot } from './db/organizationRepository.ts';
 
 export const MAX_SNAPSHOTS = 10;
 export const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
@@ -83,6 +84,7 @@ export interface StoreSnapshot {
   workspaces?: Array<[number, ReturnType<typeof db.workspaces.get>]>;
   workspaceMembers?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceMembers.get>> extends Map<number, infer M> ? M : never>]>;
   workspaceChats?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceChats.get>> extends Map<number, infer C> ? C : never>]>;
+  organizations?: OrganizationSnapshot;
   auditLog: typeof db.auditLog;
   seq: typeof db.seq;
 }
@@ -94,6 +96,7 @@ export interface SnapshotPersistenceOverrides {
   workspaces?: Array<[number, WorkspaceRecord]>;
   workspaceMembers?: Array<[number, WorkspaceMemberRecord[]]>;
   workspaceChats?: Array<[number, WorkspaceChatRecord[]]>;
+  organizations?: OrganizationSnapshot;
   workspaceSeq?: number;
   taskSeq?: number;
 }
@@ -245,6 +248,7 @@ export function sealSnapshotComponents(
       wsId,
       Array.from(map.values()),
     ]),
+    ...(overrides.organizations ? { organizations: overrides.organizations } : {}),
     auditLog: [...db.auditLog],
     seq: {
       ...db.seq,

@@ -8,7 +8,7 @@ KRUG — модульный монолит на Express 5 и TypeScript с от�
 |---|---|
 | `server.ts` | Сборка Express-приложения, middleware, маршруты, HTTP/WS и graceful shutdown |
 | `src/` | Серверные маршруты, бизнес-логика, безопасность, интеграции и persistence |
-| `src/db/` | Drizzle-схема (22 таблицы), подключение PostgreSQL, миграции, репозитории и транзакционное восстановление |
+| `src/db/` | Drizzle-схема (27 таблиц), подключение PostgreSQL, миграции `0001`–`0013`, репозитории и транзакционное восстановление |
 | `frontend/` | PWA: HTML, CSS, ES2022-модули, иконки, Service Worker и manifest |
 | `android/` | Android WebView-клиент, ресурсы и Gradle-конфигурация |
 | `tests/` | Node.js unit/integration/PostgreSQL/security/performance и Playwright E2E |
@@ -30,6 +30,7 @@ KRUG — модульный монолит на Express 5 и TypeScript с от�
 | Realtime и звонки | `src/ws.ts`, `src/calls.ts`, `src/redis.ts` |
 | Файлы и резервное копирование | `src/files.ts`, `src/storage.ts`, `src/cryptoKeys.ts`, `src/backup.ts`, `src/store.ts` |
 | База данных (PostgreSQL) | `src/db/index.ts`, `src/db/schema.ts`, `src/db/migrate.ts`, `src/db/repository.ts`, `src/db/taskRepository.ts`, `src/db/workspaceRepository.ts`, `src/db/scheduledRepository.ts`, `src/db/backupRestore.ts`, `src/db/drizzle.config.ts` |
+| Организации | `src/organizationPostgresRoutes.ts`, `src/organizations.ts`, `src/db/organizationRepository.ts` — PostgreSQL API при включённой БД; автономный in-memory fallback без PostgreSQL |
 | Интеграции и уведомления | `src/oauth.ts`, `src/push.ts`, `src/mailer.ts`, `src/webhooks.ts`, `src/lib/` |
 | Служебные функции | `src/cache.ts`, `src/logging.ts`, `src/linkPreview.ts`, `src/graphql.ts` |
 

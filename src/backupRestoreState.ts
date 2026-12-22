@@ -12,6 +12,9 @@ import { markDbHydrated } from './db/repository.ts';
 import { isPostgresScheduledPersistenceActive } from './db/scheduledRepository.ts';
 import { isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
+import { isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
+import { restoreOrganizationsSnapshotToMemory } from './organizations.ts';
+import type { OrganizationSnapshot } from './db/organizationRepository.ts';
 import {
   db,
   rebuildIndexes,
@@ -37,12 +40,142 @@ export function isPostgresBackupRestoreActive(): boolean {
     hasCustomBackupRestoreClientFactory() ||
     isPostgresScheduledPersistenceActive() ||
     isPostgresTaskPersistenceActive() ||
+    isPostgresOrganizationPersistenceActive() ||
     isPostgresWorkspacePersistenceActive()
   );
 }
 
 export function isPostgresBackupRestoreUnsupported(): boolean {
   return false;
+}
+
+function prepareOrganizationSnapshot(
+  raw: unknown,
+  userIds: Set<number>,
+  workspaceIds: Set<number>
+): OrganizationSnapshot {
+  if (raw === undefined) {
+    return { organizations: [], members: [], workspaces: [], audit: [] };
+  }
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Некорректный раздел организаций в резервной копии');
+  }
+  const candidate = raw as Partial<OrganizationSnapshot>;
+  if (
+    !Array.isArray(candidate.organizations) ||
+    !Array.isArray(candidate.members) ||
+    !Array.isArray(candidate.workspaces) ||
+    !Array.isArray(candidate.audit)
+  ) {
+    throw new Error('Некорректная структура организаций в резервной копии');
+  }
+
+  const organizations: OrganizationSnapshot['organizations'] = [];
+  const validOrganizationIds = new Set<number>();
+  const seenSlugs = new Set<string>();
+  const seenOrganizationIds = new Set<number>();
+  for (const organization of candidate.organizations) {
+    if (
+      !organization || !Number.isSafeInteger(organization.id) || organization.id <= 0 ||
+      typeof organization.slug !== 'string' || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(organization.slug) ||
+      typeof organization.name !== 'string' || !organization.name.trim() ||
+      !Number.isSafeInteger(organization.owner_id) || !userIds.has(organization.owner_id) ||
+      !Number.isSafeInteger(organization.storage_quota_mb) ||
+      organization.storage_quota_mb < 10 || organization.storage_quota_mb > 102_400 ||
+      !Number.isSafeInteger(organization.retention_days) ||
+      organization.retention_days < 0 || organization.retention_days > 3650 ||
+      seenSlugs.has(organization.slug) || seenOrganizationIds.has(organization.id)
+    ) continue;
+    seenSlugs.add(organization.slug);
+    seenOrganizationIds.add(organization.id);
+    validOrganizationIds.add(organization.id);
+    organizations.push({
+      ...organization,
+      name: String(organization.name).slice(0, 80),
+      description: typeof organization.description === 'string' ? organization.description.slice(0, 280) : null,
+      created_at: String(organization.created_at || ''),
+      updated_at: String(organization.updated_at || ''),
+    });
+  }
+
+  const members: OrganizationSnapshot['members'] = [];
+  const memberKeys = new Set<string>();
+  for (const member of candidate.members) {
+    if (
+      !member || !Number.isSafeInteger(member.organization_id) || !validOrganizationIds.has(member.organization_id) ||
+      !Number.isSafeInteger(member.user_id) || !userIds.has(member.user_id) ||
+      !['owner', 'admin', 'member'].includes(member.role)
+    ) continue;
+    const organization = organizations.find((item) => item.id === member.organization_id)!;
+    const key = `${member.organization_id}:${member.user_id}`;
+    if (memberKeys.has(key)) continue;
+    memberKeys.add(key);
+    members.push({
+      ...member,
+      role: member.user_id === organization.owner_id ? 'owner' : member.role === 'owner' ? 'member' : member.role,
+      joined_at: String(member.joined_at || organization.created_at),
+    });
+  }
+  for (const organization of organizations) {
+    const key = `${organization.id}:${organization.owner_id}`;
+    if (memberKeys.has(key)) continue;
+    memberKeys.add(key);
+    members.push({
+      organization_id: organization.id,
+      user_id: organization.owner_id,
+      role: 'owner',
+      joined_at: organization.created_at,
+    });
+  }
+
+  const linkedWorkspaceIds = new Set<number>();
+  const workspaces: OrganizationSnapshot['workspaces'] = [];
+  for (const link of candidate.workspaces) {
+    if (
+      !link || !Number.isSafeInteger(link.organization_id) || !validOrganizationIds.has(link.organization_id) ||
+      !Number.isSafeInteger(link.workspace_id) || !workspaceIds.has(link.workspace_id) || link.workspace_id <= 0 ||
+      linkedWorkspaceIds.has(link.workspace_id)
+    ) continue;
+    const organization = organizations.find((item) => item.id === link.organization_id)!;
+    linkedWorkspaceIds.add(link.workspace_id);
+    workspaces.push({
+      ...link,
+      linked_by: userIds.has(link.linked_by) ? link.linked_by : organization.owner_id,
+      linked_at: String(link.linked_at || organization.created_at),
+    });
+  }
+
+  const auditByOrganization = new Map<number, OrganizationSnapshot['audit']>();
+  const auditIds = new Set<number>();
+  for (const entry of candidate.audit) {
+    if (
+      !entry || !Number.isSafeInteger(entry.organization_id) || !validOrganizationIds.has(entry.organization_id) ||
+      !Number.isSafeInteger(entry.id) || entry.id <= 0 || auditIds.has(entry.id) ||
+      typeof entry.action !== 'string' || !entry.action.trim()
+    ) continue;
+    auditIds.add(entry.id);
+    let entries = auditByOrganization.get(entry.organization_id);
+    if (!entries) {
+      entries = [];
+      auditByOrganization.set(entry.organization_id, entries);
+    }
+    entries.push({
+      ...entry,
+      user_id: entry.user_id !== null && userIds.has(entry.user_id) ? entry.user_id : null,
+      username: typeof entry.username === 'string' ? entry.username : null,
+      action: String(entry.action),
+      details: String(entry.details || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 300),
+      created_at: String(entry.created_at || ''),
+    });
+  }
+  const audit: OrganizationSnapshot['audit'] = [];
+  for (const entries of auditByOrganization.values()) {
+    entries.sort((a, b) => a.id - b.id);
+    audit.push(...entries.slice(-1000));
+  }
+  audit.sort((a, b) => a.id - b.id);
+
+  return { organizations, members, workspaces, audit };
 }
 
 export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
@@ -273,6 +406,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     }
   }
 
+  const organizations = prepareOrganizationSnapshot(snap.organizations, userIds, new Set(workspaces.map((workspace) => workspace.id)));
   const auditLog = Array.isArray(snap.auditLog) ? snap.auditLog.map((a) => ({ ...a })) : [];
   const seq = {
     user: Number(snap.seq.user || 0),
@@ -314,6 +448,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     workspaces,
     workspaceMembers,
     workspaceChats,
+    organizations,
     auditLog,
     seq,
   };
@@ -391,6 +526,7 @@ function applyPreparedSnapshotToMemDb(prepared: PreparedSnapshotState): {
     map.set(wc.chat_id, { ...wc });
   }
   db.auditLog.push(...prepared.auditLog.map((a) => ({ ...a })));
+  restoreOrganizationsSnapshotToMemory(prepared.organizations);
   db.seq = { ...prepared.seq };
   rebuildIndexes();
 
@@ -406,6 +542,9 @@ export function restoreStoreSnapshot(raw: unknown): {
   restored_chats: number;
   restored_messages: number;
 } {
+  if (isPostgresBackupRestoreActive()) {
+    throw new Error('Для PostgreSQL используйте асинхронное восстановление резервной копии');
+  }
   const prepared = prepareSnapshotForRestore(raw);
   for (const fileId of prepared.externalStorageFileIds) {
     const file = prepared.files.find((item) => item.id === fileId);

@@ -1,6 +1,7 @@
 import { pool } from './index.ts';
 import { runPendingMigrations } from './migrate.ts';
 import { DatabasePersistenceError } from './repository.ts';
+import type { OrganizationSnapshot } from './organizationRepository.ts';
 import type {
   AuditLogRecord,
   ChatMemberRecord,
@@ -65,6 +66,7 @@ export interface PreparedSnapshotState {
   workspaces: WorkspaceRecord[];
   workspaceMembers: WorkspaceMemberRecord[];
   workspaceChats: WorkspaceChatRecord[];
+  organizations: OrganizationSnapshot;
   auditLog: AuditLogRecord[];
   seq: SnapshotSeqState;
 }
@@ -96,6 +98,10 @@ const VALID_WORKSPACE_ROLES = new Set(['owner', 'admin', 'member']);
 const VALID_SCHEDULED_STATUSES = new Set(['pending', 'processing', 'sent', 'failed']);
 
 const TRUNCATE_RESTORE_SQL = `TRUNCATE TABLE
+  public.organization_audit,
+  public.organization_workspaces,
+  public.organization_members,
+  public.organizations,
   public.workspace_chats,
   public.workspace_members,
   public.workspaces,
@@ -141,6 +147,8 @@ const SERIAL_SEQUENCE_TABLES: ReadonlyArray<{ table: string; seqKey?: keyof Snap
   { table: 'scheduled_messages', seqKey: 'scheduledMessage' },
   { table: 'chat_tasks', seqKey: 'task' },
   { table: 'workspaces', seqKey: 'workspace' },
+  { table: 'organizations' },
+  { table: 'organization_audit' },
 ];
 
 function serializePinnedIds(chat: ChatRecord): string | null {
@@ -703,6 +711,121 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
         `INSERT INTO public.workspace_chats (workspace_id, chat_id, added_by, added_at)
          VALUES ($1, $2, $3, $4)`,
         [wc.workspace_id, wc.chat_id, wc.added_by, toTimestamp(wc.added_at, fallbackNow)]
+      );
+    }
+
+    const validOrganizationIds = new Set<number>();
+    const organizationById = new Map<number, OrganizationSnapshot['organizations'][number]>();
+    const seenOrganizationSlugs = new Set<string>();
+    for (const organization of state.organizations.organizations) {
+      if (
+        !Number.isInteger(organization.id) || organization.id <= 0 ||
+        !organization.slug || !/^[a-z0-9][a-z0-9_-]{1,31}$/.test(organization.slug) ||
+        !organization.name || !validUserIds.has(organization.owner_id) ||
+        !Number.isInteger(organization.storage_quota_mb) ||
+        organization.storage_quota_mb < 10 || organization.storage_quota_mb > 102_400 ||
+        !Number.isInteger(organization.retention_days) ||
+        organization.retention_days < 0 || organization.retention_days > 3650 ||
+        seenOrganizationSlugs.has(organization.slug)
+      ) {
+        continue;
+      }
+      seenOrganizationSlugs.add(organization.slug);
+      validOrganizationIds.add(organization.id);
+      organizationById.set(organization.id, organization);
+      await client.query(
+        `INSERT INTO public.organizations (
+          id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [
+          organization.id, organization.slug, organization.name, organization.description ?? null,
+          organization.owner_id, organization.storage_quota_mb, organization.retention_days,
+          toTimestamp(organization.created_at, fallbackNow), toTimestamp(organization.updated_at, fallbackNow),
+        ]
+      );
+    }
+
+    const seenOrganizationMembers = new Set<string>();
+    for (const organization of organizationById.values()) {
+      const ownerMember = state.organizations.members.find(
+        (member) => member.organization_id === organization.id && member.user_id === organization.owner_id
+      );
+      await client.query(
+        `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
+         VALUES ($1, $2, 'owner', $3)`,
+        [organization.id, organization.owner_id, toTimestamp(ownerMember?.joined_at || organization.created_at, fallbackNow)]
+      );
+      seenOrganizationMembers.add(`${organization.id}:${organization.owner_id}`);
+    }
+    for (const member of state.organizations.members) {
+      const key = `${member.organization_id}:${member.user_id}`;
+      const organization = organizationById.get(member.organization_id);
+      if (
+        !organization ||
+        !validUserIds.has(member.user_id) ||
+        member.user_id === organization.owner_id ||
+        !['owner', 'admin', 'member'].includes(member.role) ||
+        seenOrganizationMembers.has(key)
+      ) {
+        continue;
+      }
+      seenOrganizationMembers.add(key);
+      await client.query(
+        `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
+         VALUES ($1, $2, $3, $4)`,
+        [
+          member.organization_id, member.user_id,
+          member.role === 'owner' ? 'member' : member.role,
+          toTimestamp(member.joined_at, fallbackNow),
+        ]
+      );
+    }
+
+    const seenOrganizationWorkspaceIds = new Set<number>();
+    for (const link of state.organizations.workspaces) {
+      const organization = organizationById.get(link.organization_id);
+      if (
+        !organization ||
+        !validWorkspaceIds.has(link.workspace_id) ||
+        seenOrganizationWorkspaceIds.has(link.workspace_id)
+      ) {
+        continue;
+      }
+      const linkedBy = validUserIds.has(link.linked_by) ? link.linked_by : organization.owner_id;
+      seenOrganizationWorkspaceIds.add(link.workspace_id);
+      await client.query(
+        `INSERT INTO public.organization_workspaces (organization_id, workspace_id, linked_by, linked_at)
+         VALUES ($1, $2, $3, $4)`,
+        [
+          link.organization_id, link.workspace_id, linkedBy,
+          toTimestamp(link.linked_at, fallbackNow),
+        ]
+      );
+    }
+
+    const seenOrganizationAuditIds = new Set<number>();
+    const organizationAuditCounts = new Map<number, number>();
+    for (const entry of state.organizations.audit) {
+      if (
+        !validOrganizationIds.has(entry.organization_id) ||
+        !Number.isInteger(entry.id) || entry.id <= 0 ||
+        seenOrganizationAuditIds.has(entry.id)
+      ) {
+        continue;
+      }
+      const count = organizationAuditCounts.get(entry.organization_id) || 0;
+      if (count >= 1000) continue;
+      seenOrganizationAuditIds.add(entry.id);
+      organizationAuditCounts.set(entry.organization_id, count + 1);
+      const auditUserId = entry.user_id !== null && validUserIds.has(entry.user_id) ? entry.user_id : null;
+      await client.query(
+        `INSERT INTO public.organization_audit (
+          id, organization_id, user_id, username, action, details, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          entry.id, entry.organization_id, auditUserId, entry.username ?? null,
+          entry.action, entry.details || '', toTimestamp(entry.created_at, fallbackNow),
+        ]
       );
     }
 

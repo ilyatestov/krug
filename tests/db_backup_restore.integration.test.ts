@@ -19,6 +19,14 @@ import {
   getWorkspaceRoleFromPostgres,
   linkChatToWorkspaceInPostgres,
 } from '../src/db/workspaceRepository.ts';
+import {
+  createOrganizationInPostgres,
+  getOrganizationFromPostgres,
+  getOrganizationRoleFromPostgres,
+  getOrganizationWorkspacesFromPostgres,
+  linkWorkspaceToOrganizationInPostgres,
+  listOrganizationAuditFromPostgres,
+} from '../src/db/organizationRepository.ts';
 import { encryptBuffer } from '../src/fileService.ts';
 import { clearMemoryObjects, putEncryptedObject } from '../src/storage.ts';
 import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
@@ -101,6 +109,18 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       now,
     });
     await linkChatToWorkspaceInPostgres({ workspaceId: wsId, chatId, userId, now });
+    const organization = await createOrganizationInPostgres({
+      slug: `backup-org-${suffix}`,
+      name: 'Backup Organization',
+      description: 'Organization snapshot',
+      ownerId: userId,
+      storageQuotaMb: 128,
+      retentionDays: 45,
+      now,
+    });
+    await linkWorkspaceToOrganizationInPostgres({
+      organizationId: organization.id, workspaceId: wsId, actorUserId: userId, now,
+    });
 
     // Build snapshot mirroring the live PG user/chat plus DB-backed tasks/workspaces
     resetStore();
@@ -153,6 +173,22 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
 
     const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
+    assert.equal(snapshot.organizations?.organizations.some((item) => item.id === organization.id), true);
+    assert.equal(snapshot.organizations?.members.some((item) =>
+      item.organization_id === organization.id && item.user_id === userId && item.role === 'owner'), true);
+    assert.equal(snapshot.organizations?.workspaces.some((item) =>
+      item.organization_id === organization.id && item.workspace_id === wsId), true);
+    const extraOrganization = await createOrganizationInPostgres({
+      slug: `post-snapshot-${suffix}`,
+      name: 'Post Snapshot Organization',
+      description: null,
+      ownerId: userId,
+      storageQuotaMb: 64,
+      retentionDays: 0,
+      now,
+    });
+    const extraOrganizationAudit = await listOrganizationAuditFromPostgres(extraOrganization.id, 10);
+    const extraOrganizationAuditId = Math.max(...extraOrganizationAudit.map((entry) => entry.id));
 
     // Include a valid encrypted external object and verify restore checks its contents, not just existence.
     process.env['KRUG_STORAGE_DRIVER'] = 'memory';
@@ -215,6 +251,18 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     assert.equal(restoredScheduled.rows[0]?.claim_token, null);
     assert.equal(restoredScheduled.rows[0]?.lease_until, null);
     assert.equal(Number(restoredScheduled.rows[0]?.attempts), 3);
+
+    const restoredOrganization = await getOrganizationFromPostgres(organization.id);
+    assert.equal(restoredOrganization?.slug, organization.slug);
+    assert.equal(await getOrganizationRoleFromPostgres(organization.id, userId), 'owner');
+    assert.deepEqual(
+      (await getOrganizationWorkspacesFromPostgres(organization.id)).map((workspace) => workspace.id),
+      [wsId]
+    );
+    const restoredOrganizationAudit = await listOrganizationAuditFromPostgres(organization.id, 20);
+    assert.ok(restoredOrganizationAudit.some((entry) => entry.action === 'org_created'));
+    assert.ok(restoredOrganizationAudit.some((entry) => entry.action === 'org_workspace_linked'));
+    assert.equal(await getOrganizationFromPostgres(extraOrganization.id), null);
 
     // Simulate process restart / second instance clearing local memory
     resetStore();
@@ -290,6 +338,8 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
 
     const workspaceAfterRollback = await getWorkspaceDetailFromPostgres(wsId, userId);
     assert.equal(workspaceAfterRollback?.name, 'Snapshot Workspace');
+    assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);
+    assert.equal(await getOrganizationFromPostgres(extraOrganization.id), null);
 
     // The failed restore must not lower the sequence and cause a duplicate ID.
     const nextTask = await createChatTaskInPostgres({
@@ -301,5 +351,18 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       now,
     });
     assert.ok(nextTask.id > postRestoreTask.id);
+
+    const nextOrganization = await createOrganizationInPostgres({
+      slug: `after-restore-${suffix}`,
+      name: 'After Restore Organization',
+      description: null,
+      ownerId: userId,
+      storageQuotaMb: 32,
+      retentionDays: 0,
+      now,
+    });
+    assert.ok(nextOrganization.id > extraOrganization.id);
+    const nextOrganizationAudit = await listOrganizationAuditFromPostgres(nextOrganization.id, 10);
+    assert.ok(Math.max(...nextOrganizationAudit.map((entry) => entry.id)) > extraOrganizationAuditId);
   });
 });

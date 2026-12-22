@@ -15,7 +15,9 @@ import {
 } from './db/scheduledRepository.ts';
 import { exportChatTasksSnapshotFromPostgres, isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { exportWorkspacesSnapshotFromPostgres, isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
+import { exportOrganizationsSnapshotFromPostgres, isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
 import { db } from './store.ts';
+import { exportOrganizationsSnapshotFromMemory } from './organizations.ts';
 import { isDbPersistenceActive } from './db/repository.ts';
 import {
   AUTO_BACKUP_FILENAME,
@@ -76,6 +78,9 @@ export type {
 };
 
 export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnapshot {
+  if (isDbPersistenceActive()) {
+    throw new Error('Для резервного копирования PostgreSQL используйте асинхронный экспорт');
+  }
   const includeExternalFileData = options?.includeExternalFileData !== false;
   const files: Array<[number, SerializedFileRecord]> = [];
 
@@ -121,7 +126,7 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
     ]);
   }
 
-  return sealSnapshotComponents(files);
+  return sealSnapshotComponents(files, { organizations: exportOrganizationsSnapshotFromMemory() });
 }
 
 export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
@@ -171,6 +176,11 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
   }
 
   const overrides: SnapshotPersistenceOverrides = {};
+  if (isPostgresOrganizationPersistenceActive()) {
+    overrides.organizations = await exportOrganizationsSnapshotFromPostgres();
+  } else {
+    overrides.organizations = exportOrganizationsSnapshotFromMemory();
+  }
   if (isPostgresScheduledPersistenceActive()) {
     overrides.scheduledMessages = await exportScheduledMessagesSnapshotFromPostgres();
     overrides.scheduledMessageSeq = overrides.scheduledMessages.reduce(
