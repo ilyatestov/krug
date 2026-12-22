@@ -426,13 +426,13 @@ export async function listOrganizationAuditFromPostgres(organizationId: number, 
 }
 
 export async function exportOrganizationsSnapshotFromPostgres(): Promise<OrganizationSnapshot> {
-  await ensureReady();
-  try {
+  return transaction(async (client) => {
+    await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
     const [organizations, members, workspaces, audit] = await Promise.all([
-      pool.query('SELECT id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at FROM public.organizations ORDER BY id'),
-      pool.query('SELECT organization_id, user_id, role, joined_at FROM public.organization_members ORDER BY organization_id, user_id'),
-      pool.query('SELECT organization_id, workspace_id, linked_by, linked_at FROM public.organization_workspaces ORDER BY organization_id, workspace_id'),
-      pool.query('SELECT id, organization_id, user_id, username, action, details, created_at FROM public.organization_audit ORDER BY id'),
+      client.query('SELECT id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at FROM public.organizations ORDER BY id'),
+      client.query('SELECT organization_id, user_id, role, joined_at FROM public.organization_members ORDER BY organization_id, user_id'),
+      client.query('SELECT organization_id, workspace_id, linked_by, linked_at FROM public.organization_workspaces ORDER BY organization_id, workspace_id'),
+      client.query('SELECT id, organization_id, user_id, username, action, details, created_at FROM public.organization_audit ORDER BY id'),
     ]);
     return {
       organizations: organizations.rows.map(normalizeOrganization),
@@ -448,9 +448,7 @@ export async function exportOrganizationsSnapshotFromPostgres(): Promise<Organiz
         action: String(row.action), details: String(row.details), created_at: toIso(row.created_at),
       })),
     };
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
 
