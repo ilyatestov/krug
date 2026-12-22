@@ -215,6 +215,37 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(memberUploadedFile.status, 200, JSON.stringify(memberUploadedFile.json));
     fileIdsToCleanup.push(memberUploadedFile.json.id);
 
+    // A standalone upload can later be attached to a message; that association
+    // must switch authorization from uploader ownership to live chat membership.
+    const memberMessageFile = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-message-attachment.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('message attachment ACL').toString('base64'),
+      },
+    });
+    assert.equal(memberMessageFile.status, 200, JSON.stringify(memberMessageFile.json));
+    fileIdsToCleanup.push(memberMessageFile.json.id);
+    const attachedMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: member.token,
+      body: { body: 'member file attachment', file_id: memberMessageFile.json.id },
+    });
+    assert.equal(attachedMessage.status, 200, JSON.stringify(attachedMessage.json));
+
+    // Chat avatar references must also be protected by current membership.
+    const memberChatAvatar = await request('POST', '/files/upload', {
+      token: member.token,
+      body: {
+        filename: 'member-chat-avatar.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('chat avatar ACL').toString('base64'),
+      },
+    });
+    assert.equal(memberChatAvatar.status, 200, JSON.stringify(memberChatAvatar.json));
+    fileIdsToCleanup.push(memberChatAvatar.json.id);
+    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [`/files/${memberChatAvatar.json.id}`, chatId]);
+
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
@@ -235,6 +266,8 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
     // The uploader is also a former member now: ownership must not bypass chat ACL.
     assert.equal((await request('GET', `/files/${memberUploadedFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files/${memberMessageFile.json.id}`, { token: member.token })).status, 403);
+    assert.equal((await request('GET', `/files/${memberChatAvatar.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
     const revokedUpload = await request('POST', '/files/upload', {
