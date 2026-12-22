@@ -103,6 +103,13 @@ export interface DbTxContext {
   syncReaction(messageId: number, userId: number, emoji: string, added: boolean): Promise<void>;
   upsertPoll(poll: PollRecord): Promise<void>;
   replacePollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): Promise<void>;
+  insertFileWithinQuota?(
+    file: FileRecord,
+    storageKey: string | null,
+    userQuotaBytes: number,
+    chatQuotaBytes: number,
+    now: Date
+  ): Promise<'inserted' | 'user_quota' | 'chat_quota'>;
   upsertFile(file: FileRecord, storageKey: string | null): Promise<void>;
   updateFileIfUnchanged?(
     file: FileRecord,

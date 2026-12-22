@@ -126,7 +126,7 @@ export const files = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }),
   },
-  (table) => [index('files_chat_idx').on(table.chatId)]
+  (table) => [index('files_chat_idx').on(table.chatId), index('files_uploader_idx').on(table.uploaderId)]
 );
 
 export const messages = pgTable(

@@ -1125,6 +1125,23 @@ export async function persistFileAsync(file: FileRecord, storageKey: string | nu
   }
 }
 
+export async function persistFileWithQuotaAsync(
+  file: FileRecord,
+  storageKey: string | null,
+  userQuotaBytes: number,
+  chatQuotaBytes: number
+): Promise<'inserted' | 'user_quota' | 'chat_quota'> {
+  if (!isDbPersistenceActive()) return 'inserted';
+  return runDbTransaction(async (tx) => {
+    if (tx.insertFileWithinQuota) {
+      return tx.insertFileWithinQuota(file, storageKey, userQuotaBytes, chatQuotaBytes, new Date());
+    }
+    // Older custom test backends retain their historical in-memory precheck path.
+    await tx.upsertFile(file, storageKey);
+    return 'inserted';
+  });
+}
+
 export async function persistFileRotationAsync(
   file: FileRecord,
   expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
