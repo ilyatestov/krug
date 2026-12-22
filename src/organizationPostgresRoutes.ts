@@ -112,9 +112,14 @@ async function canAdminOrganization(organizationId: number, userId: number): Pro
 postgresOrganizationsRouter.get('/', requireUser, asyncRoute(async (req, res) => {
   const userId = req.userId!;
   const organizations = await listOrganizationsForViewerFromPostgres(userId);
-  const views = await Promise.all(organizations.map((organization) =>
-    getOrganizationView(organization.id, userId, false)
-  ));
+  const views = await Promise.all(organizations.map(async (organization) => {
+    try {
+      return await getOrganizationView(organization.id, userId, false);
+    } catch (error) {
+      if (error instanceof OrganizationRepositoryActionError && error.statusCode === 403) return null;
+      throw error;
+    }
+  }));
   res.json({ organizations: views.filter((item) => item !== null) });
 }));
 
