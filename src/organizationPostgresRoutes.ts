@@ -12,7 +12,6 @@ import {
   applyOrganizationRetentionInPostgres,
   createOrganizationInPostgres,
   deleteOrganizationInPostgres,
-  findActiveOrganizationUserIdFromPostgres,
   getOrganizationFromPostgres,
   getOrganizationRoleFromPostgres,
   getOrganizationViewerDataFromPostgres,
@@ -271,21 +270,14 @@ postgresOrganizationsRouter.post('/:org_id/members', requireUser, asyncRoute(asy
     res.status(403).json({ detail: 'Требуются права владельца или администратора организации' });
     return;
   }
-  const rawUserId = Number(req.body?.user_id || 0);
+  const targetUserId = parsePositiveId(req.body?.user_id);
   const username = req.body?.username
     ? String(req.body.username).trim().replace(/^@/, '').toLowerCase()
     : undefined;
-  const targetUserId = await findActiveOrganizationUserIdFromPostgres({
-    userId: Number.isInteger(rawUserId) && rawUserId > 0 ? rawUserId : undefined,
-    username,
-  });
-  if (!targetUserId) {
-    res.status(404).json({ detail: 'Пользователь не найден' });
-    return;
-  }
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
   const added = await addOrganizationMemberInPostgres({
-    organizationId, actorUserId: userId, userId: targetUserId, role,
+    organizationId, actorUserId: userId,
+    userId: targetUserId ?? undefined, username, role,
     isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
   });
   if (!added) {
