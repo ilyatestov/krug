@@ -375,11 +375,9 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
       }
     }
 
-    if (!allowed) {
-      const databaseAvatarAccess = await hasActiveUserAvatarFileFromDb(fileId);
-      allowed = databaseAvatarAccess ?? hasActiveUserAvatarFile(fileId);
-    }
-
+    // Resolve chat-avatar references before considering user-avatar access.
+    // If a file is shared by a chat and a user profile, the chat ACL must not
+    // be bypassed by the broader active-user-avatar rule.
     if (!allowed) {
       const databaseChatAvatarOwners = await listChatIdsWithAvatarFileFromDb(fileId);
       const chatAvatarOwners = databaseChatAvatarOwners ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
@@ -390,6 +388,11 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
           break;
         }
       }
+    }
+
+    if (!allowed && !hasChatAssociation) {
+      const databaseAvatarAccess = await hasActiveUserAvatarFileFromDb(fileId);
+      allowed = databaseAvatarAccess ?? hasActiveUserAvatarFile(fileId);
     }
 
     // An uploader may always retrieve an unattached personal file, but once
