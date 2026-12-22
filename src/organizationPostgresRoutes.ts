@@ -216,7 +216,6 @@ postgresOrganizationsRouter.put('/:org_id', requireUser, asyncRoute(async (req, 
   const updated = await updateOrganizationInPostgres({
     organizationId,
     actorUserId: userId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId),
     name,
     description,
     storageQuotaMb: req.body?.storage_quota_mb === undefined
@@ -244,7 +243,6 @@ postgresOrganizationsRouter.delete('/:org_id', requireUser, asyncRoute(async (re
   const deleted = await deleteOrganizationInPostgres({
     organizationId,
     actorUserId: userId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId),
     now: nowIso(),
   });
   if (!deleted) {
@@ -278,7 +276,7 @@ postgresOrganizationsRouter.post('/:org_id/members', requireUser, asyncRoute(asy
   const added = await addOrganizationMemberInPostgres({
     organizationId, actorUserId: userId,
     userId: targetUserId ?? undefined, username, role,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
+    now: nowIso(),
   });
   if (!added) {
     res.status(404).json({ detail: 'Пользователь не найден' });
@@ -305,7 +303,7 @@ postgresOrganizationsRouter.delete('/:org_id/members/:user_id', requireUser, asy
   }
   const removed = await removeOrganizationMemberInPostgres({
     organizationId, actorUserId: userId, userId: targetUserId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
+    now: nowIso(),
   });
   if (!removed) {
     res.status(404).json({ detail: 'Участник не найден' });
@@ -332,7 +330,7 @@ postgresOrganizationsRouter.post('/:org_id/workspaces', requireUser, asyncRoute(
   }
   await linkWorkspaceToOrganizationInPostgres({
     organizationId, workspaceId, actorUserId: userId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
+    now: nowIso(),
   });
   res.json({ organization: await getOrganizationView(organizationId, userId, true) });
 }));
@@ -355,7 +353,7 @@ postgresOrganizationsRouter.delete('/:org_id/workspaces/:workspace_id', requireU
   }
   await unlinkWorkspaceFromOrganizationInPostgres({
     organizationId, workspaceId, actorUserId: userId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
+    now: nowIso(),
   });
   res.json({ organization: await getOrganizationView(organizationId, userId, true) });
 }));
@@ -388,7 +386,7 @@ postgresOrganizationsRouter.post('/:org_id/retention/apply', requireUser, asyncR
   }
   const result = await applyOrganizationRetentionInPostgres({
     organizationId, actorUserId: userId,
-    isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
+    now: nowIso(),
   });
   res.json({
     removed_messages: result.removedMessages,
