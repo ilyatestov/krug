@@ -2,7 +2,7 @@ import { and, asc, desc, eq, gt, gte, ilike, inArray, like, lt, lte, or, sql } f
 import { db as pgDb } from './index.ts';
 import { mapMessageRow, mergeMessageIntoMemDb, toIso } from './repoMappers.ts';
 import { DatabasePersistenceError, getCustomDbBackendForTests, isDbPersistenceActive, type DbMessagesQueryOptions } from './repoTypes.ts';
-import { auditLog, chatMembers, chats, messages, pushSubscriptions, users } from './schema.ts';
+import { auditLog, chatMembers, chatTasks, chats, messages, pushSubscriptions, users } from './schema.ts';
 import type { AuditLogRecord, MessageRecord } from '../store.ts';
 
 function useAuthoritativePostgresReads(): boolean {
@@ -34,6 +34,22 @@ export async function isChatMemberOrAdminFromDb(chatId: number, userId: number):
         .limit(1),
     ]);
     return userRows[0]?.role === 'admin' || memberRows.length > 0;
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
+export async function getWikiTaskFromDb(taskId: number): Promise<{ id: number; chat_id: number; title: string; is_done: boolean } | null | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  try {
+    const rows = await pgDb.select({
+      id: chatTasks.id,
+      chat_id: chatTasks.chatId,
+      title: chatTasks.title,
+      is_done: chatTasks.isDone,
+    }).from(chatTasks).where(eq(chatTasks.id, taskId)).limit(1);
+    const task = rows[0];
+    return task ? { ...task, is_done: Boolean(task.is_done) } : null;
   } catch (error) {
     throw fileAclFailure(error);
   }
