@@ -573,3 +573,120 @@ export async function applyOrganizationRetentionInPostgres(input: {
     return { removedMessages: removed.rowCount || 0, retentionDays };
   });
 }
+
+
+export interface OrganizationViewerData {
+  organization: OrganizationRow;
+  role: OrganizationRole | null;
+  isSystemAdmin: boolean;
+  members: Array<{ user_id: number; username: string; display_name: string | null; role: OrganizationRole; joined_at: string }>;
+  workspaces: Array<{ id: number; name: string; color: string }>;
+  usedBytes: number;
+}
+
+export async function getOrganizationViewerDataFromPostgres(
+  organizationId: number,
+  viewerId: number
+): Promise<OrganizationViewerData | null> {
+  return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [viewerId]
+    );
+    const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
+    const organization = await client.query(
+      `SELECT id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at
+       FROM public.organizations WHERE id = $1 FOR SHARE`,
+      [organizationId]
+    );
+    if (!organization.rows[0]) return null;
+    const membership = await client.query(
+      'SELECT role FROM public.organization_members WHERE organization_id = $1 AND user_id = $2 FOR SHARE',
+      [organizationId, viewerId]
+    );
+    if (!isSystemAdmin && !membership.rows[0]) {
+      throw new OrganizationRepositoryActionError('Нет доступа к этой организации', 403);
+    }
+    const [members, workspaces, usage] = await Promise.all([
+      client.query(
+        `SELECT m.user_id, u.username, u.display_name, m.role, m.joined_at
+         FROM public.organization_members m
+         JOIN public.users u ON u.id = m.user_id
+         WHERE m.organization_id = $1
+         ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, lower(u.username), m.user_id`,
+        [organizationId]
+      ),
+      client.query(
+        `SELECT w.id, w.name, w.color
+         FROM public.organization_workspaces ow
+         JOIN public.workspaces w ON w.id = ow.workspace_id
+         WHERE ow.organization_id = $1
+         ORDER BY w.name, w.id`,
+        [organizationId]
+      ),
+      client.query(
+        `SELECT COALESCE(SUM(f.stored_size), 0)::bigint AS used_bytes
+         FROM public.files f
+         WHERE EXISTS (
+           SELECT 1
+           FROM public.messages m
+           JOIN public.workspace_chats wc ON wc.chat_id = m.chat_id
+           JOIN public.organization_workspaces ow ON ow.workspace_id = wc.workspace_id
+           WHERE ow.organization_id = $1 AND m.file_id = f.id AND m.is_deleted = 0
+         )`,
+        [organizationId]
+      ),
+    ]);
+    return {
+      organization: normalizeOrganization(organization.rows[0]),
+      role: membership.rows[0] ? membership.rows[0].role as OrganizationRole : null,
+      isSystemAdmin,
+      members: members.rows.map((row) => ({
+        user_id: Number(row.user_id), username: String(row.username),
+        display_name: row.display_name === null ? null : String(row.display_name),
+        role: row.role as OrganizationRole, joined_at: toIso(row.joined_at),
+      })),
+      workspaces: workspaces.rows.map((row) => ({
+        id: Number(row.id), name: String(row.name), color: String(row.color),
+      })),
+      usedBytes: Number(usage.rows[0]?.used_bytes || 0),
+    };
+  });
+}
+
+export async function listOrganizationAuditForViewerFromPostgres(input: {
+  organizationId: number; viewerId: number; limit?: number;
+}): Promise<OrganizationAuditRow[]> {
+  return transaction(async (client) => {
+    const user = await client.query(
+      "SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE",
+      [input.viewerId]
+    );
+    const isSystemAdmin = user.rows[0]?.role === 'admin' && Number(user.rows[0]?.is_active) === 1;
+    if (!isSystemAdmin) {
+      const membership = await client.query(
+        `SELECT role FROM public.organization_members
+         WHERE organization_id = $1 AND user_id = $2 AND role IN ('owner', 'admin')
+         LIMIT 1 FOR SHARE`,
+        [input.organizationId, input.viewerId]
+      );
+      if (membership.rowCount !== 1) {
+        throw new OrganizationRepositoryActionError('Журнал аудита организации доступен только администраторам', 403);
+      }
+    }
+    const requestedLimit = Number(input.limit ?? 50);
+    const boundedLimit = Number.isFinite(requestedLimit) ? Math.min(200, Math.max(1, Math.floor(requestedLimit))) : 50;
+    const result = await client.query(
+      `SELECT id, organization_id, user_id, username, action, details, created_at
+       FROM public.organization_audit WHERE organization_id = $1
+       ORDER BY id DESC LIMIT $2`,
+      [input.organizationId, boundedLimit]
+    );
+    return result.rows.map((row) => ({
+      id: Number(row.id), organization_id: Number(row.organization_id),
+      user_id: row.user_id === null ? null : Number(row.user_id),
+      username: row.username === null ? null : String(row.username),
+      action: String(row.action), details: String(row.details), created_at: toIso(row.created_at),
+    }));
+  });
+}
