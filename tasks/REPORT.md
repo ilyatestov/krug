@@ -14,7 +14,7 @@
 - В standalone режиме без PostgreSQL сохраняется прежний in-memory fallback.
 - Проверки прав выполняются по актуальным user/org membership данным внутри транзакций; workspace linking дополнительно требует workspace membership (кроме системного администратора).
 - Членство в организации не заменяет workspace/chat ACL и само по себе не даёт доступ к сообщениям, файлам или Wiki.
-- Перед AI-контекстом и межпространственными операциями требуется отдельный cross-domain ACL audit и негативные тесты на доступ к чужим workspace/organization.
+- Начат cross-domain ACL audit: добавляются PostgreSQL regression tests, подтверждающие, что org membership не даёт workspace/Wiki access, а workspace membership не даёт доступ к сообщениям и файлам связанного чата. Полный аудит media/search/export/revision endpoints ещё впереди.
 - Удаление owner membership запрещено до появления отдельной операции передачи владения.
 
 См. [план hardening организаций](../KRUG_ROADMAP.md#этап-31-долговечность-и-api-организаций--persistence-завершён) и [AI data handling contract](../docs/AI_DATA_HANDLING.md).
