@@ -132,6 +132,17 @@ describe('PostgreSQL-backed organization HTTP routes', () => {
     assert.equal(workspace.status, 200, JSON.stringify(workspace.json));
     const workspaceId = workspace.json.workspace.id;
     workspaceIdToCleanup = workspaceId;
+    const {
+      linkWorkspaceToOrganizationInPostgres,
+      OrganizationRepositoryActionError,
+    } = await import('../src/db/organizationRepository.ts');
+    await assert.rejects(
+      linkWorkspaceToOrganizationInPostgres({
+        organizationId, workspaceId, actorUserId: outsider.userId,
+        isSystemAdmin: true, now: new Date().toISOString(),
+      }),
+      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 403
+    );
     const linked = await request('POST', `/orgs/${organizationId}/workspaces`, {
       token: owner.token,
       body: { workspace_id: workspaceId },
