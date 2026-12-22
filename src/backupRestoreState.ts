@@ -40,6 +40,7 @@ export function isPostgresBackupRestoreActive(): boolean {
     hasCustomBackupRestoreClientFactory() ||
     isPostgresScheduledPersistenceActive() ||
     isPostgresTaskPersistenceActive() ||
+    isPostgresOrganizationPersistenceActive() ||
     isPostgresWorkspacePersistenceActive()
   );
 }
@@ -162,7 +163,7 @@ function prepareOrganizationSnapshot(
       user_id: entry.user_id !== null && userIds.has(entry.user_id) ? entry.user_id : null,
       username: entry.username === null ? null : String(entry.username),
       action: String(entry.action),
-      details: String(entry.details || '').replace(/[\\r\\n\\0]+/g, ' ').trim().slice(0, 300),
+      details: String(entry.details || '').replace(/[\r\n\0]+/g, ' ').trim().slice(0, 300),
       created_at: String(entry.created_at || ''),
     });
   }
@@ -540,6 +541,9 @@ export function restoreStoreSnapshot(raw: unknown): {
   restored_chats: number;
   restored_messages: number;
 } {
+  if (isPostgresBackupRestoreActive()) {
+    throw new Error('Для PostgreSQL используйте асинхронное восстановление резервной копии');
+  }
   const prepared = prepareSnapshotForRestore(raw);
   for (const fileId of prepared.externalStorageFileIds) {
     const file = prepared.files.find((item) => item.id === fileId);
