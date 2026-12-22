@@ -226,6 +226,14 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.deepEqual(revokedWikiPage.json.page.linked_task_ids, []);
     assert.ok(!JSON.stringify(revokedWikiPage.json).includes('Organization retention test'));
     assert.ok(!JSON.stringify(revokedWikiPage.json).includes('Private linked task'));
+    const revokedWikiList = await request('GET', `/workspaces/${workspaceId}/wiki`, { token: member.token });
+    assert.equal(revokedWikiList.status, 200);
+    assert.deepEqual(revokedWikiList.json.pages[0].linked_chat_ids, []);
+    assert.deepEqual(revokedWikiList.json.pages[0].linked_task_ids, []);
+    const revokedWikiExport = await request('GET', `/workspaces/${workspaceId}/wiki/export?format=json`, { token: member.token });
+    assert.equal(revokedWikiExport.status, 200);
+    assert.ok(!revokedWikiExport.json.pages.some((page: any) => page.linked_chat_ids.includes(chatId)));
+    assert.ok(!JSON.stringify(revokedWikiExport.json).includes('Private linked task'));
     assert.equal((await request('GET', `/files/${uploadedFile.json.id}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files?chat_id=${chatId}`, { token: member.token })).status, 403);
     assert.equal((await request('GET', `/files/quota?chat_id=${chatId}`, { token: member.token })).status, 403);
