@@ -23,6 +23,18 @@ export async function isSystemAdminFromDb(userId: number): Promise<boolean | nul
   }
 }
 
+export async function listUserChatIdsFromDb(userId: number): Promise<number[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ chatId: chatMembers.chatId })
+      .from(chatMembers)
+      .where(eq(chatMembers.userId, userId));
+    return Array.from(new Set(rows.map((row) => row.chatId)));
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось проверить доступ к чатам', 503, { cause: error });
+  }
+}
+
 export async function isChatMemberOrAdminFromDb(chatId: number, userId: number): Promise<boolean | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
