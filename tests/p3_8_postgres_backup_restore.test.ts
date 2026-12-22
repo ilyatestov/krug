@@ -16,6 +16,7 @@ import {
 } from '../src/db/backupRestore.ts';
 import { DatabasePersistenceError } from '../src/db/repository.ts';
 import { db, nowIso, rebuildIndexes, resetStore } from '../src/store.ts';
+import { exportOrganizationsSnapshotFromMemory, resetOrganizationsForTests, restoreOrganizationsSnapshotToMemory } from '../src/organizations.ts';
 
 interface RecordedQuery {
   text: string;
@@ -165,6 +166,18 @@ function seedSampleWorkspaceAndTaskState() {
     50,
     new Map([[20, { workspace_id: 50, chat_id: 20, added_by: 10, added_at: now }]])
   );
+  restoreOrganizationsSnapshotToMemory({
+    organizations: [{
+      id: 60, slug: 'backup-org-p38', name: 'Backup Org', description: null, owner_id: 10,
+      storage_quota_mb: 128, retention_days: 45, created_at: now, updated_at: now,
+    }],
+    members: [{ organization_id: 60, user_id: 10, role: 'owner', joined_at: now }],
+    workspaces: [{ organization_id: 60, workspace_id: 50, linked_by: 10, linked_at: now }],
+    audit: [{
+      id: 70, organization_id: 60, user_id: 10, username: 'admin_p38',
+      action: 'org_created', details: 'snapshot audit', created_at: now,
+    }],
+  });
   rebuildIndexes();
 }
 
@@ -176,6 +189,7 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
   beforeEach(() => {
     process.env['KRUG_FILE_ENCRYPTION_KEY'] = 'p38-test-encryption-key-material-32bytes';
     resetStore();
+    resetOrganizationsForTests();
     cacheClear();
     setBackupRestoreClientFactoryForTests(null);
   });
@@ -207,6 +221,7 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
     assert.equal(res.restored_messages, 1);
     assert.equal(db.chatTasks.size, 1);
     assert.equal(db.workspaces.size, 1);
+    assert.equal(exportOrganizationsSnapshotFromMemory().organizations[0]?.slug, 'backup-org-p38');
     assert.equal(fake.stats().connectCount, 1);
     assert.equal(fake.stats().released, 1);
 
@@ -216,6 +231,10 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
     assert.ok(sqlTexts[1].includes('public.scheduled_messages'));
     assert.ok(sqlTexts[1].includes('public.chat_tasks'));
     assert.ok(sqlTexts[1].includes('public.workspace_chats'));
+    assert.ok(sqlTexts[1].includes('public.organization_audit'));
+    assert.ok(sqlTexts[1].includes('public.organization_workspaces'));
+    assert.ok(sqlTexts[1].includes('public.organization_members'));
+    assert.ok(sqlTexts[1].includes('public.organizations'));
     assert.equal(sqlTexts[sqlTexts.length - 1], 'COMMIT');
 
     // Verify FK order: users -> chats -> chat_members -> messages -> scheduled_messages -> chat_tasks -> workspaces -> workspace_members -> workspace_chats
@@ -228,6 +247,11 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
     assert.ok(idxOf('INSERT INTO public.users') < idxOf('INSERT INTO public.workspaces'));
     assert.ok(idxOf('INSERT INTO public.workspaces') < idxOf('INSERT INTO public.workspace_members'));
     assert.ok(idxOf('INSERT INTO public.workspaces') < idxOf('INSERT INTO public.workspace_chats'));
+    assert.ok(idxOf('INSERT INTO public.users') < idxOf('INSERT INTO public.organizations'));
+    assert.ok(idxOf('INSERT INTO public.workspaces') < idxOf('INSERT INTO public.organization_workspaces'));
+    assert.ok(idxOf('INSERT INTO public.organizations') < idxOf('INSERT INTO public.organization_members'));
+    assert.ok(idxOf('INSERT INTO public.organizations') < idxOf('INSERT INTO public.organization_workspaces'));
+    assert.ok(idxOf('INSERT INTO public.organization_members') < idxOf('INSERT INTO public.organization_audit'));
 
     // Parameterized values preserve untrusted SQL-like text without interpolation
     const msgQuery = fake.queries.find((q) => q.text.includes('INSERT INTO public.messages'));
@@ -239,9 +263,13 @@ describe('P3-8: transactional PostgreSQL backup restore engine', () => {
     const schedSeq = fake.queries.find((q) => q.text.includes("pg_get_serial_sequence('public.scheduled_messages', 'id')"));
     const taskSeq = fake.queries.find((q) => q.text.includes("pg_get_serial_sequence('public.chat_tasks', 'id')"));
     const wsSeq = fake.queries.find((q) => q.text.includes("pg_get_serial_sequence('public.workspaces', 'id')"));
+    const orgSeq = fake.queries.find((q) => q.text.includes("pg_get_serial_sequence('public.organizations', 'id')"));
+    const orgAuditSeq = fake.queries.find((q) => q.text.includes("pg_get_serial_sequence('public.organization_audit', 'id')"));
     assert.deepEqual(schedSeq?.values, [35]);
     assert.deepEqual(taskSeq?.values, [40]);
     assert.deepEqual(wsSeq?.values, [50]);
+    assert.deepEqual(orgSeq?.values, [60]);
+    assert.deepEqual(orgAuditSeq?.values, [70]);
   });
 
   it('rolls back PostgreSQL and leaves in-memory state untouched on mid-transaction failure', async () => {
