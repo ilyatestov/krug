@@ -222,12 +222,29 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(workspaceMedia.json.items.some((item: any) =>
       String(item.body).includes('workspace-media-acl-marker-7391')), false);
 
+    const wikiTask = await request('POST', `/chats/${chatId}/tasks`, {
+      token: owner.token,
+      body: { title: 'Deleted linked task marker' },
+    });
+    assert.equal(wikiTask.status, 200, JSON.stringify(wikiTask.json));
     const wikiPage = await request('POST', `/workspaces/${workspaceId}/wiki`, {
       token: owner.token,
-      body: { title: 'ACL boundary', content: 'Workspace-only page', linked_chat_ids: [chatId] },
+      body: {
+        title: 'ACL boundary',
+        content: 'Workspace-only page',
+        linked_chat_ids: [chatId],
+        linked_task_ids: [wikiTask.json.task.id],
+      },
     });
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
+    const ownerWikiBeforeTaskDelete = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: owner.token });
+    assert.deepEqual(ownerWikiBeforeTaskDelete.json.page.linked_task_ids, [wikiTask.json.task.id]);
+    await pool.query('DELETE FROM public.chat_tasks WHERE id = $1', [wikiTask.json.task.id]);
+    const ownerWikiAfterTaskDelete = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: owner.token });
+    assert.deepEqual(ownerWikiAfterTaskDelete.json.page.linked_chat_ids, [chatId]);
+    assert.deepEqual(ownerWikiAfterTaskDelete.json.page.linked_task_ids, []);
+    assert.ok(!JSON.stringify(ownerWikiAfterTaskDelete.json).includes('Deleted linked task marker'));
     const wikiDetail = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: member.token });
     assert.equal(wikiDetail.status, 200, JSON.stringify(wikiDetail.json));
     assert.deepEqual(wikiDetail.json.page.linked_chat_ids, []);
