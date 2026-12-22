@@ -287,6 +287,10 @@ postgresOrganizationsRouter.post('/:org_id/members', requireUser, asyncRoute(asy
     res.status(404).json({ detail: 'Организация не найдена' });
     return;
   }
+  if (!(await canAdminOrganization(organizationId, userId))) {
+    res.status(403).json({ detail: 'Требуются права владельца или администратора организации' });
+    return;
+  }
   const rawUserId = Number(req.body?.user_id || 0);
   const username = req.body?.username
     ? String(req.body.username).trim().replace(/^@/, '').toLowerCase()
