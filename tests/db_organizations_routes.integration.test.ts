@@ -85,9 +85,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
   it('uses durable tenant-scoped routes for organization CRUD, members, workspaces, quota, retention, and audit', async () => {
     const suffix = randomUUID().replace(/-/g, '').slice(0, 16);
-    const owner = await registerUser(`org_route_owner_${suffix}`);
-    const member = await registerUser(`org_route_member_${suffix}`);
-    const outsider = await registerUser(`org_route_outsider_${suffix}`);
+    const owner = await registerUser(`krgo_${suffix.slice(0, 12)}`);
+    const member = await registerUser(`krgm_${suffix.slice(0, 12)}`);
+    const outsider = await registerUser(`krgx_${suffix.slice(0, 12)}`);
 
     const created = await request('POST', '/orgs', {
       token: owner.token,
