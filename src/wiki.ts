@@ -190,11 +190,10 @@ async function serializePage(
       title: resolveChatTitleForViewer(chat, getChatMembers(chatId), viewerId) || `Чат #${chatId}`,
     };
   });
-  const linkedTaskIds = await filterAuthorizedTaskIds(page.linked_task_ids, viewerId, sysAdmin);
   const linkedTasks = [];
-  for (const taskId of linkedTaskIds) {
+  for (const taskId of page.linked_task_ids) {
     const task = await getWikiTask(taskId);
-    if (task) {
+    if (task && await hasWikiChatAccess(task.chat_id, viewerId, sysAdmin)) {
       linkedTasks.push({ id: task.id, chat_id: task.chat_id, title: task.title, is_done: Boolean(task.is_done) });
     }
   }
