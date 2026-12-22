@@ -60,7 +60,7 @@ function trySanitizeText(raw: unknown): { ok: true; value: string } | { ok: fals
   }
 }
 
-function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+function parsePositiveId(raw: unknown): number | null {\n  const value = Number(raw);\n  return Number.isSafeInteger(value) && value > 0 ? value : null;\n}\n\nfunction clampInt(raw: unknown, fallback: number, min: number, max: number): number {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value)) return fallback;
@@ -170,7 +170,7 @@ postgresOrganizationsRouter.post('/', requireUser, asyncRoute(async (req, res) =
 }));
 
 postgresOrganizationsRouter.get('/:org_id', requireUser, asyncRoute(async (req, res) => {
-  const organizationId = Number(req.params.org_id);
+  const organizationId = parsePositiveId(req.params.org_id);\n  if (organizationId === null) {\n    res.status(404).json({ detail: 'Организация не найдена' });\n    return;\n  }
   const organization = await getOrganizationFromPostgres(organizationId);
   if (!organization) {
     res.status(404).json({ detail: 'Организация не найдена' });
@@ -292,7 +292,7 @@ postgresOrganizationsRouter.post('/:org_id/members', requireUser, asyncRoute(asy
 
 postgresOrganizationsRouter.delete('/:org_id/members/:user_id', requireUser, asyncRoute(async (req, res) => {
   const organizationId = Number(req.params.org_id);
-  const targetUserId = Number(req.params.user_id);
+  const targetUserId = parsePositiveId(req.params.user_id);\n  if (targetUserId === null) {\n    res.status(404).json({ detail: 'Участник не найден' });\n    return;\n  }
   const userId = req.userId!;
   if (!(await getOrganizationFromPostgres(organizationId))) {
     res.status(404).json({ detail: 'Организация не найдена' });
@@ -311,9 +311,9 @@ postgresOrganizationsRouter.delete('/:org_id/members/:user_id', requireUser, asy
 
 postgresOrganizationsRouter.post('/:org_id/workspaces', requireUser, asyncRoute(async (req, res) => {
   const organizationId = Number(req.params.org_id);
-  const workspaceId = Number(req.body?.workspace_id);
+  const workspaceId = parsePositiveId(req.body?.workspace_id);\n  if (workspaceId === null) {\n    res.status(404).json({ detail: 'Рабочее пространство не найдено' });\n    return;\n  }
   const userId = req.userId!;
-  const result = await linkWorkspaceToOrganizationInPostgres({
+  await linkWorkspaceToOrganizationInPostgres({
     organizationId, workspaceId, actorUserId: userId,
     isSystemAdmin: await isSystemAdminForOrganizationsFromPostgres(userId), now: nowIso(),
   });
@@ -322,7 +322,7 @@ postgresOrganizationsRouter.post('/:org_id/workspaces', requireUser, asyncRoute(
 
 postgresOrganizationsRouter.delete('/:org_id/workspaces/:workspace_id', requireUser, asyncRoute(async (req, res) => {
   const organizationId = Number(req.params.org_id);
-  const workspaceId = Number(req.params.workspace_id);
+  const workspaceId = parsePositiveId(req.params.workspace_id);\n  if (workspaceId === null) {\n    res.status(404).json({ detail: 'Рабочее пространство не найдено' });\n    return;\n  }
   const userId = req.userId!;
   if (!(await getOrganizationFromPostgres(organizationId))) {
     res.status(404).json({ detail: 'Организация не найдена' });
