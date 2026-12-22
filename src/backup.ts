@@ -16,7 +16,6 @@ import {
 import { exportChatTasksSnapshotFromPostgres, isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { exportWorkspacesSnapshotFromPostgres, isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
 import { exportOrganizationsSnapshotFromPostgres, isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
-import { exportOrganizationsSnapshotFromMemory } from './organizations.ts';
 import { db } from './store.ts';
 import { isDbPersistenceActive } from './db/repository.ts';
 import {
@@ -126,7 +125,7 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
     ]);
   }
 
-  return sealSnapshotComponents(files, { organizations: exportOrganizationsSnapshotFromMemory() });
+  return sealSnapshotComponents(files);
 }
 
 export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
@@ -176,9 +175,12 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
   }
 
   const overrides: SnapshotPersistenceOverrides = {};
-  overrides.organizations = isPostgresOrganizationPersistenceActive()
-    ? await exportOrganizationsSnapshotFromPostgres()
-    : exportOrganizationsSnapshotFromMemory();
+  if (isPostgresOrganizationPersistenceActive()) {
+    overrides.organizations = await exportOrganizationsSnapshotFromPostgres();
+  } else {
+    const { exportOrganizationsSnapshotFromMemory } = await import('./organizations.ts');
+    overrides.organizations = exportOrganizationsSnapshotFromMemory();
+  }
   if (isPostgresScheduledPersistenceActive()) {
     overrides.scheduledMessages = await exportScheduledMessagesSnapshotFromPostgres();
     overrides.scheduledMessageSeq = overrides.scheduledMessages.reduce(
