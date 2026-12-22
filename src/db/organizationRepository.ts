@@ -244,18 +244,26 @@ export async function getOrganizationRoleFromPostgres(organizationId: number, us
 }
 
 export async function addOrganizationMemberInPostgres(input: {
-  organizationId: number; actorUserId: number; userId: number; role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
+  organizationId: number; actorUserId: number; userId?: number; username?: string;
+  role: 'admin' | 'member'; isSystemAdmin?: boolean; now: string;
 }): Promise<boolean> {
   return transaction(async (client) => {
     await requireOrgAdmin(client, input.organizationId, input.actorUserId);
-    const target = await client.query('SELECT username FROM public.users WHERE id = $1 AND is_active = 1 LIMIT 1 FOR SHARE', [input.userId]);
+    const target = await client.query(
+      `SELECT id, username FROM public.users
+       WHERE is_active = 1 AND
+         (($1::integer IS NOT NULL AND id = $1) OR ($2::text IS NOT NULL AND lower(username) = lower($2)))
+       LIMIT 1 FOR SHARE`,
+      [input.userId ?? null, input.username ?? null]
+    );
     if (target.rowCount !== 1) return false;
+    const targetUserId = Number(target.rows[0].id);
     await client.query(
       `INSERT INTO public.organization_members (organization_id, user_id, role, joined_at)
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (organization_id, user_id) DO UPDATE
        SET role = CASE WHEN organization_members.role = 'owner' THEN 'owner' ELSE EXCLUDED.role END`,
-      [input.organizationId, input.userId, input.role, input.now]
+      [input.organizationId, targetUserId, input.role, input.now]
     );
     await appendAudit(client, input.organizationId, input.actorUserId, 'org_member_added',
       `target=${String(target.rows[0].username)} role=${input.role}`, input.now);
