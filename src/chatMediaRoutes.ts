@@ -14,7 +14,7 @@ import {
 } from './db/repository.ts';
 import {
   cleanupTempFile,
-  deleteFileRecordByAvatarPath,
+  deleteFileRecordByAvatarPathAsync,
   FileQuotaError,
   handleAvatarUploadFromRequest,
   uploadAvatarMiddleware,
@@ -172,7 +172,7 @@ chatMediaRouter.post(
       await persistChatAsync(candidate);
       setChatAvatarPath(chat, stored.avatar_path);
       chat.updated_at = candidate.updated_at;
-      deleteFileRecordByAvatarPath(oldPath);
+      await deleteFileRecordByAvatarPathAsync(oldPath);
       invalidateChatCache(chatId);
       schedulePersistenceFlush(true);
       broadcastChat(chatId, { event: 'chat_updated', chat_id: chatId, chat: sanitizeChatPublic(chat) }, 0);
@@ -211,7 +211,7 @@ chatMediaRouter.delete('/:chat_id/avatar', requireUser, async (req: Authenticate
   }
   setChatAvatarPath(chat, null);
   chat.updated_at = candidate.updated_at;
-  deleteFileRecordByAvatarPath(oldPath);
+  await deleteFileRecordByAvatarPathAsync(oldPath);
   invalidateChatCache(chatId);
   schedulePersistenceFlush(true);
   broadcastChat(chatId, { event: 'chat_updated', chat_id: chatId, chat: sanitizeChatPublic(chat) }, 0);
