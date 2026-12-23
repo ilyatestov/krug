@@ -21,6 +21,7 @@ import {
   getChatMembers,
   getChatMessages,
   isChatMember,
+  type FileRecord,
   type MessageRecord,
 } from './store.ts';
 
@@ -174,7 +175,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.is_deleted) continue;
-      let file = null;
+      let file: FileRecord | null = null;
       if (m.file_id) {
         if (fileMetadataCache.has(m.file_id)) {
           file = fileMetadataCache.get(m.file_id) ?? null;
