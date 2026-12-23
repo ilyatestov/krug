@@ -41,7 +41,7 @@ import {
 import { logAction, readRecentLogLines, recentAudit } from './logging.ts';
 import {
   cleanupTempFile,
-  deleteFileRecordByAvatarPath,
+  deleteFileRecordByAvatarPathAsync,
   FileQuotaError,
   handleAvatarUploadFromRequest,
   uploadAvatarMiddleware,
@@ -169,7 +169,11 @@ usersRouter.post(
       const candidate = { ...user, avatar_path: stored.avatar_path };
       await persistUserAsync(candidate);
       setUserAvatarPath(user, stored.avatar_path);
-      deleteFileRecordByAvatarPath(oldPath);
+      try {
+    await deleteFileRecordByAvatarPathAsync(oldPath);
+  } catch (cleanupError) {
+    console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
+  }
       schedulePersistenceFlush(true);
       logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, getClientIp(req));
       cacheDeleteByPrefix('chatslist:');
@@ -210,7 +214,11 @@ usersRouter.delete('/users/me/avatar', requireUser, async (req: AuthenticatedReq
     throw err;
   }
   setUserAvatarPath(user, null);
-  deleteFileRecordByAvatarPath(oldPath);
+  try {
+        await deleteFileRecordByAvatarPathAsync(oldPath);
+      } catch (cleanupError) {
+        console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
+      }
   schedulePersistenceFlush(true);
   logAction(user.id, 'avatar_deleted', '', getClientIp(req));
   cacheDeleteByPrefix('chatslist:');

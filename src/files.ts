@@ -60,6 +60,7 @@ import {
 import {
   decryptBuffer,
   deleteFileRecordByAvatarPath,
+  deleteFileRecordByAvatarPathAsync,
   getChatStorageUsageBytes,
   getFileStorageGcRuntimeStats,
   getMaxChatStorageBytes,
@@ -105,6 +106,7 @@ export {
   storeAvatarImageFile,
   handleAvatarUploadFromRequest,
   deleteFileRecordByAvatarPath,
+  deleteFileRecordByAvatarPathAsync,
   rotateFileEncryptionKeys,
   pruneExpiredFiles,
   pruneExpiredFilesAsync,

@@ -61,6 +61,31 @@ const NEXT_SEQ_SQL: Record<SeqTableName, ReturnType<typeof sql>> = {
   audit_log: sql`SELECT nextval(pg_get_serial_sequence('audit_log', 'id'))::int AS id`,
 };
 
+function extractAvatarFileId(avatarPath: string | null | undefined): number | null {
+  const match = /^\/files\/(\d+)(?:\?.*)?$/.exec(String(avatarPath || '').trim());
+  const fileId = Number(match?.[1]);
+  return Number.isInteger(fileId) && fileId > 0 ? fileId : null;
+}
+
+async function lockNewAvatarReference(
+  exec: DrizzleExecutor,
+  currentPath: string | null | undefined,
+  nextPath: string | null | undefined
+): Promise<void> {
+  if ((currentPath || null) === (nextPath || null)) return;
+  const fileId = extractAvatarFileId(nextPath);
+  if (fileId === null) return;
+
+  // Serialize avatar references with orphan cleanup. The file-row key-share
+  // lock also prevents a concurrent FK-backed message attachment from racing
+  // a delete that already holds FOR UPDATE on the same file row.
+  await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+  const result = await exec.execute(sql`SELECT id FROM public.files WHERE id = ${fileId} FOR KEY SHARE`);
+  if (!result.rows?.length) {
+    throw new DatabasePersistenceError('Файл аватара не найден', 409);
+  }
+}
+
 function serializePinnedIds(chat: ChatRecord): string | null {
   const pinnedIds = Array.isArray(chat.pinned_message_ids)
     ? chat.pinned_message_ids
@@ -88,6 +113,9 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       return rows[0] ? mapUserRow(rows[0]) : null;
     },
     async upsertUser(user: UserRecord, extra?: UserSyncExtra): Promise<void> {
+      const currentAvatar = await exec.execute(sql`SELECT avatar_path FROM public.users WHERE id = ${user.id} FOR UPDATE`);
+      const currentAvatarPath = (currentAvatar.rows?.[0] as { avatar_path?: string | null } | undefined)?.avatar_path ?? null;
+      await lockNewAvatarReference(exec, currentAvatarPath, user.avatar_path);
       await exec
         .insert(users)
         .values({
@@ -212,6 +240,9 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       );
     },
     async upsertChat(chat: ChatRecord): Promise<void> {
+      const currentAvatar = await exec.execute(sql`SELECT avatar_path FROM public.chats WHERE id = ${chat.id} FOR UPDATE`);
+      const currentAvatarPath = (currentAvatar.rows?.[0] as { avatar_path?: string | null } | undefined)?.avatar_path ?? null;
+      await lockNewAvatarReference(exec, currentAvatarPath, chat.avatar_path);
       const pinnedJson = serializePinnedIds(chat);
       await exec
         .insert(chats)
@@ -569,6 +600,48 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         `);
         return 'retry';
       }
+    },
+    async deleteFileIfUnreferencedReturning(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
+      if (!Number.isInteger(fileId) || fileId <= 0) return null;
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+      const locked = await exec.execute(sql`SELECT id FROM public.files WHERE id = ${fileId} FOR UPDATE`);
+      if (!locked.rows?.length) return null;
+
+      const references = await exec.execute(sql`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM public.users
+            WHERE avatar_path = ${`/files/${fileId}`}
+               OR avatar_path LIKE ${`/files/${fileId}?%`}
+          )
+          OR EXISTS (
+            SELECT 1 FROM public.chats
+            WHERE avatar_path = ${`/files/${fileId}`}
+               OR avatar_path LIKE ${`/files/${fileId}?%`}
+          )
+          OR EXISTS (
+            SELECT 1 FROM public.messages
+            WHERE file_id = ${fileId}
+          ) AS is_referenced
+      `);
+      const isReferenced = Boolean((references.rows?.[0] as { is_referenced?: boolean } | undefined)?.is_referenced);
+      if (isReferenced) return null;
+
+      const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({
+        storageKey: files.storageKey,
+        checksum: files.checksum,
+      });
+      const row = rows[0];
+      if (!row) return null;
+      const storageKey = row.storageKey || `file_${fileId}_${row.checksum.slice(0, 12)}.enc`;
+      await exec.execute(sql`
+        INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+        VALUES (${storageKey}, ${new Date(Date.now() + 10 * 60 * 1000)}, now())
+        ON CONFLICT (storage_key) DO UPDATE
+        SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+            next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+      `);
+      return { storageKey: row.storageKey ?? null, checksum: row.checksum };
     },
     async deleteFileReturning(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
       const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({
