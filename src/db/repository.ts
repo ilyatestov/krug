@@ -1159,6 +1159,20 @@ export async function persistFileRotationAsync(
   });
 }
 
+export async function enqueueFileStorageGcAsync(storageKey: string | null): Promise<void> {
+  if (!storageKey || !isDbPersistenceActive() || getCustomDbBackendForTests()) return;
+  const notBefore = new Date(Date.now() + 10 * 60 * 1000);
+  await pgDb.transaction(async (tx) => {
+    await tx.execute(sql`
+      INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+      VALUES (${storageKey}, ${notBefore}, now())
+      ON CONFLICT (storage_key) DO UPDATE
+      SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+          next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+    `);
+  });
+}
+
 export async function processFileStorageGcBatchAsync(
   deleteObject: (storageKey: string) => Promise<void>,
   maxItems = 20
