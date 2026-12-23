@@ -189,7 +189,13 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
       ),
       pool.query(
         `SELECT id, page_id, version, title, content, editor_id, created_at
-         FROM public.wiki_revisions ORDER BY page_id ASC, version ASC, id ASC`
+         FROM (
+           SELECT id, page_id, version, title, content, editor_id, created_at,
+                  row_number() OVER (PARTITION BY page_id ORDER BY version DESC, id DESC) AS retention_rank
+           FROM public.wiki_revisions
+         ) retained
+         WHERE retention_rank <= 50
+         ORDER BY page_id ASC, version ASC, id ASC`
       ),
     ]);
     const pages = pageResult.rows.map(mapPage);
