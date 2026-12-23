@@ -3,7 +3,9 @@ import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } fro
 import { schedulePersistenceFlush } from './backup.ts';
 import {
   addChatMemberWithNotificationTx,
+  areAuthoritativePostgresReadsEnabled,
   DatabasePersistenceError,
+  ensureSendersLoadedFromDb,
   fetchChatAndMembersFromDb,
   isDbPersistenceActive,
   listUserChatIdsFromDb,
@@ -170,22 +172,30 @@ searchRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respon
   const matchedMsgMap = new Map<number, MessageRecord>();
   const accessibleSet = new Set(accessibleChatIds);
 
-  if (isDbPersistenceActive() && accessibleChatIds.length > 0) {
-    const dbMessages = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
-    for (const message of dbMessages) {
-      if (!message.is_deleted && accessibleSet.has(message.chat_id)) {
-        matchedMsgMap.set(message.id, message);
+  const authoritativeReads = areAuthoritativePostgresReadsEnabled();
+  if (authoritativeReads && accessibleChatIds.length > 0) {
+    try {
+      const dbMessages = await searchGlobalMessagesInDb(accessibleChatIds, query, limit);
+      await ensureSendersLoadedFromDb(dbMessages.map((message) => message.sender_id));
+      for (const message of dbMessages) {
+        if (!message.is_deleted && accessibleSet.has(message.chat_id)) {
+          matchedMsgMap.set(message.id, message);
+        }
       }
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось выполнить поиск по сообщениям' });
+      return;
     }
-  }
-
-  for (const cid of accessibleChatIds) {
-    const list = getChatMessages(cid);
-    for (let i = list.length - 1; i >= 0; i--) {
-      const m = list[i];
-      if (m.is_deleted) continue;
-      if (m.body.toLowerCase().includes(qLower)) {
-        matchedMsgMap.set(m.id, m);
+  } else if (!authoritativeReads) {
+    for (const cid of accessibleChatIds) {
+      const list = getChatMessages(cid);
+      for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (m.is_deleted) continue;
+        if (m.body.toLowerCase().includes(qLower)) {
+          matchedMsgMap.set(m.id, m);
+        }
       }
     }
   }
