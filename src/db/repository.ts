@@ -97,6 +97,7 @@ export {
   queryAuditLogFromDb,
   queryChatMessagesFromDb,
   savePushSubscriptionInDb,
+  searchChatMessagesInDb,
   searchGlobalMessagesInDb,
   searchMessagesRussianFts,
 } from './repoReadQueries.ts';
