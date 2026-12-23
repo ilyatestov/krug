@@ -3,15 +3,16 @@ import { getClientIp, requireUser, sanitizeText, type AuthenticatedRequest } fro
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheGet, cacheSet, makeKey } from './cache.ts';
 import {
+  areAuthoritativePostgresReadsEnabled,
   DatabasePersistenceError,
   deleteMessagesTx,
   editMessageTx,
   ensureSendersLoadedFromDb,
+  fetchFileFromDb,
   fetchMessageByIdFromDb,
   isDbPersistenceActive,
   markMessagesReadTx,
   queryChatMessagesFromDb,
-  searchMessagesRussianFts,
   toggleReactionTx,
 } from './db/repository.ts';
 import { extractFirstHttpUrl, getCachedLinkPreview } from './linkPreview.ts';
@@ -103,20 +104,26 @@ messageRouter.get('/:chat_id/messages', requireUser, async (req: AuthenticatedRe
   const dateTo = req.query.date_to ? String(req.query.date_to) : null;
 
   if (isDbPersistenceActive()) {
-    const dbRows = await queryChatMessagesFromDb({
-      chatId,
-      limit: perPage,
-      offset,
-      beforeId,
-      afterId,
-      order,
-      senderId,
-      dateFrom,
-      dateTo,
-    });
-    if (dbRows !== null) {
-      await ensureSendersLoadedFromDb(dbRows.map((m) => m.sender_id));
-      res.json(dbRows.map((m) => enrichMessage(m, req.userId!)));
+    try {
+      const dbRows = await queryChatMessagesFromDb({
+        chatId,
+        limit: perPage,
+        offset,
+        beforeId,
+        afterId,
+        order,
+        senderId,
+        dateFrom,
+        dateTo,
+      });
+      if (dbRows !== null) {
+        await ensureSendersLoadedFromDb(dbRows.map((m) => m.sender_id));
+        res.json(dbRows.map((m) => enrichMessage(m, req.userId!)));
+        return;
+      }
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось получить историю сообщений' });
       return;
     }
   }
@@ -148,17 +155,21 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   const senderId = senderIdRaw !== null && Number.isInteger(senderIdRaw) && senderIdRaw > 0 ? senderIdRaw : null;
   const dateFromRaw = String(req.query.date_from || '').trim();
   const dateToRaw = String(req.query.date_to || '').trim();
-  const dateFrom = dateFromRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
-  const dateTo = dateToRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
-  const hasFilters = typeFilter !== 'all' && typeFilter !== '' || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
+  const dateFrom = dateFromRaw ? (/^\\d{4}-\\d{2}-\\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
+  const dateTo = dateToRaw ? (/^\\d{4}-\\d{2}-\\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
+  const hasFilters = (typeFilter !== 'all' && typeFilter !== '') || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
+  const authoritative = areAuthoritativePostgresReadsEnabled();
 
   const cacheKey = `chat:${chatId}:search:${makeKey(`${query}|${typeFilter}|${senderId ?? ''}|${dateFrom ?? ''}|${dateTo ?? ''}`)}`;
-  const cached = cacheGet<{ messages: unknown[] }>(cacheKey);
-  if (cached) {
-    res.json(cached);
-    return;
+  if (!authoritative) {
+    const cached = cacheGet<{ messages: unknown[] }>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
   }
 
+  const authoritativeFiles = new Map<number, { mime_type: string } | null>();
   const matchesFilters = (m: MessageRecord): boolean => {
     if (m.is_deleted) return false;
     if (query && !m.body.toLowerCase().includes(query)) return false;
@@ -166,31 +177,45 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
     if (dateFrom && m.created_at < dateFrom) return false;
     if (dateTo && m.created_at > dateTo) return false;
     if (typeFilter === 'media') {
-      const f = m.file_id ? db.files.get(m.file_id) : null;
+      const f = m.file_id
+        ? (authoritative ? authoritativeFiles.get(m.file_id) : db.files.get(m.file_id))
+        : null;
       return m.msg_type === 'media' || Boolean(f && f.mime_type.startsWith('image/'));
     }
     if (typeFilter === 'file') return Boolean(m.file_id) && m.msg_type !== 'voice';
     if (typeFilter === 'voice') return m.msg_type === 'voice';
     if (typeFilter === 'poll') return m.msg_type === 'poll';
-    if (typeFilter === 'links') return Boolean(m.link_preview) || /https?:\/\/\S+/i.test(m.body);
+    if (typeFilter === 'links') return Boolean(m.link_preview) || /https?:\\/\\/\\S+/i.test(m.body);
     return true;
   };
 
   let matched: MessageRecord[] = [];
-  if (query && !hasFilters && isDbPersistenceActive()) {
+  if (authoritative) {
     try {
-      const ftsIds = await searchMessagesRussianFts(chatId, query);
-      if (ftsIds.length > 0) {
-        matched = ftsIds
-          .map((id) => db.messages.get(id))
-          .filter((m): m is MessageRecord => Boolean(m && matchesFilters(m)));
+      const source: MessageRecord[] = [];
+      for (let offset = 0; offset < 1000; offset += 200) {
+        const page = await queryChatMessagesFromDb({ chatId, limit: 200, offset, order: 'desc' });
+        if (page === null) throw new DatabasePersistenceError('Не удалось получить результаты поиска', 503);
+        source.push(...page);
+        if (page.length < 200) break;
       }
-    } catch {
-      // Fallback to in-memory filter
+      if (typeFilter === 'media') {
+        const fileIds = Array.from(new Set(source.map((m) => m.file_id).filter((id): id is number => id !== null)));
+        const files = await Promise.all(fileIds.map((id) => fetchFileFromDb(id)));
+        for (let i = 0; i < fileIds.length; i++) {
+          const file = files[i];
+          if (file === undefined) throw new DatabasePersistenceError('Не удалось получить метаданные вложений', 503);
+          authoritativeFiles.set(fileIds[i]!, file ? { mime_type: file.mime_type } : null);
+        }
+      }
+      await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
+      matched = source.filter(matchesFilters).slice(0, 1000);
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось выполнить поиск по сообщениям' });
+      return;
     }
-  }
-
-  if (matched.length === 0) {
+  } else {
     matched = getChatMessages(chatId)
       .filter(matchesFilters)
       .reverse()
@@ -203,7 +228,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
       author_name: db.users.get(m.sender_id)?.username || '',
     })),
   };
-  cacheSet(cacheKey, payload, 300);
+  if (!authoritative) cacheSet(cacheKey, payload, 300);
   res.json(payload);
 });
 
