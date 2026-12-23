@@ -4,6 +4,8 @@ import { after, before, describe, it } from 'node:test';
 import http from 'node:http';
 import type { PoolClient } from 'pg';
 import { db } from '../src/store.ts';
+import { deleteFileRecordByAvatarPathAsync } from '../src/files.ts';
+import { fetchChatAndMembersFromDb, persistChatAsync } from '../src/db/repository.ts';
 import { indexFileRecord, unindexFileRecord } from '../src/storeIndexes.ts';
 
 let server: http.Server;
@@ -229,6 +231,137 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(personalDelete.status, 200, await personalDelete.text());
+  });
+
+  it('cleans avatar files from PostgreSQL references, not stale local owner indexes', async () => {
+    assert.ok(aclChatId, 'the previous ACL test creates a chat for avatar-reference checks');
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const upload = await fetch(baseUrl + '/files/upload', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'avatar_reference_' + suffix + '.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('avatar reference cleanup').toString('base64'),
+      }),
+    });
+    const uploaded = await upload.json() as any;
+    assert.equal(upload.status, 200, JSON.stringify(uploaded));
+    const fileId = Number(uploaded.id);
+    assert.ok(fileId > 0);
+    aclFileIds.push(fileId);
+    const stored = await pool.query('SELECT storage_key FROM public.files WHERE id = $1', [fileId]);
+    if (stored.rows[0]?.storage_key) aclStorageKeys.push(String(stored.rows[0].storage_key));
+    const avatarPath = '/files/' + fileId + '?preview=1';
+
+    // Write references directly to PostgreSQL, leaving this process's avatar
+    // owner indexes stale (they still report that no avatar references exist).
+    await pool.query('UPDATE public.users SET avatar_path = $2 WHERE id = $1', [userId, avatarPath]);
+    await pool.query('UPDATE public.chats SET avatar_path = $2 WHERE id = $1', [aclChatId, '/files/' + fileId]);
+
+    await pool.query('UPDATE public.users SET avatar_path = NULL WHERE id = $1', [userId]);
+    const sharedAvatar = await deleteFileRecordByAvatarPathAsync(avatarPath);
+    assert.equal(sharedAvatar, false, 'a chat avatar reference must preserve the shared file');
+    let present = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(present.rowCount, 1);
+
+    await pool.query('UPDATE public.chats SET avatar_path = NULL WHERE id = $1', [aclChatId]);
+    const message = await pool.query(
+      "INSERT INTO public.messages (chat_id, sender_id, body, file_id) VALUES ($1, $2, 'avatar reused as attachment', $3) RETURNING id",
+      [aclChatId, userId, fileId]
+    );
+    const messageId = Number(message.rows[0].id);
+    const attachmentReference = await deleteFileRecordByAvatarPathAsync(avatarPath);
+    assert.equal(attachmentReference, false, 'message attachments must not be deleted by avatar cleanup');
+    present = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(present.rowCount, 1);
+
+    await pool.query('DELETE FROM public.messages WHERE id = $1', [messageId]);
+    const staleLocal = db.files.get(fileId);
+    if (staleLocal) unindexFileRecord(staleLocal);
+    db.files.delete(fileId);
+    const orphanDeleted = await deleteFileRecordByAvatarPathAsync(avatarPath);
+    assert.equal(orphanDeleted, true, 'a cold replica should delete an actually orphaned avatar');
+    present = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(present.rowCount, 0);
+    const queued = await pool.query('SELECT storage_key FROM public.file_storage_gc WHERE storage_key = ANY($1::text[])', [aclStorageKeys]);
+    assert.ok(queued.rows.some((row) => row.storage_key === stored.rows[0]?.storage_key),
+      'metadata deletion must enqueue durable object cleanup');
+  });
+
+  it('serializes avatar reference creation against orphan cleanup', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const upload = await fetch(baseUrl + '/files/upload', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'avatar_race_' + suffix + '.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('avatar race').toString('base64'),
+      }),
+    });
+    const uploaded = await upload.json() as any;
+    assert.equal(upload.status, 200, JSON.stringify(uploaded));
+    const fileId = Number(uploaded.id);
+    aclFileIds.push(fileId);
+    const stored = await pool.query('SELECT storage_key FROM public.files WHERE id = $1', [fileId]);
+    if (stored.rows[0]?.storage_key) aclStorageKeys.push(String(stored.rows[0].storage_key));
+    const avatarPath = '/files/' + fileId;
+    const current = await fetchChatAndMembersFromDb(aclChatId!);
+    assert.ok(current);
+
+    const [cleanup, referenceWrite] = await Promise.allSettled([
+      deleteFileRecordByAvatarPathAsync(avatarPath),
+      persistChatAsync({ ...current.chat, avatar_path: avatarPath, updated_at: new Date().toISOString() }),
+    ]);
+    const state = await pool.query(
+      'SELECT f.id, c.avatar_path FROM public.files f CROSS JOIN public.chats c WHERE f.id = $1 AND c.id = $2',
+      [fileId, aclChatId]
+    );
+    const fileExists = state.rowCount === 1;
+    const chatReferencesFile = state.rows[0]?.avatar_path === avatarPath;
+    assert.equal(chatReferencesFile && !fileExists, false,
+      'a committed avatar reference must never point to a deleted file');
+    if (referenceWrite.status === 'rejected') {
+      assert.equal(fileExists, false, 'if cleanup wins, the later avatar reference must fail because the file is gone');
+      assert.equal(cleanup.status, 'fulfilled');
+    } else {
+      assert.equal(fileExists, true, 'if avatar assignment wins, cleanup must preserve the file');
+      assert.equal(chatReferencesFile, true);
+      await persistChatAsync({ ...current.chat, avatar_path: null, updated_at: new Date().toISOString() });
+      await deleteFileRecordByAvatarPathAsync(avatarPath);
+    }
+    await pool.query('UPDATE public.chats SET avatar_path = NULL WHERE id = $1', [aclChatId]);
+  });
+
+  it('does not fall back to local avatar indexes when PostgreSQL reference checks fail', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const upload = await fetch(baseUrl + '/files/upload', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: 'avatar_db_failure_' + suffix + '.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('avatar db failure').toString('base64'),
+      }),
+    });
+    const uploaded = await upload.json() as any;
+    assert.equal(upload.status, 200, JSON.stringify(uploaded));
+    const fileId = Number(uploaded.id);
+    aclFileIds.push(fileId);
+    const avatarPath = '/files/' + fileId;
+
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query('LOCK TABLE public.users IN ACCESS EXCLUSIVE MODE');
+    await assert.rejects(() => deleteFileRecordByAvatarPathAsync(avatarPath));
+    await lockClient.query('ROLLBACK');
+    lockClient.release();
+    lockClient = null;
+
+    const stillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(stillPresent.rowCount, 1, 'a failed reference check must retain the file');
   });
 
   it('returns 503 when authoritative attachment-reference checks fail during deletion', async () => {
