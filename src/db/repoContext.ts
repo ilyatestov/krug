@@ -563,7 +563,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
           UPDATE public.file_storage_gc
           SET attempts = attempts + 1,
               last_error = ${message.slice(0, 1000)},
-              next_attempt_at = ${now} + (interval '1 minute' * LEAST(60, power(2, LEAST(attempts, 6)))),
+              next_attempt_at = now() + (interval '1 minute' * LEAST(60, power(2, LEAST(attempts, 6)))),
               updated_at = now()
           WHERE storage_key = ${storageKey}
         `);
