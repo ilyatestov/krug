@@ -166,26 +166,47 @@ async function finalizeFileRecord(
     created_at: nowIso(),
     expires_at: ttlSeconds !== null ? Date.now() + ttlSeconds * 1000 : null,
   };
+  let quotaResult: Awaited<ReturnType<typeof persistFileWithQuotaAsync>>;
   try {
-    const quotaResult = await persistFileWithQuotaAsync(
+    quotaResult = await persistFileWithQuotaAsync(
       record,
       driver === 'memory' ? null : storageKey,
       getMaxUserStorageBytes(),
       getMaxChatStorageBytes()
     );
-    if (quotaResult !== 'inserted') {
-      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey).catch(() => {});
-      if (quotaResult === 'user_quota') {
-        logAction(userId, 'user_storage_quota_exceeded', `quota=${getMaxUserStorageBytes()} incoming=${size}`);
-        throw new FileQuotaError('Превышена квота хранилища пользователя');
-      }
-      logAction(userId, 'chat_storage_quota_exceeded', `chat_id=${chatId} quota=${getMaxChatStorageBytes()} incoming=${size}`);
-      throw new FileQuotaError('Превышена квота хранилища чата');
-    }
   } catch (err) {
-    // A DB error can have an ambiguous commit outcome. Do not remove the object
-    // on transport/transaction failures; a committed row may already reference it.
+    // The transaction may have committed even if its acknowledgement was lost.
+    // Queue delayed cleanup, but never delete directly: the GC worker checks
+    // PostgreSQL for an active reference before removing the object.
+    if (driver !== 'memory' && storageKey) {
+      await enqueueFileStorageGcAsync(storageKey).catch((cleanupError) => {
+        console.error('Failed to enqueue upload object after persistence error:', cleanupError);
+      });
+    }
     throw err;
+  }
+
+  if (quotaResult !== 'inserted') {
+    if (driver !== 'memory' && storageKey) {
+      try {
+        await deleteEncryptedObject(storageKey);
+      } catch (deleteError) {
+        // The quota transaction definitively rejected the row. Preserve the
+        // existing fast cleanup path, with durable GC as its retry fallback.
+        await enqueueFileStorageGcAsync(storageKey).catch((queueError) => {
+          console.error('Failed to enqueue quota-rejected upload object for GC:', {
+            deleteError,
+            queueError,
+          });
+        });
+      }
+    }
+    if (quotaResult === 'user_quota') {
+      logAction(userId, 'user_storage_quota_exceeded', `quota=${getMaxUserStorageBytes()} incoming=${size}`);
+      throw new FileQuotaError('Превышена квота хранилища пользователя');
+    }
+    logAction(userId, 'chat_storage_quota_exceeded', `chat_id=${chatId} quota=${getMaxChatStorageBytes()} incoming=${size}`);
+    throw new FileQuotaError('Превышена квота хранилища чата');
   }
   db.files.set(id, record);
   indexFileRecord(record);
