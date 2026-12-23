@@ -382,6 +382,17 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       await pool.query('ALTER TABLE public.wiki_pages RENAME COLUMN content_temporarily_unavailable TO content');
     }
 
+    // Revision reads must also fail closed when a required persisted column is unavailable.
+    await pool.query('ALTER TABLE public.wiki_revisions RENAME COLUMN content TO content_temporarily_unavailable');
+    try {
+      const unavailableRevisions = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}/revisions`, {
+        token: owner.token,
+      });
+      assert.equal(unavailableRevisions.status, 503, JSON.stringify(unavailableRevisions.json));
+    } finally {
+      await pool.query('ALTER TABLE public.wiki_revisions RENAME COLUMN content_temporarily_unavailable TO content');
+    }
+
     // A page ID from another workspace must not be usable through this workspace's routes.
     const foreignWorkspace = await request('POST', '/workspaces', {
       token: outsider.token,
