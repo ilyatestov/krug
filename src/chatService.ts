@@ -3,6 +3,7 @@ import { sanitizeText } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDeleteByPrefix } from './cache.ts';
 import {
+  areAuthoritativePostgresReadsEnabled,
   DatabasePersistenceError,
   createDirectOrSavedChatTx,
   createMessageTx,
@@ -250,7 +251,10 @@ export async function createChatMessage(input: CreateChatMessageInput) {
   if (!targetChat) {
     throw new ChatActionError(404, 'Чат не найден');
   }
-  if (!canPostInChat(targetChat, userId)) {
+  // In authoritative PostgreSQL mode the transaction below owns the final
+  // membership/channel-role decision. A stale local role must not deny a
+  // current administrator or grant a revoked member access.
+  if (!areAuthoritativePostgresReadsEnabled() && !canPostInChat(targetChat, userId)) {
     throw new ChatActionError(403, 'В канале могут публиковать только администраторы');
   }
 
@@ -341,7 +345,7 @@ export async function createChatMessage(input: CreateChatMessageInput) {
       now,
       pollDraft: input.pollDraft,
       notifDrafts,
-      requireCurrentPostAccess: input.requireCurrentPostAccess,
+      requireCurrentPostAccess: areAuthoritativePostgresReadsEnabled() || input.requireCurrentPostAccess === true,
       scheduledMessageClaim: input.scheduledMessageClaim,
     });
     msg = created.message;
