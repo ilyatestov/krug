@@ -485,6 +485,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
   const wikiRevisionEntries = snap.wikiRevisions ?? [];
   if (!Array.isArray(wikiRevisionEntries)) throw new Error('Некорректный раздел ревизий Wiki в резервной копии');
   const wikiRevisions: WikiRevisionSnapshotRecord[] = [];
+  let maxWikiRevisionId = 0;
   const seenWikiRevisionIds = new Set<number>();
   const seenWikiRevisionVersions = new Set<string>();
   for (const entry of wikiRevisionEntries as unknown[]) {
@@ -510,6 +511,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
         seenWikiRevisionIds.has(revision.id!) || seenWikiRevisionVersions.has(versionKey)
       ) throw new Error('Некорректные данные ревизии Wiki в резервной копии');
       seenWikiRevisionIds.add(revision.id!);
+      maxWikiRevisionId = Math.max(maxWikiRevisionId, revision.id!);
       seenWikiRevisionVersions.add(versionKey);
       validForPage.push({
         id: revision.id!, page_id: pageId, version: revision.version!,
@@ -521,7 +523,7 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     wikiRevisions.push(...validForPage.slice(-50));
   }
   const wikiPageSeq = wikiPages.reduce((maxId, page) => Math.max(maxId, page.id), Number(snap.seq.wikiPage || 0));
-  const wikiRevisionSeq = wikiRevisions.reduce((maxId, revision) => Math.max(maxId, revision.id), Number(snap.seq.wikiRevision || 0));
+  const wikiRevisionSeq = Math.max(maxWikiRevisionId, Number(snap.seq.wikiRevision || 0));
 
   const organizations = prepareOrganizationSnapshot(snap.organizations, userIds, new Set(workspaces.map((workspace) => workspace.id)));
   const auditLog = Array.isArray(snap.auditLog) ? snap.auditLog.map((a) => ({ ...a })) : [];
