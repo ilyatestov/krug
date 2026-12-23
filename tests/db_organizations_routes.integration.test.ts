@@ -297,6 +297,54 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(workspaceMedia.json.items.some((item: any) =>
       String(item.body).includes('workspace-media-acl-marker-7391')), false);
 
+    // PostgreSQL workspace media must use committed DB messages and file metadata,
+    // not stale or empty process-local caches on a cold replica.
+    const staleMediaMarker = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: 'workspace-media-stale-replica-marker-7392' },
+    });
+    assert.equal(staleMediaMarker.status, 200, JSON.stringify(staleMediaMarker.json));
+    await pool.query('UPDATE public.messages SET is_deleted = 1 WHERE id = $1', [staleMediaMarker.json.id]);
+    const workspaceMediaFile = await request('POST', '/files/upload', {
+      token: owner.token,
+      body: {
+        filename: 'workspace-media-authoritative.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('authoritative workspace media file').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(workspaceMediaFile.status, 200, JSON.stringify(workspaceMediaFile.json));
+    fileIdsToCleanup.push(workspaceMediaFile.json.id);
+    const liveMediaMarker = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token,
+      body: { body: 'workspace-media-live-replica-marker-7393 https://example.com/live-media', file_id: workspaceMediaFile.json.id },
+    });
+    assert.equal(liveMediaMarker.status, 200, JSON.stringify(liveMediaMarker.json));
+
+    localStore.messagesByChat.delete(chatId);
+    localStore.messages.delete(liveMediaMarker.json.id);
+    localStore.files.delete(workspaceMediaFile.json.id);
+    const ownerWorkspaceMedia = await request('GET', `/workspaces/${workspaceId}/media`, { token: owner.token });
+    assert.equal(ownerWorkspaceMedia.status, 200, JSON.stringify(ownerWorkspaceMedia.json));
+    assert.equal(ownerWorkspaceMedia.json.chat_count, 1);
+    assert.ok(ownerWorkspaceMedia.json.items.some((item: any) =>
+      String(item.body).includes('workspace-media-live-replica-marker-7393') &&
+      item.file?.id === workspaceMediaFile.json.id
+    ));
+    assert.equal(ownerWorkspaceMedia.json.items.some((item: any) =>
+      String(item.body).includes('workspace-media-stale-replica-marker-7392')
+    ), false);
+    assert.ok(ownerWorkspaceMedia.json.items.some((item: any) => item.url === 'https://example.com/live-media'));
+
+    // A failed authoritative message query must return 503, never fall back to local cache.
+    await pool.query('ALTER TABLE public.messages RENAME COLUMN chat_id TO chat_id_temporarily_unavailable');
+    try {
+      const unavailableMedia = await request('GET', `/workspaces/${workspaceId}/media`, { token: owner.token });
+      assert.equal(unavailableMedia.status, 503, JSON.stringify(unavailableMedia.json));
+    } finally {
+      await pool.query('ALTER TABLE public.messages RENAME COLUMN chat_id_temporarily_unavailable TO chat_id');
+    }
+
     const wikiTask = await request('POST', `/chats/${chatId}/tasks`, {
       token: owner.token,
       body: { title: 'Deleted linked task marker' },

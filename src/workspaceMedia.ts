@@ -1,7 +1,13 @@
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
 import { isSystemAdmin, resolveChatTitleForViewer } from './chatService.ts';
-import { fetchChatAndMembersFromDb, isChatMemberOrAdminFromDb, isDbPersistenceActive } from './db/repository.ts';
+import {
+  fetchChatAndMembersFromDb,
+  fetchFileFromDb,
+  isChatMemberOrAdminFromDb,
+  isDbPersistenceActive,
+  queryChatMessagesFromDb,
+} from './db/repository.ts';
 import {
   getWorkspaceDetailFromPostgres,
   getWorkspaceFromPostgres,
@@ -15,10 +21,13 @@ import {
   getChatMembers,
   getChatMessages,
   isChatMember,
+  type FileRecord,
   type MessageRecord,
 } from './store.ts';
 
 export const workspaceMediaRouter = Router();
+
+const MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES = 10_000;
 
 export type WorkspaceMediaKind = 'media' | 'files' | 'voice' | 'links';
 
@@ -118,6 +127,9 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
   const counts = { media: 0, files: 0, voice: 0, links: 0 };
   const collected: WorkspaceMediaItem[] = [];
   let accessibleChatCount = 0;
+  let scannedMessageCount = 0;
+  let scanTruncated = false;
+  const fileMetadataCache = new Map<number, NonNullable<Awaited<ReturnType<typeof fetchFileFromDb>>> | null>();
 
   for (const chatId of linkedChatIds) {
     if (isDbPersistenceActive() && !db.chats.has(chatId)) {
@@ -137,12 +149,54 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
     accessibleChatCount += 1;
 
     const chatTitle = resolveChatTitleForViewer(chat, getChatMembers(chatId), userId) || `Чат #${chatId}`;
-    const messages = getChatMessages(chatId);
+    let messages: MessageRecord[];
+    if (isDbPersistenceActive()) {
+      messages = [];
+      let beforeId: number | null = null;
+      while (scannedMessageCount < MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES) {
+        const pageLimit = Math.min(200, MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES - scannedMessageCount);
+        const page = await queryChatMessagesFromDb({
+          chatId, limit: pageLimit, beforeId, order: 'desc',
+        });
+        if (page === null) {
+          res.status(503).json({ detail: 'Не удалось получить материалы рабочего пространства' });
+          return;
+        }
+        messages.push(...page);
+        scannedMessageCount += page.length;
+        if (page.length > 0) beforeId = page[page.length - 1]!.id;
+        if (page.length < pageLimit) break;
+      }
+      if (scannedMessageCount >= MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES) scanTruncated = true;
+    } else {
+      messages = getChatMessages(chatId);
+    }
 
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.is_deleted) continue;
-      const file = m.file_id ? db.files.get(m.file_id) : undefined;
+      let file: FileRecord | null = null;
+      if (m.file_id) {
+        if (fileMetadataCache.has(m.file_id)) {
+          file = fileMetadataCache.get(m.file_id) ?? null;
+        } else if (isDbPersistenceActive()) {
+          try {
+            const databaseFile = await fetchFileFromDb(m.file_id);
+            if (databaseFile === undefined) {
+              res.status(503).json({ detail: 'Не удалось получить метаданные файлов рабочего пространства' });
+              return;
+            }
+            file = databaseFile;
+            fileMetadataCache.set(m.file_id, file);
+          } catch {
+            res.status(503).json({ detail: 'Не удалось получить метаданные файлов рабочего пространства' });
+            return;
+          }
+        } else {
+          file = db.files.get(m.file_id) ?? null;
+          fileMetadataCache.set(m.file_id, file);
+        }
+      }
       const fileMeta = file
         ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
         : null;
@@ -243,5 +297,6 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
     chat_count: accessibleChatCount,
     items: collected.slice(0, limit),
     counts,
+    ...(isDbPersistenceActive() ? { truncated: scanTruncated } : {}),
   });
 });
