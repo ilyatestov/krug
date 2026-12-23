@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { exportStoreSnapshot, restoreStoreSnapshot } from '../src/backup.ts';
+import { exportWikiSnapshotFromMemory } from '../src/wiki.ts';
 
 let server: http.Server;
 let baseUrl = '';
@@ -188,6 +190,20 @@ describe('Stage 3 Wiki: Workspace Knowledge Base, Hierarchy, Cross-Links, Revisi
     const childAfter = await req('GET', `/workspaces/${wsId}/wiki/${childId}`, { token: member.token });
     assert.equal(childAfter.status, 200);
     assert.equal(childAfter.json.page.parent_id, null);
+
+    // Standalone snapshots must preserve Wiki pages and revision history across a memory reset.
+    const snapshot = exportStoreSnapshot({ includeExternalFileData: false });
+    assert.equal(snapshot.wikiPages?.length, 1);
+    assert.equal(snapshot.wikiPages?.[0]?.[0], childId);
+    assert.equal(snapshot.wikiRevisions?.find(([pageId]) => pageId === childId)?.[1].length, 1);
+    resetWikiForTests();
+    assert.equal(exportWikiSnapshotFromMemory().pages.length, 0);
+    restoreStoreSnapshot(snapshot);
+    const restoredWiki = exportWikiSnapshotFromMemory();
+    assert.equal(restoredWiki.pages.length, 1);
+    assert.equal(restoredWiki.pages[0]?.[1].id, childId);
+    assert.equal(restoredWiki.pages[0]?.[1].parent_id, null);
+    assert.equal(restoredWiki.revisions.find(([pageId]) => pageId === childId)?.[1].length, 1);
 
     // Verify SW v27 registers wiki-modals.js
     const sw = fs.readFileSync(path.join(process.cwd(), 'frontend', 'sw.js'), 'utf8');
