@@ -460,17 +460,27 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
   const wikiPages: WikiPageSnapshotRecord[] = [];
   const visitingWikiPages = new Set<number>();
   const visitedWikiPages = new Set<number>();
-  const visitWikiPage = (pageId: number): void => {
-    if (visitedWikiPages.has(pageId)) return;
-    if (visitingWikiPages.has(pageId)) throw new Error('Обнаружен цикл в дереве страниц Wiki резервной копии');
-    visitingWikiPages.add(pageId);
-    const page = wikiPageById.get(pageId)!;
-    if (page.parent_id !== null) visitWikiPage(page.parent_id);
-    visitingWikiPages.delete(pageId);
-    visitedWikiPages.add(pageId);
-    wikiPages.push(page);
-  };
-  for (const pageId of wikiPageById.keys()) visitWikiPage(pageId);
+  for (const startId of wikiPageById.keys()) {
+    if (visitedWikiPages.has(startId)) continue;
+    const chain: number[] = [];
+    let currentId: number | null = startId;
+    while (currentId !== null && !visitedWikiPages.has(currentId)) {
+      if (visitingWikiPages.has(currentId)) {
+        throw new Error('Обнаружен цикл в дереве страниц Wiki резервной копии');
+      }
+      const current = wikiPageById.get(currentId);
+      if (!current) throw new Error('Родительская страница Wiki отсутствует в резервной копии');
+      visitingWikiPages.add(currentId);
+      chain.push(currentId);
+      currentId = current.parent_id;
+    }
+    while (chain.length > 0) {
+      const pageId = chain.pop()!;
+      visitingWikiPages.delete(pageId);
+      visitedWikiPages.add(pageId);
+      wikiPages.push(wikiPageById.get(pageId)!);
+    }
+  }
 
   const wikiRevisionEntries = snap.wikiRevisions ?? [];
   if (!Array.isArray(wikiRevisionEntries)) throw new Error('Некорректный раздел ревизий Wiki в резервной копии');
