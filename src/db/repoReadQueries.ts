@@ -86,8 +86,12 @@ export async function getFileStorageUsageFromDb(opts: { userId?: number; chatId?
   }
 }
 
-function useAuthoritativePostgresReads(): boolean {
+export function areAuthoritativePostgresReadsEnabled(): boolean {
   return isDbPersistenceActive() && !getCustomDbBackendForTests();
+}
+
+function useAuthoritativePostgresReads(): boolean {
+  return areAuthoritativePostgresReadsEnabled();
 }
 
 function fileAclFailure(error: unknown): DatabasePersistenceError {
@@ -292,8 +296,7 @@ export async function searchGlobalMessagesInDb(chatIds: number[], query: string,
     for (const message of mapped) mergeMessageIntoMemDb(message);
     return mapped;
   } catch (error) {
-    console.error('Global message search failed:', error);
-    return [];
+    throw new DatabasePersistenceError('Не удалось выполнить глобальный поиск сообщений', 503, { cause: error });
   }
 }
 
@@ -357,8 +360,7 @@ export async function queryChatMessagesFromDb(opts: DbMessagesQueryOptions): Pro
     }
     return mapped;
   } catch (error) {
-    console.error('Direct SQL message query failed:', error);
-    return null;
+    throw new DatabasePersistenceError('Не удалось получить историю сообщений из базы данных', 503, { cause: error });
   }
 }
 
