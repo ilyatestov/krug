@@ -369,13 +369,13 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   }
   if (file.expires_at !== null && file.expires_at <= Date.now()) {
     try {
-      await deleteFileAsync(fileId);
+      const deletedStorageRef = await deleteFileAsync(fileId);
     } catch (error) {
       res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
         .json({ detail: 'Не удалось удалить истекший файл' });
       return;
     }
-    removeFileRecord(fileId, file, true);
+    removeFileRecord(fileId, file, true, deletedStorageRef ?? undefined);
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
@@ -544,7 +544,7 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
     return;
   }
   try {
-    await deleteFileAsync(fileId);
+    var deletedStorageRef = await deleteFileAsync(fileId);
   } catch (err) {
     if (err instanceof DatabasePersistenceError) {
       res.status(err.statusCode).json({ detail: err.message });
@@ -552,7 +552,7 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
     }
     throw err;
   }
-  removeFileRecord(fileId, file, true);
+  removeFileRecord(fileId, file, true, deletedStorageRef ?? undefined);
   schedulePersistenceFlush(true);
   dispatchWebhook('file_deleted', { id: fileId, filename: file.filename });
   logAction(userId, 'file_deleted', `file_id=${fileId}`, getClientIp(req));
