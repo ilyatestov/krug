@@ -181,7 +181,7 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
   revisionSeq: number;
 }> {
   try {
-    const [pageResult, revisionResult] = await Promise.all([
+    const [pageResult, revisionResult, sequenceResult] = await Promise.all([
       pool.query(
         `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json,
                 version, created_by, updated_by, created_at, updated_at
@@ -197,6 +197,11 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
          WHERE retention_rank <= 50
          ORDER BY page_id ASC, version ASC, id ASC`
       ),
+      pool.query(
+        `SELECT
+           COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_pages', 'id')::regclass), 0) AS page_seq,
+           COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_revisions', 'id')::regclass), 0) AS revision_seq`
+      ),
     ]);
     const pages = pageResult.rows.map(mapPage);
     const revisions = revisionResult.rows.map(mapRevision);
@@ -209,8 +214,8 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
     return {
       pages: pages.map((page) => [page.id, page]),
       revisions: Array.from(revisionsByPage.entries()),
-      pageSeq: pages.reduce((max, page) => Math.max(max, page.id), 0),
-      revisionSeq: revisions.reduce((max, revision) => Math.max(max, revision.id), 0),
+      pageSeq: Math.max(pages.reduce((max, page) => Math.max(max, page.id), 0), Number(sequenceResult.rows[0]?.page_seq ?? 0)),
+      revisionSeq: Math.max(revisions.reduce((max, revision) => Math.max(max, revision.id), 0), Number(sequenceResult.rows[0]?.revision_seq ?? 0)),
     };
   } catch (error) {
     throw persistenceError(error);
