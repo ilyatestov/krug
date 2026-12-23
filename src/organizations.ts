@@ -553,6 +553,42 @@ organizationsRouter.post('/:org_id/members', requireUser, (req: AuthenticatedReq
   res.json({ organization: serializeOrgDetail(org, userId) });
 });
 
+organizationsRouter.post('/:org_id/transfer-ownership', requireUser, (req: AuthenticatedRequest, res: Response) => {
+  const orgId = Number(req.params.org_id);
+  const targetUserId = Number(req.body?.user_id);
+  const userId = req.userId!;
+  const organization = orgsById.get(orgId);
+  if (!organization) {
+    res.status(404).json({ detail: 'Организация не найдена' });
+    return;
+  }
+  if (!Number.isSafeInteger(targetUserId) || targetUserId <= 0 || targetUserId === userId) {
+    res.status(400).json({ detail: 'Укажите другого участника организации' });
+    return;
+  }
+  if (organization.owner_id !== userId || getOrgMember(orgId, userId)?.role !== 'owner') {
+    res.status(403).json({ detail: 'Передать владение может только текущий владелец' });
+    return;
+  }
+  const target = getOrgMember(orgId, targetUserId);
+  const targetUser = db.users.get(targetUserId);
+  if (!target || !targetUser || !targetUser.is_active) {
+    res.status(404).json({ detail: 'Новый владелец должен быть активным участником организации' });
+    return;
+  }
+  const members = membersByOrg.get(orgId)!;
+  const now = nowIso();
+  members.set(userId, { ...getOrgMember(orgId, userId)!, role: 'admin' });
+  members.set(targetUserId, { ...target, role: 'owner' });
+  organization.owner_id = targetUserId;
+  organization.updated_at = now;
+  recordOrgAudit(orgId, userId, 'org_ownership_transferred',
+    `from_user_id=${userId} to_user_id=${targetUserId}`);
+  logAction(userId, 'org_ownership_transferred',
+    `org_id=${orgId} to_user_id=${targetUserId}`, getClientIp(req));
+  res.json({ organization: serializeOrgDetail(organization, userId) });
+});
+
 organizationsRouter.delete('/:org_id/members/:user_id', requireUser, (req: AuthenticatedRequest, res: Response) => {
   const orgId = Number(req.params.org_id);
   const targetUserId = Number(req.params.user_id);

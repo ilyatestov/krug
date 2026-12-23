@@ -15,6 +15,7 @@ import {
   listOrganizationsFromPostgres,
   OrganizationRepositoryActionError,
   removeOrganizationMemberInPostgres,
+  transferOrganizationOwnershipInPostgres,
   unlinkWorkspaceFromOrganizationInPostgres,
 } from '../src/db/organizationRepository.ts';
 
@@ -153,5 +154,24 @@ describe('PostgreSQL organization persistence foundation', { skip: !enabled }, (
       organizationId: organization.id, actorUserId: ownerId, userId: memberId, now,
     }), 'admin');
     assert.equal(await getOrganizationRoleFromPostgres(organization.id, memberId), null);
+
+    await assert.rejects(
+      transferOrganizationOwnershipInPostgres({
+        organizationId: organization.id, actorUserId: otherId, targetUserId: ownerId, now,
+      }),
+      (error: unknown) => error instanceof OrganizationRepositoryActionError && error.statusCode === 403
+    );
+    const transferred = await transferOrganizationOwnershipInPostgres({
+      organizationId: organization.id, actorUserId: ownerId, targetUserId: otherId, now,
+    });
+    assert.equal(transferred.owner_id, otherId);
+    assert.equal((await getOrganizationFromPostgres(organization.id))?.owner_id, otherId);
+    assert.equal(await getOrganizationRoleFromPostgres(organization.id, otherId), 'owner');
+    assert.equal(await getOrganizationRoleFromPostgres(organization.id, ownerId), 'admin');
+    const transferAudit = await listOrganizationAuditFromPostgres(organization.id);
+    assert.ok(transferAudit.some((entry) =>
+      entry.action === 'org_ownership_transferred' &&
+      entry.details === `from_user_id=${ownerId} to_user_id=${otherId}`
+    ));
   });
 });
