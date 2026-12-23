@@ -217,6 +217,40 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(personalDelete.status, 200, await personalDelete.text());
   });
 
+  it('returns 503 when authoritative attachment-reference checks fail during deletion', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const storageKey = `file-delete-acl-db-failure-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [userId, `acl_db_failure_${suffix}.txt`, Buffer.alloc(12, 10).toString('base64'),
+        Buffer.alloc(16, 11).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('x').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query('LOCK TABLE public.messages IN ACCESS EXCLUSIVE MODE');
+
+    const response = await fetch(`${baseUrl}/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(response.status, 503, await response.text());
+
+    await lockClient.query('ROLLBACK');
+    lockClient.release();
+    lockClient = null;
+    const stillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(stillPresent.rowCount, 1, 'a failed ACL lookup must not delete the file');
+  });
+
   it('returns 503 instead of consulting stale local file state after PostgreSQL becomes unavailable', async () => {
     // Hold an ACCESS EXCLUSIVE lock from a separate connection. Repository reads
     // hit PostgreSQL, time out, and must return 503 instead of falling back to cache.
