@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync, enqueueFileStorageGcAsync } from './db/repository.ts';
 import { getCustomDbBackendForTests } from './db/repoTypes.ts';
 import { logAction } from './logging.ts';
 import {
@@ -540,6 +540,11 @@ export async function rotateFileEncryptionKeys(targetKeyId = getActiveEncryption
       // A different rotation won the compare-and-swap. This candidate was
       // never active, so its unique object can be discarded safely.
       if (nextStorageKey) {
+        // Persist a delayed cleanup before the best-effort delete. If object
+        // storage is temporarily unavailable, the GC worker will retry later.
+        await enqueueFileStorageGcAsync(nextStorageKey).catch((error) => {
+          console.error('Failed to enqueue losing file rotation candidate for GC:', error);
+        });
         await deleteEncryptedObject(nextStorageKey).catch(() => {});
       }
       skipped += 1;
