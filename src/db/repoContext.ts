@@ -62,7 +62,7 @@ const NEXT_SEQ_SQL: Record<SeqTableName, ReturnType<typeof sql>> = {
 };
 
 function extractAvatarFileId(avatarPath: string | null | undefined): number | null {
-  const match = /^\\/files\\/(\\d+)(?:\\?.*)?$/.exec(String(avatarPath || '').trim());
+  const match = /^\/files\/(\d+)(?:\?.*)?$/.exec(String(avatarPath || '').trim());
   const fileId = Number(match?.[1]);
   return Number.isInteger(fileId) && fileId > 0 ? fileId : null;
 }
