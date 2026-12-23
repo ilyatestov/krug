@@ -516,19 +516,32 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       deleteObject: (storageKey: string) => Promise<void>,
       now: Date
     ): Promise<'deleted' | 'active' | 'empty' | 'retry'> {
-      const claimed = await exec.execute(sql`
+      // Read a candidate without locking its queue row, then acquire the
+      // per-object lock before FOR UPDATE. Rotation uses the same lock before
+      // touching the file row/queue, keeping lock order consistent.
+      const candidate = await exec.execute(sql`
         SELECT storage_key
         FROM public.file_storage_gc
         WHERE not_before <= ${now} AND next_attempt_at <= ${now}
         ORDER BY next_attempt_at, created_at
+        LIMIT 1
+      `);
+      const storageKey = (candidate as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      if (!storageKey) return 'empty';
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${storageKey}))`);
+      const claimed = await exec.execute(sql`
+        SELECT storage_key
+        FROM public.file_storage_gc
+        WHERE storage_key = ${storageKey}
+          AND not_before <= ${now}
+          AND next_attempt_at <= ${now}
         FOR UPDATE SKIP LOCKED
         LIMIT 1
       `);
-      const storageKey = (claimed as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
-      if (!storageKey) return 'empty';
+      const lockedKey = (claimed as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      if (!lockedKey) return 'empty';
       // Hold the same key lock through the object-store operation. A rotation
       // cannot make this key active between the reference check and deletion.
-      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${storageKey}))`);
       const active = await exec.execute(sql`
         SELECT 1
         FROM public.files
