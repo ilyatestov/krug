@@ -8,7 +8,7 @@ import {
   deleteMessagesTx,
   editMessageTx,
   ensureSendersLoadedFromDb,
-  fetchFileFromDb,
+  fetchFilesByIdsFromDb,
   fetchMessageByIdFromDb,
   isDbPersistenceActive,
   markMessagesReadTx,
@@ -200,11 +200,12 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
       }
       if (typeFilter === 'media') {
         const fileIds = Array.from(new Set(source.map((m) => m.file_id).filter((id): id is number => id !== null)));
-        const files = await Promise.all(fileIds.map((id) => fetchFileFromDb(id)));
-        for (let i = 0; i < fileIds.length; i++) {
-          const file = files[i];
-          if (file === undefined) throw new DatabasePersistenceError('Не удалось получить метаданные вложений', 503);
-          authoritativeFiles.set(fileIds[i]!, file ? { mime_type: file.mime_type } : null);
+        const files = await fetchFilesByIdsFromDb(fileIds);
+        if (files === undefined) throw new DatabasePersistenceError('Не удалось получить метаданные вложений', 503);
+        const filesById = new Map(files.map((file) => [file.id, file]));
+        for (const fileId of fileIds) {
+          const file = filesById.get(fileId) ?? null;
+          authoritativeFiles.set(fileId, file ? { mime_type: file.mime_type } : null);
         }
       }
       await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
