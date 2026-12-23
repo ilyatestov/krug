@@ -139,3 +139,44 @@ groups:
         annotations:
           summary: "Ошибки экспорта OpenTelemetry-трейсов (OTLP)"
           description: "Коллектор OTLP отклоняет или не отвечает: {{ $value }} ошибок за 5 мин."
+
+      - alert: KrugFileStorageGcBacklog
+        expr: krug_file_storage_gc_queue_available == 1 and krug_file_storage_gc_queue_depth > 100
+        for: 10m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Накопилась очередь очистки файлов (> 100 объектов)"
+          description: "В durable GC очереди {{ $value }} объектов. Проверьте object storage и ошибки удаления."
+
+      - alert: KrugFileStorageGcOldestItem
+        expr: krug_file_storage_gc_queue_available == 1 and krug_file_storage_gc_oldest_age_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Объект ожидает очистки более часа"
+          description: "Возраст старейшей задачи file GC: {{ $value }} секунд."
+
+      - alert: KrugFileStorageGcRetries
+        expr: increase(krug_file_storage_gc_retried_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Сбой удаления объектов файлового хранилища"
+          description: "Зафиксированы повторные попытки очистки. Проверьте доступность object storage."
+
+      - alert: KrugFileMaintenanceSchedulerErrors
+        expr: increase(krug_file_storage_gc_scheduler_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+          service: krug-chat
+        annotations:
+          summary: "Ошибка фонового обслуживания файлов"
+          description: "Планировщик retention/GC завершил задачу с ошибкой.";
+
