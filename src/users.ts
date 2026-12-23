@@ -170,10 +170,10 @@ usersRouter.post(
       await persistUserAsync(candidate);
       setUserAvatarPath(user, stored.avatar_path);
       try {
-        await deleteFileRecordByAvatarPathAsync(oldPath);
-      } catch (cleanupError) {
-        console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
-      }
+    await deleteFileRecordByAvatarPathAsync(oldPath);
+  } catch (cleanupError) {
+    console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
+  }
       schedulePersistenceFlush(true);
       logAction(user.id, 'avatar_updated', `file_id=${stored.id}`, getClientIp(req));
       cacheDeleteByPrefix('chatslist:');
