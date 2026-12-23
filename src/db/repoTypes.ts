@@ -117,6 +117,7 @@ export interface DbTxContext {
     storageKey: string | null
   ): Promise<boolean>;
   deleteFileReturning?(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
+  deleteFileIfUnreferencedReturning?(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
   processNextFileStorageGc?(deleteObject: (storageKey: string) => Promise<void>, now: Date): Promise<'deleted' | 'active' | 'empty' | 'retry'>;
   deleteFile(fileId: number): Promise<void>;
   insertNotifications(notifs: NotificationRecord[]): Promise<void>;
