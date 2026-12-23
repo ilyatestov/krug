@@ -83,6 +83,18 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
 
     assert.equal(await getFileStorageUsageFromDb({ userId }), 123);
   });
+
+  it('returns aggregate durable file GC queue health metrics', async () => {
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    const stats = await getFileStorageGcStatsFromDb();
+    assert.ok(stats);
+    for (const key of ['queue_depth', 'due', 'retrying', 'with_errors', 'max_attempts', 'oldest_age_seconds'] as const) {
+      assert.ok(Number.isInteger(stats[key]) && stats[key] >= 0, `invalid GC metric: ${key}`);
+    }
+    assert.ok(stats.due <= stats.queue_depth);
+    assert.ok(stats.retrying <= stats.queue_depth);
+    assert.ok(stats.with_errors <= stats.queue_depth);
+  });
   it('deletes expired file metadata from PostgreSQL instead of pruning only the local cache', async () => {
     process.env['KRUG_ENABLE_DB_TESTS'] = '1';
     assert.ok(userId, 'the authoritative file read test must create the fixture user');
