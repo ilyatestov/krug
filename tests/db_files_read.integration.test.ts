@@ -9,6 +9,7 @@ import type { FileRecord } from '../src/storeTypes.ts';
 import {
   fetchFileFromDb,
   getFileStorageUsageFromDb,
+  getFileStorageGcStatsFromDb,
   listFilesFromDb,
 } from '../src/db/repository.ts';
 
