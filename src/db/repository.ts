@@ -81,6 +81,7 @@ export {
   fetchFileFromDb,
   deleteExpiredFilesFromDb,
   getFileStorageUsageFromDb,
+  getFileStorageGcStatsFromDb,
   listFilesFromDb,
   hasActiveUserAvatarFileFromDb,
   getWikiTaskFromDb,

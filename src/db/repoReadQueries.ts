@@ -385,3 +385,46 @@ export async function queryAuditLogFromDb(opts: { limit: number; userId?: number
     return null;
   }
 }
+
+
+export interface FileStorageGcQueueStats {
+  queue_depth: number;
+  due: number;
+  retrying: number;
+  with_errors: number;
+  max_attempts: number;
+  oldest_age_seconds: number;
+}
+
+export async function getFileStorageGcStatsFromDb(): Promise<FileStorageGcQueueStats | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const result = await pgDb.execute(sql`
+      SELECT
+        COUNT(*)::int AS queue_depth,
+        COUNT(*) FILTER (WHERE not_before <= now() AND next_attempt_at <= now())::int AS due,
+        COUNT(*) FILTER (WHERE attempts > 0)::int AS retrying,
+        COUNT(*) FILTER (WHERE last_error IS NOT NULL)::int AS with_errors,
+        COALESCE(MAX(attempts), 0)::int AS max_attempts,
+        COALESCE(EXTRACT(EPOCH FROM (now() - MIN(created_at))), 0)::int AS oldest_age_seconds
+      FROM public.file_storage_gc
+    `);
+    const row = (result as unknown as { rows?: Array<Record<string, unknown>> }).rows?.[0];
+    if (!row) throw new Error('GC queue aggregate returned no row');
+    const numberField = (key: string): number => {
+      const value = Number(row[key]);
+      if (!Number.isFinite(value) || value < 0) throw new Error(`Invalid GC metric: ${key}`);
+      return Math.trunc(value);
+    };
+    return {
+      queue_depth: numberField('queue_depth'),
+      due: numberField('due'),
+      retrying: numberField('retrying'),
+      with_errors: numberField('with_errors'),
+      max_attempts: numberField('max_attempts'),
+      oldest_age_seconds: numberField('oldest_age_seconds'),
+    };
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить метрики очереди очистки файлов', 503, { cause: error });
+  }
+}

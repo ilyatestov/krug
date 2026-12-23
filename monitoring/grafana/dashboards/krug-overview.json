@@ -102,6 +102,30 @@
         { "expr": "rate(krug_otel_export_errors_total[5m])", "legendFormat": "OTel errors/s" },
         { "expr": "rate(krug_cache_hits_total[5m]) / clamp_min(rate(krug_cache_hits_total[5m]) + rate(krug_cache_misses_total[5m]), 0.001)", "legendFormat": "Cache Hit Ratio" }
       ]
+    },
+    {
+      "id": 10,
+      "title": "Очередь очистки файлов (GC)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 21, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "krug_file_storage_gc_queue_depth", "legendFormat": "В очереди" },
+        { "expr": "krug_file_storage_gc_due", "legendFormat": "Готово к обработке" },
+        { "expr": "krug_file_storage_gc_retrying", "legendFormat": "С повторами" },
+        { "expr": "krug_file_storage_gc_with_errors", "legendFormat": "С ошибками" }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Возраст и результат очистки файлов",
+      "type": "timeseries",
+      "gridPos": { "x": 12, "y": 21, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "krug_file_storage_gc_oldest_age_seconds", "legendFormat": "Возраст старейшей задачи (сек)" },
+        { "expr": "krug_file_storage_gc_max_attempts", "legendFormat": "Максимум попыток" },
+        { "expr": "rate(krug_file_storage_gc_deleted_total[5m])", "legendFormat": "Удалено/сек" },
+        { "expr": "rate(krug_file_storage_gc_retried_total[5m])", "legendFormat": "Повторных ошибок/сек" }
+      ]
     }
   ]
 }

@@ -73,6 +73,19 @@ export interface PrometheusExtraMetrics {
     export_errors: number;
     queue_depth: number;
   };
+  storageGc?: {
+    queue_available: boolean;
+    queue_depth: number;
+    due: number;
+    retrying: number;
+    with_errors: number;
+    max_attempts: number;
+    oldest_age_seconds: number;
+    deleted_total: number;
+    active_total: number;
+    retried_total: number;
+    scheduler_errors_total: number;
+  };
 }
 
 function escapePromLabel(val: string): string {
@@ -273,6 +286,42 @@ export class MetricsCollector {
       lines.push('# HELP krug_pubsub_publish_errors_total Redis Pub/Sub publish errors');
       lines.push('# TYPE krug_pubsub_publish_errors_total counter');
       lines.push(`krug_pubsub_publish_errors_total ${extra.realtime.pubsubPublishErrors}`);
+    }
+
+    if (extra?.storageGc) {
+      lines.push('# HELP krug_file_storage_gc_queue_available Whether authoritative PostgreSQL GC queue metrics are available');
+      lines.push('# TYPE krug_file_storage_gc_queue_available gauge');
+      lines.push(`krug_file_storage_gc_queue_available ${extra.storageGc.queue_available ? 1 : 0}`);
+      lines.push('# HELP krug_file_storage_gc_queue_depth Number of durable file objects awaiting cleanup');
+      lines.push('# TYPE krug_file_storage_gc_queue_depth gauge');
+      lines.push(`krug_file_storage_gc_queue_depth ${extra.storageGc.queue_depth}`);
+      lines.push('# HELP krug_file_storage_gc_due Number of file GC entries currently eligible for processing');
+      lines.push('# TYPE krug_file_storage_gc_due gauge');
+      lines.push(`krug_file_storage_gc_due ${extra.storageGc.due}`);
+      lines.push('# HELP krug_file_storage_gc_retrying Number of file GC entries with at least one failed attempt');
+      lines.push('# TYPE krug_file_storage_gc_retrying gauge');
+      lines.push(`krug_file_storage_gc_retrying ${extra.storageGc.retrying}`);
+      lines.push('# HELP krug_file_storage_gc_with_errors Number of file GC entries with a recorded error');
+      lines.push('# TYPE krug_file_storage_gc_with_errors gauge');
+      lines.push(`krug_file_storage_gc_with_errors ${extra.storageGc.with_errors}`);
+      lines.push('# HELP krug_file_storage_gc_max_attempts Highest retry count among queued file GC entries');
+      lines.push('# TYPE krug_file_storage_gc_max_attempts gauge');
+      lines.push(`krug_file_storage_gc_max_attempts ${extra.storageGc.max_attempts}`);
+      lines.push('# HELP krug_file_storage_gc_oldest_age_seconds Age of the oldest queued file GC entry');
+      lines.push('# TYPE krug_file_storage_gc_oldest_age_seconds gauge');
+      lines.push(`krug_file_storage_gc_oldest_age_seconds ${extra.storageGc.oldest_age_seconds}`);
+      lines.push('# HELP krug_file_storage_gc_deleted_total File storage objects successfully removed by this process');
+      lines.push('# TYPE krug_file_storage_gc_deleted_total counter');
+      lines.push(`krug_file_storage_gc_deleted_total ${extra.storageGc.deleted_total}`);
+      lines.push('# HELP krug_file_storage_gc_active_total GC entries discarded because the object is still referenced');
+      lines.push('# TYPE krug_file_storage_gc_active_total counter');
+      lines.push(`krug_file_storage_gc_active_total ${extra.storageGc.active_total}`);
+      lines.push('# HELP krug_file_storage_gc_retried_total File storage GC deletion failures scheduled for retry by this process');
+      lines.push('# TYPE krug_file_storage_gc_retried_total counter');
+      lines.push(`krug_file_storage_gc_retried_total ${extra.storageGc.retried_total}`);
+      lines.push('# HELP krug_file_storage_gc_scheduler_errors_total File maintenance scheduler failures on this process');
+      lines.push('# TYPE krug_file_storage_gc_scheduler_errors_total counter');
+      lines.push(`krug_file_storage_gc_scheduler_errors_total ${extra.storageGc.scheduler_errors_total}`);
     }
 
     if (extra?.telemetry) {

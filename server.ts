@@ -22,9 +22,10 @@ import {
 import { cacheStats } from './src/cache.ts';
 import { callsRouter } from './src/calls.ts';
 import { chatRouter, inviteRouter, searchRouter } from './src/chat.ts';
-import { ensureHydratedFromDb, isDbPersistenceActive } from './src/db/repository.ts';
+import { ensureHydratedFromDb, getFileStorageGcStatsFromDb, isDbPersistenceActive } from './src/db/repository.ts';
 import {
   filesRouter,
+  getFileStorageGcRuntimeStats,
   startFileRetentionScheduler,
   validateProductionEncryptionConfig,
 } from './src/files.ts';
@@ -73,6 +74,37 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const FRONTEND_DIR = path.join(__dirname, 'frontend');
+
+async function getStorageGcMetricsSnapshot() {
+  const runtime = getFileStorageGcRuntimeStats();
+  try {
+    const queue = await getFileStorageGcStatsFromDb();
+    return {
+      queue_available: queue !== null,
+      queue_depth: queue?.queue_depth ?? 0,
+      due: queue?.due ?? 0,
+      retrying: queue?.retrying ?? 0,
+      with_errors: queue?.with_errors ?? 0,
+      max_attempts: queue?.max_attempts ?? 0,
+      oldest_age_seconds: queue?.oldest_age_seconds ?? 0,
+      ...runtime,
+    };
+  } catch (error) {
+    console.warn('[metrics] file storage GC queue snapshot unavailable', {
+      error_name: error instanceof Error ? error.name : 'UnknownError',
+    });
+    return {
+      queue_available: false,
+      queue_depth: 0,
+      due: 0,
+      retrying: 0,
+      with_errors: 0,
+      max_attempts: 0,
+      oldest_age_seconds: 0,
+      ...runtime,
+    };
+  }
+}
 
 export function createApp() {
   validateProductionEncryptionConfig();
@@ -328,7 +360,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
 </html>`);
   });
 
-  app.get('/metrics', requireAdmin, (_req: Request, res: Response) => {
+  app.get('/metrics', requireAdmin, async (_req: Request, res: Response) => {
     res.json({
       metrics: metricsCollector.snapshot(),
       cache: cacheStats(),
@@ -339,6 +371,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
       },
       realtime: getRealtimeStats(),
       telemetry: getTelemetryStats(),
+      storage_gc: await getStorageGcMetricsSnapshot(),
     });
   });
 
@@ -351,7 +384,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
       }
       requireAdmin(req, res, next);
     },
-    (_req: Request, res: Response) => {
+    async (_req: Request, res: Response) => {
       res.setHeader('Content-Type', 'text/plain; version=0.0.4; charset=utf-8');
       res.send(
         metricsCollector.toPrometheus(getWsConnectionCount(), cacheStats(), getSseConnectionCount(), {
@@ -360,6 +393,7 @@ fetch('/openapi.yaml').then(r => r.text()).then(yaml => {
           scheduled: getScheduledQueueStats(),
           realtime: getRealtimeStats(),
           telemetry: getTelemetryStats(),
+          storageGc: await getStorageGcMetricsSnapshot(),
         })
       );
     }

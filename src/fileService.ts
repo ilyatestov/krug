@@ -46,6 +46,53 @@ import {
 
 let retentionTimer: NodeJS.Timeout | null = null;
 let lastRetentionSweepAt = 0;
+let maintenancePassInFlight = false;
+const fileStorageGcRuntimeStats = {
+  deleted_total: 0,
+  active_total: 0,
+  retried_total: 0,
+  scheduler_errors_total: 0,
+};
+
+export function getFileStorageGcRuntimeStats() {
+  return { ...fileStorageGcRuntimeStats };
+}
+
+async function runFileMaintenancePass(): Promise<void> {
+  if (maintenancePassInFlight) return;
+  maintenancePassInFlight = true;
+  try {
+    const [retention, gc] = await Promise.allSettled([
+      pruneExpiredFilesAsync(),
+      processFileStorageGcBatchAsync(deleteEncryptedObject, 20),
+    ]);
+    if (retention.status === 'rejected') {
+      fileStorageGcRuntimeStats.scheduler_errors_total += 1;
+      console.error('[file-maintenance] retention sweep failed', {
+        error_name: retention.reason instanceof Error ? retention.reason.name : 'UnknownError',
+      });
+    }
+    if (gc.status === 'rejected') {
+      fileStorageGcRuntimeStats.scheduler_errors_total += 1;
+      console.error('[file-maintenance] storage GC batch failed', {
+        error_name: gc.reason instanceof Error ? gc.reason.name : 'UnknownError',
+      });
+    } else {
+      fileStorageGcRuntimeStats.deleted_total += gc.value.deleted;
+      fileStorageGcRuntimeStats.active_total += gc.value.active;
+      fileStorageGcRuntimeStats.retried_total += gc.value.retried;
+      if (gc.value.retried > 0) {
+        console.warn('[file-maintenance] storage GC objects scheduled for retry', {
+          retried: gc.value.retried,
+          deleted: gc.value.deleted,
+          active: gc.value.active,
+        });
+      }
+    }
+  } finally {
+    maintenancePassInFlight = false;
+  }
+}
 
 export function getMaxUserStorageBytes(): number {
   return resolveQuotaBytes('KRUG_MAX_USER_STORAGE_BYTES', 100 * 1024 * 1024);
@@ -637,12 +684,7 @@ export function startFileRetentionScheduler(intervalMs?: number): NodeJS.Timeout
   retentionTimer = setInterval(() => {
     // Retention and delayed object GC are independent durable jobs. Both are
     // safe to run on every replica; PostgreSQL coordinates the GC workers.
-    void Promise.all([
-      pruneExpiredFilesAsync(),
-      processFileStorageGcBatchAsync(deleteEncryptedObject, 20),
-    ]).catch(() => {
-      // Non-fatal background maintenance pass; later sweeps retry.
-    });
+    void runFileMaintenancePass();
   }, resolvedMs);
   retentionTimer.unref();
   return retentionTimer;
