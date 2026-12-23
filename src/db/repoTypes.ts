@@ -116,6 +116,7 @@ export interface DbTxContext {
     expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
     storageKey: string | null
   ): Promise<boolean>;
+  deleteFileReturning?(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
   deleteFile(fileId: number): Promise<void>;
   insertNotifications(notifs: NotificationRecord[]): Promise<void>;
   upsertNotification(notif: NotificationRecord): Promise<void>;
