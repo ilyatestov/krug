@@ -1,4 +1,5 @@
 import { relations, sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   boolean,
   check,
@@ -509,6 +510,54 @@ export const fileStorageGc = pgTable(
   },
   (table) => [
     index('file_storage_gc_due_idx').on(table.nextAttemptAt, table.notBefore, table.createdAt),
+  ]
+);
+
+
+export const wikiPages = pgTable(
+  'wiki_pages',
+  {
+    id: serial('id').primaryKey(),
+    workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
+    parentId: integer('parent_id').references((): AnyPgColumn => wikiPages.id, { onDelete: 'set null' }),
+    title: text('title').notNull(),
+    content: text('content').notNull().default(''),
+    linkedChatIdsJson: text('linked_chat_ids_json').notNull().default('[]'),
+    linkedTaskIdsJson: text('linked_task_ids_json').notNull().default('[]'),
+    version: integer('version').notNull().default(1),
+    createdBy: integer('created_by').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    updatedBy: integer('updated_by').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('wiki_pages_title_length_check', sql`char_length(${table.title}) BETWEEN 1 AND 120`),
+    check('wiki_pages_content_length_check', sql`char_length(${table.content}) <= 50000`),
+    check('wiki_pages_version_check', sql`${table.version} > 0`),
+    check('wiki_pages_linked_chat_ids_json_check', sql`jsonb_typeof(${table.linkedChatIdsJson}::jsonb) = 'array'`),
+    check('wiki_pages_linked_task_ids_json_check', sql`jsonb_typeof(${table.linkedTaskIdsJson}::jsonb) = 'array'`),
+    index('wiki_pages_workspace_parent_idx').on(table.workspaceId, table.parentId, table.id),
+    index('wiki_pages_workspace_title_idx').on(table.workspaceId, table.title, table.id),
+  ]
+);
+
+export const wikiRevisions = pgTable(
+  'wiki_revisions',
+  {
+    id: serial('id').primaryKey(),
+    pageId: integer('page_id').notNull().references(() => wikiPages.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    title: text('title').notNull(),
+    content: text('content').notNull(),
+    editorId: integer('editor_id').notNull().references(() => users.id, { onDelete: 'restrict' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('wiki_revisions_version_check', sql`${table.version} > 0`),
+    check('wiki_revisions_title_length_check', sql`char_length(${table.title}) BETWEEN 1 AND 120`),
+    check('wiki_revisions_content_length_check', sql`char_length(${table.content}) <= 50000`),
+    uniqueIndex('wiki_revisions_page_version_uidx').on(table.pageId, table.version),
+    index('wiki_revisions_page_created_idx').on(table.pageId, table.createdAt, table.id),
   ]
 );
 
