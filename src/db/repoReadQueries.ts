@@ -29,6 +29,16 @@ export async function fetchFileFromDb(fileId: number): Promise<FileRecord | null
   }
 }
 
+export async function deleteExpiredFilesFromDb(now = new Date()): Promise<FileRecord[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.delete(files).where(lte(files.expiresAt, now)).returning();
+    return rows.map(mapDbFileRow);
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось удалить истекшие файлы из базы данных', 503, { cause: error });
+  }
+}
+
 export async function listFilesFromDb(opts: { userId?: number; chatId?: number; limit: number }): Promise<FileRecord[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
