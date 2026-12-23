@@ -362,6 +362,15 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(restoredWikiPage.json.page.title, 'ACL boundary');
     assert.equal(restoredWikiPage.json.page.content, 'Workspace-only page');
 
+    // A database error must return 503 rather than silently falling back to the now-empty local maps.
+    await pool.query('ALTER TABLE public.wiki_pages RENAME TO wiki_pages_temporarily_unavailable');
+    try {
+      const unavailableWiki = await request('GET', `/workspaces/${workspaceId}/wiki`, { token: owner.token });
+      assert.equal(unavailableWiki.status, 503, JSON.stringify(unavailableWiki.json));
+    } finally {
+      await pool.query('ALTER TABLE public.wiki_pages_temporarily_unavailable RENAME TO wiki_pages');
+    }
+
     // A page ID from another workspace must not be usable through this workspace's routes.
     const foreignWorkspace = await request('POST', '/workspaces', {
       token: outsider.token,
