@@ -174,6 +174,43 @@ async function appendRevision(
   return mapRevision(result.rows[0]);
 }
 
+export async function exportWikiSnapshotFromPostgres(): Promise<{
+  pages: Array<[number, WikiPageRow]>;
+  revisions: Array<[number, WikiRevisionRow[]]>;
+  pageSeq: number;
+  revisionSeq: number;
+}> {
+  try {
+    const [pageResult, revisionResult] = await Promise.all([
+      pool.query(
+        `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json,
+                version, created_by, updated_by, created_at, updated_at
+         FROM public.wiki_pages ORDER BY id ASC`
+      ),
+      pool.query(
+        `SELECT id, page_id, version, title, content, editor_id, created_at
+         FROM public.wiki_revisions ORDER BY page_id ASC, version ASC, id ASC`
+      ),
+    ]);
+    const pages = pageResult.rows.map(mapPage);
+    const revisions = revisionResult.rows.map(mapRevision);
+    const revisionsByPage = new Map<number, WikiRevisionRow[]>();
+    for (const revision of revisions) {
+      const list = revisionsByPage.get(revision.page_id) ?? [];
+      list.push(revision);
+      revisionsByPage.set(revision.page_id, list);
+    }
+    return {
+      pages: pages.map((page) => [page.id, page]),
+      revisions: Array.from(revisionsByPage.entries()),
+      pageSeq: pages.reduce((max, page) => Math.max(max, page.id), 0),
+      revisionSeq: revisions.reduce((max, revision) => Math.max(max, revision.id), 0),
+    };
+  } catch (error) {
+    throw persistenceError(error);
+  }
+}
+
 export async function listWikiPagesFromPostgres(workspaceId: number): Promise<WikiPageRow[]> {
   try {
     const result = await pool.query(
