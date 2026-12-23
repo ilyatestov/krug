@@ -155,8 +155,8 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   const senderId = senderIdRaw !== null && Number.isInteger(senderIdRaw) && senderIdRaw > 0 ? senderIdRaw : null;
   const dateFromRaw = String(req.query.date_from || '').trim();
   const dateToRaw = String(req.query.date_to || '').trim();
-  const dateFrom = dateFromRaw ? (/^\\d{4}-\\d{2}-\\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
-  const dateTo = dateToRaw ? (/^\\d{4}-\\d{2}-\\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
+  const dateFrom = dateFromRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
+  const dateTo = dateToRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
   const hasFilters = (typeFilter !== 'all' && typeFilter !== '') || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
   const authoritative = areAuthoritativePostgresReadsEnabled();
 
@@ -185,7 +185,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
     if (typeFilter === 'file') return Boolean(m.file_id) && m.msg_type !== 'voice';
     if (typeFilter === 'voice') return m.msg_type === 'voice';
     if (typeFilter === 'poll') return m.msg_type === 'poll';
-    if (typeFilter === 'links') return Boolean(m.link_preview) || /https?:\\/\\/\\S+/i.test(m.body);
+    if (typeFilter === 'links') return Boolean(m.link_preview) || /https?:\/\/\S+/i.test(m.body);
     return true;
   };
 
