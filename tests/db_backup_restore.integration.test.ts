@@ -199,6 +199,7 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       id === wikiChild.id && page.parent_id === wikiRoot.id
     ));
     assert.equal(snapshot.wikiRevisions?.find(([pageId]) => pageId === wikiRoot.id)?.[1].length, 2);
+    snapshot.wikiPages?.reverse();
     const legacySnapshot = { ...snapshot, wikiPages: undefined, wikiRevisions: undefined };
     const legacyPrepared = prepareSnapshotForRestore(legacySnapshot);
     assert.deepEqual(legacyPrepared.wikiPages, []);
