@@ -82,6 +82,14 @@ export function createAuthController({
     actions.closeEmojiPicker();
     if (dom.mentionPopup) dom.mentionPopup.classList.add('hidden');
     media.clearThumbCache();
+    try {
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_MEDIA_CACHE' });
+      }
+      if (typeof caches !== 'undefined' && caches.delete) {
+        void caches.delete('krug-media-v1').catch(() => {});
+      }
+    } catch {}
     realtime.disconnect();
     document.title = 'Круг — чат';
     if (dom.tabFolderUnread) dom.tabFolderUnread.textContent = 'Новые';

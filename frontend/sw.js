@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v31';
+const CACHE_NAME = 'krug-shell-v33';
 const MEDIA_CACHE_NAME = 'krug-media-v1';
 const MAX_MEDIA_CACHE_ENTRIES = 60;
 const MAX_MEDIA_CACHE_BYTES = 5 * 1024 * 1024;
@@ -73,8 +73,13 @@ self.addEventListener('install', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) return;
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'CLEAR_MEDIA_CACHE') {
+    event.waitUntil(caches.delete(MEDIA_CACHE_NAME).catch(() => {}));
   }
 });
 
@@ -124,6 +129,8 @@ self.addEventListener('fetch', (event) => {
               const copy = res.clone();
               void cache.put(req, copy).then(() => trimMediaCache(cache)).catch(() => {});
             }
+          } else if (res && (res.status === 401 || res.status === 403 || res.status === 404)) {
+            void cache.delete(req).catch(() => {});
           }
           return res;
         } catch {

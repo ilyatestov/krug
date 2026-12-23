@@ -175,9 +175,11 @@ export function initStaticIcons(dom) {
   if (dom.workspaceManageBtn) setButtonIcon(dom.workspaceManageBtn, 'grid', '', 15);
   if (dom.mobileBackBtn) setButtonIcon(dom.mobileBackBtn, 'chevronLeft', 'Чаты', 15);
   if (dom.sidebarToggleBtn) setButtonIcon(dom.sidebarToggleBtn, 'panelLeft', '', 16);
+  if (dom.helpBtn) setButtonIcon(dom.helpBtn, 'help', '', 16);
   if (dom.sharedMediaBtn) setButtonIcon(dom.sharedMediaBtn, 'layers', '', 16);
   if (dom.selectModeBtn) setButtonIcon(dom.selectModeBtn, 'checkSquare', '', 16);
   if (dom.pinChatBtn) setButtonIcon(dom.pinChatBtn, 'pin', '', 16);
+  if (dom.muteChatBtn) setButtonIcon(dom.muteChatBtn, 'bell', '', 16);
   if (dom.searchToggleBtn) setButtonIcon(dom.searchToggleBtn, 'search', '', 16);
   if (dom.membersBtn) setButtonIcon(dom.membersBtn, 'users', '', 16);
   if (dom.chatSettingsBtn) setButtonIcon(dom.chatSettingsBtn, 'settings', '', 16);
