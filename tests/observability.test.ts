@@ -154,6 +154,11 @@ describe('Observability: OpenTelemetry Tracing & Prometheus Monitoring', () => {
       assert.match(text, /krug_pubsub_publish_errors_total /);
       assert.match(text, /krug_ws_replay_gaps_total /);
       assert.match(text, /krug_otel_spans_exported_total /);
+      assert.match(text, /krug_file_storage_gc_queue_available 0/);
+      assert.match(text, /krug_file_storage_gc_queue_depth 0/);
+      assert.match(text, /krug_file_storage_gc_oldest_age_seconds 0/);
+      assert.match(text, /krug_file_storage_gc_deleted_total 0/);
+      assert.match(text, /krug_file_storage_gc_scheduler_errors_total 0/);
     } finally {
       server.close();
     }
@@ -166,6 +171,7 @@ describe('Observability: OpenTelemetry Tracing & Prometheus Monitoring', () => {
     );
     const dashboard = JSON.parse(dashboardRaw) as { panels?: Array<{ targets?: Array<{ expr?: string }> }> };
     assert.ok(Array.isArray(dashboard.panels) && dashboard.panels.length >= 6);
+    assert.ok(dashboard.panels.some((panel) => panel.targets?.some((target) => target.expr?.includes('krug_file_storage_gc_queue_depth'))));
 
     const alertsRaw = fs.readFileSync(
       path.join(process.cwd(), 'monitoring/prometheus/alerts.yml'),
@@ -178,6 +184,9 @@ describe('Observability: OpenTelemetry Tracing & Prometheus Monitoring', () => {
     assert.match(alertsRaw, /KrugScheduledQueueBacklog/);
     assert.match(alertsRaw, /KrugPubSubPublishErrors/);
     assert.match(alertsRaw, /KrugOtelExportErrors/);
+    assert.match(alertsRaw, /KrugFileStorageGcBacklog/);
+    assert.match(alertsRaw, /KrugFileStorageGcOldestItem/);
+    assert.match(alertsRaw, /KrugFileStorageGcRetries/);
 
     const scrapeRaw = fs.readFileSync(
       path.join(process.cwd(), 'monitoring/prometheus/prometheus.yml'),
