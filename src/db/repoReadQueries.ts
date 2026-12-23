@@ -29,6 +29,18 @@ export async function fetchFileFromDb(fileId: number): Promise<FileRecord | null
   }
 }
 
+export async function fetchFilesByIdsFromDb(fileIds: number[]): Promise<FileRecord[] | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  const ids = Array.from(new Set(fileIds.filter((id) => Number.isInteger(id) && id > 0)));
+  if (ids.length === 0) return [];
+  try {
+    const rows = await pgDb.select().from(files).where(inArray(files.id, ids));
+    return rows.map(mapDbFileRow);
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить метаданные вложений из базы данных', 503, { cause: error });
+  }
+}
+
 export async function deleteExpiredFilesFromDb(now = new Date()): Promise<FileRecord[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
