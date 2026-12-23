@@ -44,6 +44,31 @@ export interface SnapshotSeqState {
   workspace: number;
 }
 
+export interface WikiPageSnapshotRecord {
+  id: number;
+  workspace_id: number;
+  parent_id: number | null;
+  title: string;
+  content: string;
+  linked_chat_ids: number[];
+  linked_task_ids: number[];
+  version: number;
+  created_by: number;
+  updated_by: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WikiRevisionSnapshotRecord {
+  id: number;
+  page_id: number;
+  version: number;
+  title: string;
+  content: string;
+  editor_id: number;
+  created_at: string;
+}
+
 export interface PreparedSnapshotState {
   users: UserRecord[];
   sessions: SessionRecord[];
@@ -66,6 +91,8 @@ export interface PreparedSnapshotState {
   workspaces: WorkspaceRecord[];
   workspaceMembers: WorkspaceMemberRecord[];
   workspaceChats: WorkspaceChatRecord[];
+  wikiPages: WikiPageSnapshotRecord[];
+  wikiRevisions: WikiRevisionSnapshotRecord[];
   organizations: OrganizationSnapshot;
   auditLog: AuditLogRecord[];
   seq: SnapshotSeqState;
@@ -104,6 +131,8 @@ const TRUNCATE_RESTORE_SQL = `TRUNCATE TABLE
   public.organizations,
   public.workspace_chats,
   public.workspace_members,
+  public.wiki_revisions,
+  public.wiki_pages,
   public.workspaces,
   public.chat_tasks,
   public.scheduled_messages,
@@ -147,6 +176,8 @@ const SERIAL_SEQUENCE_TABLES: ReadonlyArray<{ table: string; seqKey?: keyof Snap
   { table: 'scheduled_messages', seqKey: 'scheduledMessage' },
   { table: 'chat_tasks', seqKey: 'task' },
   { table: 'workspaces', seqKey: 'workspace' },
+  { table: 'wiki_pages', seqKey: 'wikiPage' },
+  { table: 'wiki_revisions', seqKey: 'wikiRevision' },
   { table: 'organizations' },
   { table: 'organization_audit' },
 ];
@@ -613,6 +644,7 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
       );
     }
 
+    const validTaskIds = new Set<number>();
     for (const t of state.chatTasks) {
       if (
         !Number.isInteger(t.id) ||
@@ -622,6 +654,7 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
       ) {
         continue;
       }
+      validTaskIds.add(t.id);
       const isDone = Number(t.is_done) ? 1 : 0;
       const assigneeId = t.assignee_id !== null && validUserIds.has(t.assignee_id) ? t.assignee_id : null;
       const completedBy = t.completed_by !== null && validUserIds.has(t.completed_by) ? t.completed_by : null;
@@ -712,6 +745,57 @@ export async function restorePreparedSnapshotToPostgres(state: PreparedSnapshotS
          VALUES ($1, $2, $3, $4)`,
         [wc.workspace_id, wc.chat_id, wc.added_by, toTimestamp(wc.added_at, fallbackNow)]
       );
+    }
+
+    const validWikiPageIds = new Set<number>();
+    const seenWikiPageIds = new Set<number>();
+    for (const page of state.wikiPages) {
+      if (
+        !Number.isSafeInteger(page.id) || page.id <= 0 ||
+        !validWorkspaceIds.has(page.workspace_id) ||
+        !validUserIds.has(page.created_by) || !validUserIds.has(page.updated_by) ||
+        seenWikiPageIds.has(page.id) ||
+        (page.parent_id !== null && !validWikiPageIds.has(page.parent_id))
+      ) continue;
+      const linkedChatIds = page.linked_chat_ids.filter((id) => validChatIds.has(id));
+      const linkedTaskIds = page.linked_task_ids.filter((id) => validTaskIds.has(id));
+      await client.query(
+        `INSERT INTO public.wiki_pages (
+          id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json,
+          version, created_by, updated_by, created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [
+          page.id, page.workspace_id, page.parent_id, page.title, page.content,
+          JSON.stringify(linkedChatIds), JSON.stringify(linkedTaskIds), page.version,
+          page.created_by, page.updated_by, toTimestamp(page.created_at, fallbackNow),
+          toTimestamp(page.updated_at, fallbackNow),
+        ]
+      );
+      seenWikiPageIds.add(page.id);
+      validWikiPageIds.add(page.id);
+    }
+
+    const seenWikiRevisionIds = new Set<number>();
+    const seenWikiRevisionVersions = new Set<string>();
+    for (const revision of state.wikiRevisions) {
+      const versionKey = `${revision.page_id}:${revision.version}`;
+      if (
+        !Number.isSafeInteger(revision.id) || revision.id <= 0 ||
+        !validWikiPageIds.has(revision.page_id) ||
+        !validUserIds.has(revision.editor_id) ||
+        !Number.isSafeInteger(revision.version) || revision.version <= 0 ||
+        seenWikiRevisionIds.has(revision.id) || seenWikiRevisionVersions.has(versionKey)
+      ) continue;
+      await client.query(
+        `INSERT INTO public.wiki_revisions (id, page_id, version, title, content, editor_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+        [
+          revision.id, revision.page_id, revision.version, revision.title, revision.content,
+          revision.editor_id, toTimestamp(revision.created_at, fallbackNow),
+        ]
+      );
+      seenWikiRevisionIds.add(revision.id);
+      seenWikiRevisionVersions.add(versionKey);
     }
 
     const validOrganizationIds = new Set<number>();
