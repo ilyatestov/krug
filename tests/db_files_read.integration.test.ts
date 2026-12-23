@@ -4,7 +4,7 @@ import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
 import { pruneExpiredFilesAsync } from '../src/fileService.ts';
-import { allocateFileIdAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
+import { allocateFileIdAsync, enqueueFileStorageGcAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/storeTypes.ts';
 import {
   fetchFileFromDb,
@@ -151,7 +151,7 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
         compressed: false,
         encrypted: true,
         key_id: 'v1',
-        storage_key: null,
+        storage_key: `upload-candidate-${id}.enc`,
         iv: Buffer.alloc(12, 1),
         auth_tag: Buffer.alloc(16, 2),
         checksum: id.toString(16).padStart(64, '0'),
@@ -164,14 +164,35 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
 
     const [first, second] = await Promise.all([makeFile('quota-first'), makeFile('quota-second')]);
     const results = await Promise.all([
-      persistFileWithQuotaAsync(first, null, 100, 0),
-      persistFileWithQuotaAsync(second, null, 100, 0),
+      persistFileWithQuotaAsync(first, first.storage_key, 100, 0),
+      persistFileWithQuotaAsync(second, second.storage_key, 100, 0),
     ]);
 
     assert.equal(results.filter((result) => result === 'inserted').length, 1);
     assert.equal(results.filter((result) => result === 'user_quota').length, 1);
     const persisted = await pool.query('SELECT COALESCE(SUM(size), 0)::int AS total FROM public.files WHERE uploader_id = $1', [quotaUserId]);
     assert.equal(Number(persisted.rows[0].total), 60);
+
+    // Model both upload cleanup cases: the quota loser is unreferenced and
+    // should be deleted; the committed winner remains protected by its DB row.
+    const rejectedFile = results[0] === 'user_quota' ? first : second;
+    const acceptedFile = results[0] === 'inserted' ? first : second;
+    const rejectedObjectKey = rejectedFile.storage_key!;
+    const acceptedObjectKey = acceptedFile.storage_key!;
+    gcKeys.push(rejectedObjectKey, acceptedObjectKey);
+    await enqueueFileStorageGcAsync(rejectedObjectKey);
+    await enqueueFileStorageGcAsync(acceptedObjectKey);
+    await pool.query(
+      'UPDATE public.file_storage_gc SET not_before = now() - interval \'1 second\', next_attempt_at = now() - interval \'1 second\' WHERE storage_key = ANY($1::text[])',
+      [[rejectedObjectKey, acceptedObjectKey]]
+    );
+    const cleanupDeletes: string[] = [];
+    const cleanupResult = await processFileStorageGcBatchAsync(async (key) => {
+      cleanupDeletes.push(key);
+    }, 5);
+    assert.deepEqual(cleanupDeletes, [rejectedObjectKey]);
+    assert.equal(cleanupResult.deleted, 1);
+    assert.equal(cleanupResult.active, 1, 'a possibly committed upload must be protected by its active metadata row');
   });
 
   it('serializes concurrent uploads against the same PostgreSQL chat quota', async () => {
