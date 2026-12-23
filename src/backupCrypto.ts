@@ -20,6 +20,7 @@ import {
   type WorkspaceRecord,
 } from './store.ts';
 import type { OrganizationSnapshot } from './db/organizationRepository.ts';
+import type { WikiPageRecord, WikiRevision } from './wiki.ts';
 
 export const MAX_SNAPSHOTS = 10;
 export const AUTO_BACKUP_FILENAME = 'krug-auto-latest.json';
@@ -85,8 +86,10 @@ export interface StoreSnapshot {
   workspaceMembers?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceMembers.get>> extends Map<number, infer M> ? M : never>]>;
   workspaceChats?: Array<[number, Array<NonNullable<ReturnType<typeof db.workspaceChats.get>> extends Map<number, infer C> ? C : never>]>;
   organizations?: OrganizationSnapshot;
+  wikiPages?: Array<[number, WikiPageRecord]>;
+  wikiRevisions?: Array<[number, WikiRevision[]]>;
   auditLog: typeof db.auditLog;
-  seq: typeof db.seq;
+  seq: typeof db.seq & { wikiPage?: number; wikiRevision?: number };
 }
 
 export interface SnapshotPersistenceOverrides {
@@ -97,8 +100,12 @@ export interface SnapshotPersistenceOverrides {
   workspaceMembers?: Array<[number, WorkspaceMemberRecord[]]>;
   workspaceChats?: Array<[number, WorkspaceChatRecord[]]>;
   organizations?: OrganizationSnapshot;
+  wikiPages?: Array<[number, WikiPageRecord]>;
+  wikiRevisions?: Array<[number, WikiRevision[]]>;
   workspaceSeq?: number;
   taskSeq?: number;
+  wikiPageSeq?: number;
+  wikiRevisionSeq?: number;
 }
 
 export function yieldToEventLoop(): Promise<void> {
@@ -249,12 +256,16 @@ export function sealSnapshotComponents(
       Array.from(map.values()),
     ]),
     ...(overrides.organizations ? { organizations: overrides.organizations } : {}),
+    ...(overrides.wikiPages ? { wikiPages: overrides.wikiPages } : {}),
+    ...(overrides.wikiRevisions ? { wikiRevisions: overrides.wikiRevisions } : {}),
     auditLog: [...db.auditLog],
     seq: {
       ...db.seq,
       ...(overrides.scheduledMessageSeq !== undefined ? { scheduledMessage: overrides.scheduledMessageSeq } : {}),
       ...(overrides.taskSeq !== undefined ? { task: overrides.taskSeq } : {}),
       ...(overrides.workspaceSeq !== undefined ? { workspace: overrides.workspaceSeq } : {}),
+      ...(overrides.wikiPageSeq !== undefined ? { wikiPage: overrides.wikiPageSeq } : {}),
+      ...(overrides.wikiRevisionSeq !== undefined ? { wikiRevision: overrides.wikiRevisionSeq } : {}),
     },
   };
 }

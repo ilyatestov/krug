@@ -5,6 +5,7 @@ import {
   encryptBackupEnvelope,
   exportStoreSnapshotAsync,
   restoreStoreSnapshotAsync,
+  prepareSnapshotForRestore,
 } from '../src/backup.ts';
 import { setBackupRestoreClientFactoryForTests, type PgClientLike } from '../src/db/backupRestore.ts';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
@@ -13,6 +14,12 @@ import {
   createChatTaskInPostgres,
   listChatTasksFromPostgres,
 } from '../src/db/taskRepository.ts';
+import {
+  createWikiPageInPostgres,
+  listWikiPagesFromPostgres,
+  listWikiRevisionsFromPostgres,
+  updateWikiPageInPostgres,
+} from '../src/db/wikiRepository.ts';
 import {
   createWorkspaceInPostgres,
   getWorkspaceDetailFromPostgres,
@@ -109,6 +116,19 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       now,
     });
     await linkChatToWorkspaceInPostgres({ workspaceId: wsId, chatId, userId, now });
+    const wikiRoot = await createWikiPageInPostgres({
+      workspaceId: wsId, parentId: null, title: 'Backup Wiki Root', content: 'Original Wiki content',
+      linkedChatIds: [chatId], linkedTaskIds: [task.id], actorUserId: userId, now,
+    });
+    const wikiChild = await createWikiPageInPostgres({
+      workspaceId: wsId, parentId: wikiRoot.id, title: 'Backup Wiki Child', content: 'Nested Wiki content',
+      linkedChatIds: [], linkedTaskIds: [], actorUserId: userId, now,
+    });
+    await updateWikiPageInPostgres({
+      workspaceId: wsId, pageId: wikiRoot.id, actorUserId: userId,
+      title: 'Backup Wiki Root v2', content: 'Updated Wiki content', parentId: null,
+      linkedChatIds: [chatId], linkedTaskIds: [task.id], now,
+    });
     const organization = await createOrganizationInPostgres({
       slug: `backup-org-${suffix}`,
       name: 'Backup Organization',
@@ -172,6 +192,31 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     rebuildIndexes();
 
     const snapshot = await exportStoreSnapshotAsync({ includeExternalFileData: false });
+    assert.ok(snapshot.wikiPages?.some(([id, page]) =>
+      id === wikiRoot.id && page.title === 'Backup Wiki Root v2' && page.parent_id === null
+    ));
+    assert.ok(snapshot.wikiPages?.some(([id, page]) =>
+      id === wikiChild.id && page.parent_id === wikiRoot.id
+    ));
+    assert.equal(snapshot.wikiRevisions?.find(([pageId]) => pageId === wikiRoot.id)?.[1].length, 2);
+    snapshot.wikiPages?.reverse();
+    const legacySnapshot = { ...snapshot, wikiPages: undefined, wikiRevisions: undefined };
+    const legacyPrepared = prepareSnapshotForRestore(legacySnapshot);
+    assert.deepEqual(legacyPrepared.wikiPages, []);
+    assert.deepEqual(legacyPrepared.wikiRevisions, []);
+    const cyclicWikiSnapshot = {
+      ...snapshot,
+      wikiPages: snapshot.wikiPages?.map(([id, page]) => [id, {
+        ...page,
+        parent_id: id === wikiRoot.id ? wikiChild.id : id === wikiChild.id ? wikiRoot.id : null,
+      }] as [number, typeof page]),
+    };
+    assert.throws(() => prepareSnapshotForRestore(cyclicWikiSnapshot), /цикл/i);
+    await assert.rejects(restoreStoreSnapshotAsync(cyclicWikiSnapshot), /цикл/i);
+    assert.deepEqual(
+      (await listWikiPagesFromPostgres(wsId)).map((page) => page.id).sort((a, b) => a - b),
+      [wikiRoot.id, wikiChild.id].sort((a, b) => a - b)
+    );
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
     assert.equal(snapshot.organizations?.organizations.some((item) => item.id === organization.id), true);
     assert.equal(snapshot.organizations?.members.some((item) =>
@@ -239,10 +284,22 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       now,
     });
     assert.ok(extraTask.id > task.id);
+    const wikiPageAfterSnapshot = await createWikiPageInPostgres({
+      workspaceId: wsId, parentId: null, title: 'Must disappear after restore',
+      content: 'Post-snapshot Wiki row', linkedChatIds: [], linkedTaskIds: [], actorUserId: userId, now,
+    });
 
     // Execute transactional restore into the already populated database
     const restored = await restoreStoreSnapshotAsync(envelope);
     assert.equal(restored.restored_backend, 'postgres');
+    const restoredWikiPages = await listWikiPagesFromPostgres(wsId);
+    assert.deepEqual(restoredWikiPages.map((page) => page.id).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
+    assert.equal(restoredWikiPages.find((page) => page.id === wikiRoot.id)?.title, 'Backup Wiki Root v2');
+    assert.equal(restoredWikiPages.find((page) => page.id === wikiChild.id)?.parent_id, wikiRoot.id);
+    assert.equal(restoredWikiPages.some((page) => page.id === wikiPageAfterSnapshot.id), false);
+    const restoredWikiRevisions = await listWikiRevisionsFromPostgres(wsId, wikiRoot.id);
+    assert.equal(restoredWikiRevisions?.length, 2);
+    assert.deepEqual(restoredWikiRevisions?.map((revision) => revision.version), [2, 1]);
     const restoredScheduled = await pool.query(
       'SELECT status, claim_token, lease_until, attempts FROM public.scheduled_messages WHERE id = $1',
       [scheduledId]
@@ -336,6 +393,9 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       'Must survive failed restore'
     );
 
+    const wikiAfterRollback = await listWikiPagesFromPostgres(wsId);
+    assert.deepEqual(wikiAfterRollback.map((page) => page.id).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
+    assert.equal(wikiAfterRollback.find((page) => page.id === wikiRoot.id)?.title, 'Backup Wiki Root v2');
     const workspaceAfterRollback = await getWorkspaceDetailFromPostgres(wsId, userId);
     assert.equal(workspaceAfterRollback?.name, 'Snapshot Workspace');
     assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);

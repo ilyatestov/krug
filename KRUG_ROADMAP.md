@@ -1,7 +1,7 @@
 # KRUG ROADMAP — Перспективный план развития
 
 **Репозиторий:** `https://github.com/ilyatestov/krug`  
-**Текущий фундамент:** этапы безопасности, архитектуры, UX и функций P0 → P3-7 завершены; PostgreSQL включает 27 таблиц и миграции `0001`–`0013`. Durable persistence и PostgreSQL HTTP API организаций уже реализованы. При этом организация пока не заменяет фактические ACL чатов и рабочих пространств, поэтому cross-domain tenant isolation остаётся отдельной задачей. Подробности — в [текущем статусе задач](tasks/REPORT.md) и [архитектурном обзоре](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md).
+**Текущий фундамент:** этапы безопасности, архитектуры, UX и функций P0 → P3-7 завершены; PostgreSQL-схема развивается миграциями до `0016`. Durable persistence и PostgreSQL HTTP API организаций и Wiki реализованы, включая резервное копирование и транзакционное восстановление Wiki. При этом организация не заменяет фактические ACL чатов и рабочих пространств, поэтому cross-domain tenant isolation остаётся отдельной задачей. Подробности — в [текущем статусе задач](tasks/REPORT.md) и [архитектурном обзоре](docs/ARCHITECTURE_AND_RECOMMENDATIONS.md).
 
 Ниже — приоритетные направления следующего цикла развития.
 
@@ -23,9 +23,21 @@
 ## Этап 3. Командная работа, автоматизация и E2EE — с оговоркой по организациям
 
 - **Боты и расширяемость:** завершено — добавлены управляемый каталог ботов и встроенный помощник (`/help`, `/ping`, `/roll`, `/task`), песочница прав и лимиты по чатам (`src/bots.ts`, `/bots/incoming/:slug` с HMAC/Bearer-хешами), а также журнал доставок вебхуков с ручным повтором (`src/webhooks.ts`, `frontend/modals/bot-modals.js`).
-- **База знаний (Wiki):** завершено — добавлены иерархические страницы внутри рабочих пространств с защитой от циклов, перекрёстными ссылками на чаты/задачи с проверкой ACL, историей ревизий и восстановлением, поиском и экспортом в Markdown/JSON (`src/wiki.ts`, `frontend/modals/wiki-modals.js`).
+- **База знаний (Wiki):** завершено — иерархические страницы и ревизии хранятся в PostgreSQL при активной БД (миграция `0016`, транзакционный репозиторий); HTTP routes используют authoritative storage и актуальные ACL, standalone сохраняет in-memory режим. Зашифрованные backup включают страницы и историю, restore проверяет дерево и восстанавливает обе таблицы атомарно. UI, поиск и Markdown/JSON export сохранены (`src/wiki.ts`, `src/db/wikiRepository.ts`, `frontend/modals/wiki-modals.js`).
 - **Сквозное шифрование (E2EE):** завершено — добавлены опциональные E2EE-чаты с клиентскими ключами ECDH P-256 и шифрованием AES-GCM (`src/e2ee.ts`, `frontend/e2ee.js`), проверкой отпечатка безопасности, зашифрованной резервной копией по фразе восстановления (PBKDF2) и хранением только шифртекста на сервере (`frontend/modals/e2ee-modals.js`).
 - **Организации — durable API реализован, cross-domain tenant isolation ещё требует проверки:** добавлены PostgreSQL-таблицы `organizations`, `organization_members`, `organization_workspaces`, `organization_audit` (миграция `0013`), транзакционный репозиторий и PostgreSQL router `src/organizationPostgresRoutes.ts`. При активной БД данные переживают перезапуск и синхронизируются между репликами; standalone режим сохраняет in-memory fallback `src/organizations.ts`. Уникальный индекс закрепляет правило «одно workspace — одна организация». Членство в организации не заменяет workspace membership и само по себе не даёт доступ к чатам, файлам или Wiki.
+
+## Этап 3.2. Durable Wiki storage и backup/restore — завершено
+
+- [x] Добавить PostgreSQL-схему и миграцию `0016_wiki_pages_revisions`.
+- [x] Перевести PostgreSQL Wiki HTTP routes на транзакционный repository; standalone оставить на in-memory реализации.
+- [x] Проверить актуальные workspace/chat/task ACL и fail-closed поведение при ошибках БД.
+- [x] Включить Wiki pages/revisions в encrypted backup для PostgreSQL и standalone режимов.
+- [x] Валидировать parent/workspace links, циклы, revision references и bounded history перед restore.
+- [x] Восстанавливать Wiki pages и revisions в одной PostgreSQL-транзакции с сохранением serial sequence high-water marks.
+- [x] Добавить PostgreSQL и standalone regression tests для cold replica, backup round-trip, rollback, corrupt snapshots и legacy backups.
+
+**Статус:** durable Wiki storage и backup/restore завершены; cross-domain ACL audit для остальных связанных API остаётся отдельной задачей.
 
 ## Этап 3.1. Долговечность и API организаций — persistence завершён
 

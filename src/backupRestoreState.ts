@@ -7,6 +7,8 @@ import {
   hasCustomBackupRestoreClientFactory,
   restorePreparedSnapshotToPostgres,
   type PreparedSnapshotState,
+  type WikiPageSnapshotRecord,
+  type WikiRevisionSnapshotRecord,
 } from './db/backupRestore.ts';
 import { markDbHydrated } from './db/repository.ts';
 import { isPostgresScheduledPersistenceActive } from './db/scheduledRepository.ts';
@@ -15,6 +17,8 @@ import { isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.t
 import { isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
 import { restoreOrganizationsSnapshotToMemory } from './organizations.ts';
 import type { OrganizationSnapshot } from './db/organizationRepository.ts';
+import type { WikiPageRecord, WikiRevision } from './wiki.ts';
+import { restoreWikiSnapshot } from './wiki.ts';
 import {
   db,
   rebuildIndexes,
@@ -406,6 +410,121 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     }
   }
 
+  const workspaceIds = new Set(workspaces.map((workspace) => workspace.id));
+  const chatIds = new Set(chats.map((chat) => chat.id));
+  const taskIds = new Set(chatTasks.map((task) => task.id));
+  const wikiPageEntries = snap.wikiPages ?? [];
+  if (!Array.isArray(wikiPageEntries)) throw new Error('Некорректный раздел страниц Wiki в резервной копии');
+  const wikiPageById = new Map<number, WikiPageSnapshotRecord>();
+  for (const entry of wikiPageEntries as unknown[]) {
+    if (!Array.isArray(entry) || entry.length !== 2) throw new Error('Некорректная запись страницы Wiki');
+    const [key, rawPage] = entry as [number, unknown];
+    if (!rawPage || typeof rawPage !== 'object') throw new Error('Некорректная запись страницы Wiki');
+    const page = rawPage as Partial<WikiPageRecord>;
+    if (
+      !Number.isSafeInteger(key) || key <= 0 || page.id !== key ||
+      !Number.isSafeInteger(page.workspace_id) || !workspaceIds.has(page.workspace_id!) ||
+      (page.parent_id !== null && (!Number.isSafeInteger(page.parent_id) || page.parent_id! <= 0)) ||
+      typeof page.title !== 'string' || !page.title.trim() || page.title.length > 120 ||
+      typeof page.content !== 'string' || page.content.length > 50_000 ||
+      !Number.isSafeInteger(page.version) || page.version! <= 0 ||
+      !Number.isSafeInteger(page.created_by) || !userIds.has(page.created_by!) ||
+      !Number.isSafeInteger(page.updated_by) || !userIds.has(page.updated_by!) ||
+      typeof page.created_at !== 'string' || typeof page.updated_at !== 'string' ||
+      !Array.isArray(page.linked_chat_ids) || !Array.isArray(page.linked_task_ids) ||
+      wikiPageById.has(key)
+    ) throw new Error('Некорректные данные страницы Wiki в резервной копии');
+    wikiPageById.set(key, {
+      id: key,
+      workspace_id: page.workspace_id!,
+      parent_id: page.parent_id ?? null,
+      title: page.title,
+      content: page.content,
+      linked_chat_ids: [...new Set(page.linked_chat_ids.filter((id): id is number => Number.isSafeInteger(id) && id > 0 && chatIds.has(id)))].slice(0, 20),
+      linked_task_ids: [...new Set(page.linked_task_ids.filter((id): id is number => Number.isSafeInteger(id) && id > 0 && taskIds.has(id)))].slice(0, 20),
+      version: page.version!,
+      created_by: page.created_by!,
+      updated_by: page.updated_by!,
+      created_at: page.created_at,
+      updated_at: page.updated_at,
+    });
+  }
+  for (const page of wikiPageById.values()) {
+    if (page.parent_id !== null) {
+      const parent = wikiPageById.get(page.parent_id);
+      if (!parent || parent.workspace_id !== page.workspace_id) {
+        throw new Error('Родительская страница Wiki отсутствует или находится в другом пространстве');
+      }
+    }
+  }
+  const wikiPages: WikiPageSnapshotRecord[] = [];
+  const visitingWikiPages = new Set<number>();
+  const visitedWikiPages = new Set<number>();
+  for (const startId of wikiPageById.keys()) {
+    if (visitedWikiPages.has(startId)) continue;
+    const chain: number[] = [];
+    let currentId: number | null = startId;
+    while (currentId !== null && !visitedWikiPages.has(currentId)) {
+      if (visitingWikiPages.has(currentId)) {
+        throw new Error('Обнаружен цикл в дереве страниц Wiki резервной копии');
+      }
+      const current = wikiPageById.get(currentId);
+      if (!current) throw new Error('Родительская страница Wiki отсутствует в резервной копии');
+      visitingWikiPages.add(currentId);
+      chain.push(currentId);
+      currentId = current.parent_id;
+    }
+    while (chain.length > 0) {
+      const pageId = chain.pop()!;
+      visitingWikiPages.delete(pageId);
+      visitedWikiPages.add(pageId);
+      wikiPages.push(wikiPageById.get(pageId)!);
+    }
+  }
+
+  const wikiRevisionEntries = snap.wikiRevisions ?? [];
+  if (!Array.isArray(wikiRevisionEntries)) throw new Error('Некорректный раздел ревизий Wiki в резервной копии');
+  const wikiRevisions: WikiRevisionSnapshotRecord[] = [];
+  let maxWikiRevisionId = 0;
+  const seenWikiRevisionIds = new Set<number>();
+  const seenWikiRevisionVersions = new Set<string>();
+  for (const entry of wikiRevisionEntries as unknown[]) {
+    if (!Array.isArray(entry) || entry.length !== 2 || !Array.isArray(entry[1])) {
+      throw new Error('Некорректная запись истории Wiki в резервной копии');
+    }
+    const [pageId, rawRevisions] = entry as [number, unknown[]];
+    const page = wikiPageById.get(pageId);
+    if (!page) throw new Error('История Wiki ссылается на отсутствующую страницу');
+    const validForPage: WikiRevisionSnapshotRecord[] = [];
+    for (const rawRevision of rawRevisions) {
+      if (!rawRevision || typeof rawRevision !== 'object') throw new Error('Некорректная ревизия Wiki');
+      const revision = rawRevision as Partial<WikiRevision>;
+      const versionKey = `${pageId}:${revision.version}`;
+      if (
+        !Number.isSafeInteger(revision.id) || revision.id! <= 0 ||
+        revision.page_id !== pageId ||
+        !Number.isSafeInteger(revision.version) || revision.version! <= 0 || revision.version! > page.version ||
+        typeof revision.title !== 'string' || !revision.title.trim() || revision.title.length > 120 ||
+        typeof revision.content !== 'string' || revision.content.length > 50_000 ||
+        !Number.isSafeInteger(revision.editor_id) || !userIds.has(revision.editor_id!) ||
+        typeof revision.created_at !== 'string' ||
+        seenWikiRevisionIds.has(revision.id!) || seenWikiRevisionVersions.has(versionKey)
+      ) throw new Error('Некорректные данные ревизии Wiki в резервной копии');
+      seenWikiRevisionIds.add(revision.id!);
+      maxWikiRevisionId = Math.max(maxWikiRevisionId, revision.id!);
+      seenWikiRevisionVersions.add(versionKey);
+      validForPage.push({
+        id: revision.id!, page_id: pageId, version: revision.version!,
+        title: revision.title, content: revision.content,
+        editor_id: revision.editor_id!, created_at: revision.created_at,
+      });
+    }
+    validForPage.sort((a, b) => a.version - b.version || a.id - b.id);
+    wikiRevisions.push(...validForPage.slice(-50));
+  }
+  const wikiPageSeq = wikiPages.reduce((maxId, page) => Math.max(maxId, page.id), Number(snap.seq.wikiPage || 0));
+  const wikiRevisionSeq = Math.max(maxWikiRevisionId, Number(snap.seq.wikiRevision || 0));
+
   const organizations = prepareOrganizationSnapshot(snap.organizations, userIds, new Set(workspaces.map((workspace) => workspace.id)));
   const auditLog = Array.isArray(snap.auditLog) ? snap.auditLog.map((a) => ({ ...a })) : [];
   const seq = {
@@ -424,6 +543,8 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     scheduledMessage: Number((snap.seq as { scheduledMessage?: number }).scheduledMessage || 0),
     task: Number((snap.seq as { task?: number }).task || 0),
     workspace: Number((snap.seq as { workspace?: number }).workspace || 0),
+    wikiPage: wikiPageSeq,
+    wikiRevision: wikiRevisionSeq,
   };
 
   return {
@@ -448,6 +569,8 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     workspaces,
     workspaceMembers,
     workspaceChats,
+    wikiPages,
+    wikiRevisions,
     organizations,
     auditLog,
     seq,
@@ -527,6 +650,17 @@ function applyPreparedSnapshotToMemDb(prepared: PreparedSnapshotState): {
   }
   db.auditLog.push(...prepared.auditLog.map((a) => ({ ...a })));
   restoreOrganizationsSnapshotToMemory(prepared.organizations);
+  restoreWikiSnapshot({
+    pages: prepared.wikiPages.map((page) => [page.id, page]),
+    revisions: prepared.wikiRevisions.reduce<Array<[number, WikiRevision[]]>>((groups, revision) => {
+      const existing = groups.find(([pageId]) => pageId === revision.page_id);
+      if (existing) existing[1].push(revision);
+      else groups.push([revision.page_id, [revision]]);
+      return groups;
+    }, []),
+    pageSeq: prepared.seq.wikiPage,
+    revisionSeq: prepared.seq.wikiRevision,
+  });
   db.seq = { ...prepared.seq };
   rebuildIndexes();
 
