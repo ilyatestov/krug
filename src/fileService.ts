@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
 import { getCustomDbBackendForTests } from './db/repoTypes.ts';
 import { logAction } from './logging.ts';
 import {
@@ -565,6 +565,27 @@ export function pruneExpiredFilesIfDue(cooldownMs = 15_000): number {
   return pruneExpiredFiles();
 }
 
+export async function pruneExpiredFilesAsync(): Promise<number> {
+  const expiredFromDb = await deleteExpiredFilesFromDb(new Date());
+  if (expiredFromDb !== null) {
+    lastRetentionSweepAt = Date.now();
+    for (const file of expiredFromDb) {
+      // The metadata rows were already deleted atomically by PostgreSQL.
+      // Remove only local indexes/cache and the corresponding storage object.
+      removeFileRecord(file.id, file, true);
+    }
+    return expiredFromDb.length;
+  }
+  return pruneExpiredFiles();
+}
+
+export async function pruneExpiredFilesIfDueAsync(cooldownMs = 15_000): Promise<number> {
+  if (Date.now() - lastRetentionSweepAt < cooldownMs) {
+    return 0;
+  }
+  return pruneExpiredFilesAsync();
+}
+
 export function startFileRetentionScheduler(intervalMs?: number): NodeJS.Timeout {
   if (retentionTimer) return retentionTimer;
   const envMs = Number(process.env['KRUG_FILE_RETENTION_INTERVAL_MS']);
@@ -575,11 +596,9 @@ export function startFileRetentionScheduler(intervalMs?: number): NodeJS.Timeout
         ? envMs
         : 5 * 60 * 1000;
   retentionTimer = setInterval(() => {
-    try {
-      pruneExpiredFiles();
-    } catch {
-      // Non-fatal background retention pass
-    }
+    void pruneExpiredFilesAsync().catch(() => {
+      // Non-fatal background retention pass; a later sweep retries.
+    });
   }, resolvedMs);
   retentionTimer.unref();
   return retentionTimer;

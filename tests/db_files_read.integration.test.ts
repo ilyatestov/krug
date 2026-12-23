@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
+import { pruneExpiredFilesAsync } from '../src/fileService.ts';
 import { allocateFileIdAsync, persistFileWithQuotaAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/storeTypes.ts';
 import {
@@ -21,10 +22,12 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
   let chatUserId: number | null = null;
   let quotaChatId: number | null = null;
   const quotaFileIds: number[] = [];
+  const expiryFileIds: number[] = [];
 
   after(async () => {
     if (fileId !== null) await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
     if (quotaFileIds.length > 0) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [quotaFileIds]);
+    if (expiryFileIds.length > 0) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [expiryFileIds]);
     if (quotaChatId !== null) await pool.query('DELETE FROM public.chats WHERE id = $1', [quotaChatId]);
     if (chatUserId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [chatUserId]);
     if (quotaUserId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [quotaUserId]);
@@ -77,6 +80,32 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
 
     assert.equal(await getFileStorageUsageFromDb({ userId }), 123);
   });
+  it('deletes expired file metadata from PostgreSQL instead of pruning only the local cache', async () => {
+    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
+    assert.ok(userId, 'the authoritative file read test must create the fixture user');
+
+    const suffix = randomUUID().replace(/-/g, '');
+    const expired = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64,
+         created_at, expires_at)
+       VALUES ($1, $2, 'text/plain', 17, 17, false, true,
+         'v1', $3, $4, $5, 'clean', NULL, $6, NOW() - INTERVAL '2 days', NOW() - INTERVAL '1 day')
+       RETURNING id`,
+      [userId, `expired_${suffix}.txt`, Buffer.alloc(12, 6).toString('base64'),
+        Buffer.alloc(16, 7).toString('base64'), 'e'.repeat(64), Buffer.from('expired').toString('base64')]
+    );
+    const expiredId = Number(expired.rows[0].id);
+    expiryFileIds.push(expiredId);
+
+    const removed = await pruneExpiredFilesAsync();
+    assert.ok(removed >= 1);
+    const persisted = await pool.query('SELECT id FROM public.files WHERE id = $1', [expiredId]);
+    assert.equal(persisted.rowCount, 0);
+    assert.equal(await fetchFileFromDb(expiredId), null);
+  });
+
   it('serializes concurrent uploads against the same PostgreSQL user quota', async () => {
     process.env['KRUG_ENABLE_DB_TESTS'] = '1';
     await runPendingMigrations();

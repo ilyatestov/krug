@@ -79,6 +79,7 @@ export {
 export {
   deletePushSubscriptionInDb,
   fetchFileFromDb,
+  deleteExpiredFilesFromDb,
   getFileStorageUsageFromDb,
   listFilesFromDb,
   hasActiveUserAvatarFileFromDb,

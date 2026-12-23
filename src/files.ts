@@ -66,7 +66,9 @@ import {
   getUserStorageUsageBytes,
   handleAvatarUploadFromRequest,
   pruneExpiredFiles,
+  pruneExpiredFilesAsync,
   pruneExpiredFilesIfDue,
+  pruneExpiredFilesIfDueAsync,
   removeFileRecord,
   rotateFileEncryptionKeys,
   startFileRetentionScheduler,
@@ -103,7 +105,9 @@ export {
   deleteFileRecordByAvatarPath,
   rotateFileEncryptionKeys,
   pruneExpiredFiles,
+  pruneExpiredFilesAsync,
   pruneExpiredFilesIfDue,
+  pruneExpiredFilesIfDueAsync,
   startFileRetentionScheduler,
   stopFileRetentionScheduler,
 };
@@ -206,10 +210,15 @@ filesRouter.post('/upload/multiple', requireUser, wrapMulter(uploadMiddleware.ar
   }
 });
 
-filesRouter.post('/cleanup', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
-  const removed = pruneExpiredFiles();
-  logAction(req.userId!, 'files_cleanup', `removed=${removed}`, getClientIp(req));
-  res.json({ removed });
+filesRouter.post('/cleanup', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const removed = await pruneExpiredFilesAsync();
+    logAction(req.userId!, 'files_cleanup', `removed=${removed}`, getClientIp(req));
+    res.json({ removed });
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось очистить истекшие файлы' });
+  }
 });
 
 filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
@@ -225,7 +234,13 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
 });
 
 filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFilesIfDue();
+  try {
+    await pruneExpiredFilesIfDueAsync();
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось очистить истекшие файлы' });
+    return;
+  }
   const userId = req.userId!;
   let chatId: number | null = null;
   try {
@@ -263,7 +278,13 @@ filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Re
 });
 
 filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFilesIfDue();
+  try {
+    await pruneExpiredFilesIfDueAsync();
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось очистить истекшие файлы' });
+    return;
+  }
   const now = Date.now();
   const userId = req.userId!;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
@@ -324,7 +345,13 @@ filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respons
 });
 
 filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  pruneExpiredFilesIfDue();
+  try {
+    await pruneExpiredFilesIfDueAsync();
+  } catch (error) {
+    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+      .json({ detail: 'Не удалось очистить истекшие файлы' });
+    return;
+  }
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
   let file: FileRecord | null;
@@ -341,8 +368,14 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     return;
   }
   if (file.expires_at !== null && file.expires_at <= Date.now()) {
-    removeFileRecord(fileId, file);
-    schedulePersistenceFlush();
+    try {
+      await deleteFileAsync(fileId);
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось удалить истекший файл' });
+      return;
+    }
+    removeFileRecord(fileId, file, true);
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
