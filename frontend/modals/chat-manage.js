@@ -1,5 +1,6 @@
 import { formatLastSeen } from '../format.js';
 import { openE2eeModal } from './e2ee-modals.js';
+import { openAiToolsModal } from './ai-modals.js';
 import { applyAvatarElement, createAvatarElement } from './avatars.js';
 
 export function openNewChatModal({
@@ -459,7 +460,21 @@ export function openChatSettingsModal({
       closeModal();
       void openE2eeModal({ currentChatId, currentUser, api, openModal, closeModal, showToast });
     });
-    stack.append(e2eeBtn, archBtn);
+    const aiBtn = document.createElement('button');
+    aiBtn.type = 'button';
+    aiBtn.className = 'secondary sm';
+    aiBtn.textContent = 'AI-функции (opt-in)';
+    aiBtn.addEventListener('click', () => {
+      closeModal();
+      void openAiToolsModal({
+        api,
+        currentChatId,
+        currentChatTitle: currentChatInfo.title || '',
+        openModal,
+        showToast,
+      });
+    });
+    stack.append(e2eeBtn, aiBtn, archBtn);
     body.appendChild(stack);
   });
 }

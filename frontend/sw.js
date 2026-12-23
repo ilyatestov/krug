@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v29';
+const CACHE_NAME = 'krug-shell-v31';
 const MEDIA_CACHE_NAME = 'krug-media-v1';
 const MAX_MEDIA_CACHE_ENTRIES = 60;
 const MAX_MEDIA_CACHE_BYTES = 5 * 1024 * 1024;
@@ -30,6 +30,7 @@ const SHELL_ASSETS = [
   '/message-window.js',
   '/modals.js',
   '/modals/admin-modals.js',
+  '/modals/ai-modals.js',
   '/modals/avatars.js',
   '/modals/bot-modals.js',
   '/modals/chat-actions.js',

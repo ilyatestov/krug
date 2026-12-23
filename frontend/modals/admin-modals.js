@@ -1,5 +1,6 @@
 import { openBotsCatalogModal, openWebhookDeliveriesModal } from './bot-modals.js';
 import { openOrganizationsModal } from './org-modals.js';
+import { openAiToolsModal } from './ai-modals.js';
 
 export async function openAdminModal({
   currentUser,
@@ -109,6 +110,9 @@ export async function openAdminModal({
         }),
         mkTool('Организации', () => {
           openOrganizationsModal({ api, formatTime, openModal, closeModal, showToast });
+        }),
+        mkTool('AI-функции', () => {
+          void openAiToolsModal({ api, openModal, showToast });
         })
       );
 

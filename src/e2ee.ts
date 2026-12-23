@@ -59,6 +59,10 @@ const envelopesByChatRecipient = new Map<string, E2eeKeyEnvelope>();
 const backupsByUser = new Map<number, E2eeRecoveryBackup>();
 let deviceSeq = 0;
 
+export function isChatE2eeEnabled(chatId: number): boolean {
+  return e2eeEnabledChats.has(chatId);
+}
+
 export function resetE2eeForTests(): void {
   devicesById.clear();
   deviceIdsByUser.clear();

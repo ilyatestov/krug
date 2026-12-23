@@ -61,6 +61,7 @@ import { e2eeRouter } from './src/e2ee.ts';
 import { organizationsRouter } from './src/organizations.ts';
 import { postgresOrganizationsRouter } from './src/organizationPostgresRoutes.ts';
 import { isPostgresOrganizationPersistenceActive } from './src/db/organizationRepository.ts';
+import { aiRouter } from './src/ai.ts';
 import { dispatchWebhook, getWebhookQueueStats, webhooksRouter } from './src/webhooks.ts';
 import { workspacesRouter } from './src/workspaces.ts';
 import {
@@ -246,6 +247,7 @@ export function createApp() {
   app.use('/bots', botsRouter);
   app.use('/e2ee', e2eeRouter);
   app.use('/orgs', isPostgresOrganizationPersistenceActive() ? postgresOrganizationsRouter : organizationsRouter);
+  app.use('/ai', aiRouter);
   app.use('/workspaces', workspacesRouter);
   app.use('/graphql', graphqlRouter);
   app.use(callsRouter);

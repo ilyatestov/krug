@@ -137,8 +137,9 @@ describe('P2-1: UX, Accessibility & Graceful SW Update', () => {
     assert.ok(css.includes('body.sidebar-collapsed #sidebar'));
     assert.ok(css.includes('border-radius: 20px 20px 0 0'));
     assert.ok(css.includes('#modalCard::before'));
-    assert.ok(css.includes('height: 46px'));
-    assert.ok(css.includes('height: 50px'));
+    assert.ok(css.includes('min-height: 52px'));
+    assert.ok(css.includes('min-height: 54px'));
+    assert.ok(css.includes('env(safe-area-inset-top, 0px)'));
     assert.ok(css.includes('animation: none !important;'));
     assert.ok(css.includes('#chatHeaderActions button'));
     assert.ok(css.includes('.reaction-chip'));

@@ -77,6 +77,16 @@ function instrumentPoolQuery(target: Pool): void {
   };
 }
 
+function isTransientIdleDbError(err: unknown): boolean {
+  const anyErr = err as { code?: unknown; message?: unknown };
+  const code = typeof anyErr?.code === 'string' ? anyErr.code : '';
+  const msg = typeof anyErr?.message === 'string' ? anyErr.message : '';
+  if (['ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', '57P01', '57P02', '57P03', '08003', '08006'].includes(code)) {
+    return true;
+  }
+  return /connection terminated unexpectedly|terminating connection due to administrator command|server closed the connection unexpectedly/i.test(msg);
+}
+
 export const createPool = (): Pool => {
   if (!global._postgresPool) {
     global._postgresPool = new Pool({
@@ -85,13 +95,22 @@ export const createPool = (): Pool => {
       password: process.env['SQL_PASSWORD'],
       database: process.env['SQL_DB_NAME'],
       max: Number(process.env['KRUG_PG_POOL_MAX'] || 10),
-      idleTimeoutMillis: Number(process.env['KRUG_PG_IDLE_TIMEOUT_MS'] || 30000),
+      idleTimeoutMillis: Number(process.env['KRUG_PG_IDLE_TIMEOUT_MS'] || 15000),
       connectionTimeoutMillis: Number(process.env['KRUG_PG_CONNECT_TIMEOUT_MS'] || 15000),
       statement_timeout: Number(process.env['KRUG_PG_STATEMENT_TIMEOUT_MS'] || 10000),
+      keepAlive: true,
+      keepAliveInitialDelayMillis: 10000,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err);
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code || '') : '';
+      const message = err instanceof Error ? err.message : String(err);
+      if (isTransientIdleDbError(err)) {
+        // pg.Pool automatically discards dead idle clients and opens a fresh one on the next query.
+        console.warn(`[db] Idle SQL pool client closed transiently (${code || 'disconnect'}): ${message}`);
+        return;
+      }
+      console.error(`[db] Unexpected error on idle SQL pool client (${code || 'unknown'}): ${message}`);
     });
     instrumentPoolQuery(global._postgresPool);
   }

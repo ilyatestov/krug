@@ -49,6 +49,16 @@ const revisionsByPage = new Map<number, WikiRevision[]>();
 let wikiPageSeq = 0;
 let wikiRevSeq = 0;
 
+export function listAccessibleWikiPagesForUser(userId: number, sysAdmin = false): WikiPageRecord[] {
+  const accessible: WikiPageRecord[] = [];
+  for (const page of pagesById.values()) {
+    if (sysAdmin || Boolean(db.workspaceMembers.get(page.workspace_id)?.get(userId))) {
+      accessible.push(page);
+    }
+  }
+  return accessible;
+}
+
 export function resetWikiForTests(): void {
   pagesById.clear();
   pageIdsByWorkspace.clear();

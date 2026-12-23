@@ -496,6 +496,22 @@ export const organizationAudit = pgTable(
   ]
 );
 
+export const fileStorageGc = pgTable(
+  'file_storage_gc',
+  {
+    storageKey: text('storage_key').primaryKey(),
+    notBefore: timestamp('not_before', { withTimezone: true }).notNull(),
+    attempts: integer('attempts').notNull().default(0),
+    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    lastError: text('last_error'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('file_storage_gc_due_idx').on(table.nextAttemptAt, table.notBefore, table.createdAt),
+  ]
+);
+
 export const schemaMigrations = pgTable('schema_migrations', {
   version: text('version').primaryKey(),
   description: text('description').notNull(),

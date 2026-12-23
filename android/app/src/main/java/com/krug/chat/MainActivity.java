@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
@@ -38,6 +39,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -50,7 +52,10 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
@@ -79,6 +84,7 @@ public class MainActivity extends AppCompatActivity {
 
     private final ExecutorService fileIoExecutor = Executors.newSingleThreadExecutor();
     private final BiometricLockHelper biometricLockHelper = new BiometricLockHelper();
+    private FrameLayout rootContainer;
     private SwipeRefreshLayout swipeRefreshLayout;
     private WebView webView;
     @Nullable
@@ -188,6 +194,9 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+
+        rootContainer = new FrameLayout(this);
         swipeRefreshLayout = new SwipeRefreshLayout(this);
         swipeRefreshLayout.setColorSchemeColors(0xFF2563EB);
         webView = new WebView(this);
@@ -195,7 +204,26 @@ public class MainActivity extends AppCompatActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
         ));
-        setContentView(swipeRefreshLayout);
+        rootContainer.addView(swipeRefreshLayout, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(rootContainer);
+
+        boolean initialDark = (getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        applyThemeToSystemBars(initialDark ? "dark" : "light");
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (view, windowInsets) -> {
+            Insets safeInsets = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars()
+                            | WindowInsetsCompat.Type.displayCutout()
+                            | WindowInsetsCompat.Type.ime()
+            );
+            view.setPadding(safeInsets.left, safeInsets.top, safeInsets.right, safeInsets.bottom);
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(rootContainer);
 
         swipeRefreshLayout.setOnRefreshListener(() -> {
             if (webView != null) {
@@ -224,6 +252,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setSupportMultipleWindows(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(settings.getUserAgentString() + " KrugAndroid/" + BuildConfig.VERSION_NAME);
         KrugFcmHelper.ensureNotificationChannel(this);
@@ -858,10 +888,11 @@ public class MainActivity extends AppCompatActivity {
                 ? "<button class='secondary' onclick='KrugAndroid.openMirrorPicker()'>Выбрать зеркало (" + mirrorCount + ")</button>"
                 : "";
         String html = "<!DOCTYPE html><html lang='ru'><head><meta charset='utf-8'>"
-                + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                + "<meta name='viewport' content='width=device-width,initial-scale=1,viewport-fit=cover'>"
                 + "<style>"
                 + "body{margin:0;font-family:system-ui,sans-serif;background:#0b172d;color:#eef2ff;"
-                + "display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;box-sizing:border-box}"
+                + "display:flex;align-items:center;justify-content:center;min-height:100dvh;"
+                + "padding:max(24px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left));box-sizing:border-box}"
                 + ".card{background:#152442;border:1px solid #263d6b;border-radius:14px;padding:20px;max-width:380px;width:100%}"
                 + "h2{margin:0 0 8px;font-size:20px}"
                 + "p{margin:0 0 14px;color:#b8c7e8;font-size:14px;word-break:break-all}"
@@ -879,6 +910,7 @@ public class MainActivity extends AppCompatActivity {
                 + "</div></div></body></html>";
         currentTrustedWebUrl = "";
         showingInternalErrorPage = true;
+        applyThemeToSystemBars("dark");
         webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
     }
 
@@ -943,13 +975,22 @@ public class MainActivity extends AppCompatActivity {
 
     private void applyThemeToSystemBars(String theme) {
         boolean isDark = "dark".equalsIgnoreCase(theme);
+        int barColor = isDark ? 0xFF111827 : 0xFFFFFFFF;
+        if (rootContainer != null) {
+            rootContainer.setBackgroundColor(barColor);
+        }
+        if (webView != null) {
+            webView.setBackgroundColor(barColor);
+        }
         WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
         if (controller != null) {
             controller.setAppearanceLightStatusBars(!isDark);
+            controller.setAppearanceLightNavigationBars(!isDark);
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && Build.VERSION.SDK_INT < 35) {
-            getWindow().setStatusBarColor(isDark ? 0xFF111827 : 0xFFFFFFFF);
+            getWindow().setStatusBarColor(barColor);
+            getWindow().setNavigationBarColor(barColor);
         }
     }
 

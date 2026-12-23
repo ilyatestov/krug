@@ -38,3 +38,4 @@ export {
 export { openWorkspaceWikiModal } from './modals/wiki-modals.js';
 export { openE2eeModal } from './modals/e2ee-modals.js';
 export { openOrganizationsModal } from './modals/org-modals.js';
+export { openAiToolsModal } from './modals/ai-modals.js';
