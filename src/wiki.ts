@@ -83,6 +83,57 @@ export function resetWikiForTests(): void {
   wikiRevSeq = 0;
 }
 
+export function exportWikiSnapshotFromMemory(): {
+  pages: Array<[number, WikiPageRecord]>;
+  revisions: Array<[number, WikiRevision[]]>;
+  pageSeq: number;
+  revisionSeq: number;
+} {
+  return {
+    pages: Array.from(pagesById.entries()).map(([id, page]) => [id, {
+      ...page,
+      linked_chat_ids: [...page.linked_chat_ids],
+      linked_task_ids: [...page.linked_task_ids],
+    }]),
+    revisions: Array.from(revisionsByPage.entries()).map(([pageId, revisions]) => [
+      pageId,
+      revisions.map((revision) => ({ ...revision })),
+    ]),
+    pageSeq: wikiPageSeq,
+    revisionSeq: wikiRevSeq,
+  };
+}
+
+export function restoreWikiSnapshot(snapshot: {
+  pages: Array<[number, WikiPageRecord]>;
+  revisions: Array<[number, WikiRevision[]]>;
+  pageSeq?: number;
+  revisionSeq?: number;
+}): void {
+  resetWikiForTests();
+  for (const [id, page] of snapshot.pages) {
+    const restored = {
+      ...page,
+      linked_chat_ids: [...page.linked_chat_ids],
+      linked_task_ids: [...page.linked_task_ids],
+    };
+    pagesById.set(id, restored);
+    let workspacePages = pageIdsByWorkspace.get(restored.workspace_id);
+    if (!workspacePages) {
+      workspacePages = new Set<number>();
+      pageIdsByWorkspace.set(restored.workspace_id, workspacePages);
+    }
+    workspacePages.add(id);
+    wikiPageSeq = Math.max(wikiPageSeq, id);
+  }
+  for (const [pageId, revisions] of snapshot.revisions) {
+    revisionsByPage.set(pageId, revisions.map((revision) => ({ ...revision })));
+    for (const revision of revisions) wikiRevSeq = Math.max(wikiRevSeq, revision.id);
+  }
+  wikiPageSeq = Math.max(wikiPageSeq, Number(snapshot.pageSeq) || 0);
+  wikiRevSeq = Math.max(wikiRevSeq, Number(snapshot.revisionSeq) || 0);
+}
+
 function getUserDisplay(userId: number): string {
   const u = db.users.get(userId);
   return u ? u.display_name || u.username : `user_${userId}`;
