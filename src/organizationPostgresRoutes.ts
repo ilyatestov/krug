@@ -23,6 +23,7 @@ import {
   removeOrganizationMemberInPostgres,
   unlinkWorkspaceFromOrganizationInPostgres,
   updateOrganizationInPostgres,
+  transferOrganizationOwnershipInPostgres,
 } from './db/organizationRepository.ts';
 import { DatabasePersistenceError } from './db/repository.ts';
 
@@ -288,6 +289,22 @@ postgresOrganizationsRouter.post('/:org_id/members', requireUser, asyncRoute(asy
     return;
   }
   res.json({ organization: await getOrganizationView(organizationId, userId, true) });
+}));
+
+postgresOrganizationsRouter.post('/:org_id/transfer-ownership', requireUser, asyncRoute(async (req, res) => {
+  const organizationId = parsePositiveId(req.params.org_id);
+  const targetUserId = parsePositiveId(req.body?.user_id);
+  if (organizationId === null || targetUserId === null) {
+    res.status(400).json({ detail: 'Укажите организацию и нового владельца' });
+    return;
+  }
+  const userId = req.userId!;
+  const organization = await transferOrganizationOwnershipInPostgres({
+    organizationId, actorUserId: userId, targetUserId, now: nowIso(),
+  });
+  logAction(userId, 'org_ownership_transferred',
+    `org_id=${organizationId} to_user_id=${targetUserId}`, getClientIp(req));
+  res.json({ organization: await getOrganizationView(organization.id, userId, true) });
 }));
 
 postgresOrganizationsRouter.delete('/:org_id/members/:user_id', requireUser, asyncRoute(async (req, res) => {
