@@ -1159,10 +1159,14 @@ export async function persistFileRotationAsync(
   });
 }
 
-export async function deleteFileAsync(fileId: number): Promise<void> {
-  if (isDbPersistenceActive()) {
-    await runDbTransaction((tx) => tx.deleteFile(fileId));
-  }
+export async function deleteFileAsync(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
+  if (!isDbPersistenceActive()) return null;
+  return runDbTransaction(async (tx) => {
+    if (tx.deleteFileReturning) return tx.deleteFileReturning(fileId);
+    // Older custom test backends retain the original delete contract.
+    await tx.deleteFile(fileId);
+    return null;
+  });
 }
 
 export async function createUserGroupTx(opts: {
