@@ -13,6 +13,7 @@ import {
   isDbPersistenceActive,
   markMessagesReadTx,
   queryChatMessagesFromDb,
+  searchChatMessagesInDb,
   toggleReactionTx,
 } from './db/repository.ts';
 import { extractFirstHttpUrl, getCachedLinkPreview } from './linkPreview.ts';
@@ -158,6 +159,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   const dateFrom = dateFromRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
   const dateTo = dateToRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
   const authoritative = areAuthoritativePostgresReadsEnabled();
+  const hasFilters = (typeFilter !== 'all' && typeFilter !== '') || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
 
   const cacheKey = `chat:${chatId}:search:${makeKey(`${query}|${typeFilter}|${senderId ?? ''}|${dateFrom ?? ''}|${dateTo ?? ''}`)}`;
   if (!authoritative) {
@@ -169,9 +171,9 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   }
 
   const authoritativeFiles = new Map<number, { mime_type: string } | null>();
-  const matchesFilters = (m: MessageRecord): boolean => {
+  const matchesFilters = (m: MessageRecord, includeQuery = true): boolean => {
     if (m.is_deleted) return false;
-    if (query && !m.body.toLowerCase().includes(query)) return false;
+    if (includeQuery && query && !m.body.toLowerCase().includes(query)) return false;
     if (senderId !== null && m.sender_id !== senderId) return false;
     if (dateFrom && m.created_at < dateFrom) return false;
     if (dateTo && m.created_at > dateTo) return false;
@@ -191,25 +193,33 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   let matched: MessageRecord[] = [];
   if (authoritative) {
     try {
-      const source: MessageRecord[] = [];
-      for (let offset = 0; offset < 1000; offset += 200) {
-        const page = await queryChatMessagesFromDb({ chatId, limit: 200, offset, order: 'desc' });
-        if (page === null) throw new DatabasePersistenceError('Не удалось получить результаты поиска', 503);
-        source.push(...page);
-        if (page.length < 200) break;
-      }
-      if (typeFilter === 'media') {
-        const fileIds = Array.from(new Set(source.map((m) => m.file_id).filter((id): id is number => id !== null)));
-        const files = await fetchFilesByIdsFromDb(fileIds);
-        if (files === undefined) throw new DatabasePersistenceError('Не удалось получить метаданные вложений', 503);
-        const filesById = new Map(files.map((file) => [file.id, file]));
-        for (const fileId of fileIds) {
-          const file = filesById.get(fileId) ?? null;
-          authoritativeFiles.set(fileId, file ? { mime_type: file.mime_type } : null);
+      if (query && !hasFilters) {
+        const source = await searchChatMessagesInDb(chatId, query);
+        await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
+        // PostgreSQL's Russian text-search configuration handles inflections; do not
+        // re-apply a literal substring test to these already-matched rows.
+        matched = source.filter((m) => matchesFilters(m, false)).slice(0, 200);
+      } else {
+        const source: MessageRecord[] = [];
+        for (let offset = 0; offset < 1000; offset += 200) {
+          const page = await queryChatMessagesFromDb({ chatId, limit: 200, offset, order: 'desc' });
+          if (page === null) throw new DatabasePersistenceError('Не удалось получить результаты поиска', 503);
+          source.push(...page);
+          if (page.length < 200) break;
         }
+        if (typeFilter === 'media') {
+          const fileIds = Array.from(new Set(source.map((m) => m.file_id).filter((id): id is number => id !== null)));
+          const files = await fetchFilesByIdsFromDb(fileIds);
+          if (files === undefined) throw new DatabasePersistenceError('Не удалось получить метаданные вложений', 503);
+          const filesById = new Map(files.map((file) => [file.id, file]));
+          for (const fileId of fileIds) {
+            const file = filesById.get(fileId) ?? null;
+            authoritativeFiles.set(fileId, file ? { mime_type: file.mime_type } : null);
+          }
+        }
+        await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
+        matched = source.filter(matchesFilters).slice(0, 1000);
       }
-      await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
-      matched = source.filter(matchesFilters).slice(0, 1000);
     } catch (error) {
       res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
         .json({ detail: 'Не удалось выполнить поиск по сообщениям' });
