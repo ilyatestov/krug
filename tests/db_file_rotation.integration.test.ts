@@ -242,11 +242,18 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
       'UPDATE public.files SET storage_key = $2 WHERE id = $1',
       [fileId, 'rotation-current-object.enc']
     );
+    gcKeys.push('rotation-current-object.enc');
     const deletedStorageRef = await deleteFileAsync(fileId);
     assert.deepEqual(deletedStorageRef, {
       storageKey: 'rotation-current-object.enc',
       checksum: 'b'.repeat(64),
     });
+    const queuedDelete = await pool.query(
+      'SELECT storage_key, not_before FROM public.file_storage_gc WHERE storage_key = $1',
+      ['rotation-current-object.enc']
+    );
+    assert.equal(queuedDelete.rowCount, 1, 'metadata deletion must enqueue the actual removed object');
+    assert.ok(new Date(queuedDelete.rows[0]?.not_before).getTime() >= Date.now() + 9 * 60 * 1000);
     const deletedRow = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
     assert.equal(deletedRow.rowCount, 0);
     fileId = null;

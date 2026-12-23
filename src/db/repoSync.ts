@@ -1,5 +1,5 @@
 import { db as pgDb } from './index.ts';
-import { createDrizzleTxContext, runWriteBehind } from './repoContext.ts';
+import { createDrizzleTxContext, runDbTransaction, runWriteBehind } from './repoContext.ts';
 import type { UserSyncExtra } from './repoTypes.ts';
 import { auditLog, webhookDeliveries } from './schema.ts';
 import {
@@ -87,7 +87,15 @@ export function syncFile(file: FileRecord, storageKey?: string | null): void {
 }
 
 export function deleteFileInDb(fileId: number): void {
-  runWriteBehind('deleteFile', () => createDrizzleTxContext(pgDb).deleteFile(fileId));
+  runWriteBehind('deleteFile', async () => {
+    await runDbTransaction(async (tx) => {
+      if (tx.deleteFileReturning) {
+        await tx.deleteFileReturning(fileId);
+      } else {
+        await tx.deleteFile(fileId);
+      }
+    });
+  });
 }
 
 export function syncNotification(n: NotificationRecord): void {

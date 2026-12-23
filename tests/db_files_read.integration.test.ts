@@ -4,7 +4,7 @@ import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
 import { pruneExpiredFilesAsync } from '../src/fileService.ts';
-import { allocateFileIdAsync, persistFileWithQuotaAsync } from '../src/db/repository.ts';
+import { allocateFileIdAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/storeTypes.ts';
 import {
   fetchFileFromDb,
@@ -23,10 +23,12 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
   let quotaChatId: number | null = null;
   const quotaFileIds: number[] = [];
   const expiryFileIds: number[] = [];
+  const gcKeys: string[] = [];
 
   after(async () => {
     if (fileId !== null) await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
     if (quotaFileIds.length > 0) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [quotaFileIds]);
+    if (gcKeys.length > 0) await pool.query('DELETE FROM public.file_storage_gc WHERE storage_key = ANY($1::text[])', [gcKeys]);
     if (expiryFileIds.length > 0) await pool.query('DELETE FROM public.files WHERE id = ANY($1::int[])', [expiryFileIds]);
     if (quotaChatId !== null) await pool.query('DELETE FROM public.chats WHERE id = $1', [quotaChatId]);
     if (chatUserId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [chatUserId]);
@@ -104,6 +106,24 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
     const persisted = await pool.query('SELECT id FROM public.files WHERE id = $1', [expiredId]);
     assert.equal(persisted.rowCount, 0);
     assert.equal(await fetchFileFromDb(expiredId), null);
+
+    // Expiry deletion and the durable object-cleanup item must commit atomically.
+    const expiredStorageKey = `file_${expiredId}_${'e'.repeat(12)}.enc`;
+    gcKeys.push(expiredStorageKey);
+    const queued = await pool.query(
+      'SELECT not_before FROM public.file_storage_gc WHERE storage_key = $1',
+      [expiredStorageKey]
+    );
+    assert.equal(queued.rowCount, 1);
+    assert.ok(new Date(queued.rows[0]?.not_before).getTime() >= Date.now() + 9 * 60 * 1000);
+    await pool.query(
+      'UPDATE public.file_storage_gc SET not_before = now() - interval \'1 second\', next_attempt_at = now() - interval \'1 second\' WHERE storage_key = $1',
+      [expiredStorageKey]
+    );
+    const deletedObjects: string[] = [];
+    const gcResult = await processFileStorageGcBatchAsync(async (key) => { deletedObjects.push(key); }, 5);
+    assert.deepEqual(deletedObjects, [expiredStorageKey]);
+    assert.equal(gcResult.deleted, 1);
   });
 
   it('serializes concurrent uploads against the same PostgreSQL user quota', async () => {
