@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  AnyPgColumn,
   boolean,
   check,
   date,
@@ -518,7 +519,7 @@ export const wikiPages = pgTable(
   {
     id: serial('id').primaryKey(),
     workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-    parentId: integer('parent_id').references(() => wikiPages.id, { onDelete: 'set null' }),
+    parentId: integer('parent_id').references((): AnyPgColumn => wikiPages.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
     content: text('content').notNull().default(''),
     linkedChatIdsJson: text('linked_chat_ids_json').notNull().default('[]'),
