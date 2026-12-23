@@ -537,13 +537,45 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
   let isAdmin = false;
   try {
     isAdmin = await isSystemAdminAsync(userId);
+    if (!isAdmin && file.uploader_id !== userId) {
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
+
+    // A file can be shared through its chat_id, a message attachment, or a
+    // chat avatar. Uploader ownership alone must not survive chat revocation.
+    // PostgreSQL helpers return null only for standalone/custom test backends;
+    // in authoritative mode query failures throw and are handled as 503 below.
+    const [databaseChatIds, databaseChatAvatarIds] = await Promise.all([
+      listChatIdsReferencingFileFromDb(fileId),
+      listChatIdsWithAvatarFileFromDb(fileId),
+    ]);
+    const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
+    const chatAvatarIds = databaseChatAvatarIds ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
+
+    // Chat avatars have a dedicated chat-admin endpoint. The generic file
+    // endpoint must not let an uploader bypass that stricter authorization.
+    if (!isAdmin && chatAvatarIds.length > 0) {
+      res.status(403).json({ detail: 'Удаление аватара чата доступно через настройки чата' });
+      return;
+    }
+
+    const associatedChatIds = new Set<number>([
+      ...(file.chat_id !== null ? [file.chat_id] : []),
+      ...referencingChatIds,
+      ...chatAvatarIds,
+    ]);
+    if (!isAdmin) {
+      for (const associatedChatId of associatedChatIds) {
+        if (!(await isChatMemberOrAdminAsync(associatedChatId, userId))) {
+          res.status(403).json({ detail: 'Доступ запрещен' });
+          return;
+        }
+      }
+    }
   } catch (error) {
     res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
       .json({ detail: 'Не удалось проверить права доступа к файлу' });
-    return;
-  }
-  if (file.uploader_id !== userId && !isAdmin) {
-    res.status(403).json({ detail: 'Доступ запрещен' });
     return;
   }
   let deletedStorageRef: { storageKey: string | null; checksum: string } | null = null;
