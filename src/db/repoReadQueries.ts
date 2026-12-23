@@ -262,6 +262,31 @@ export async function loadPushSubscriptionsFromDb(): Promise<
   }
 }
 
+export async function searchChatMessagesInDb(chatId: number, query: string): Promise<MessageRecord[]> {
+  if (!isDbPersistenceActive() || getCustomDbBackendForTests()) return [];
+  try {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const rows = await pgDb
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.chatId, chatId),
+          eq(messages.isDeleted, 0),
+          sql`(to_tsvector('russian', ${messages.body}) @@ plainto_tsquery('russian', ${trimmed}) OR ${ilike(messages.body, `%${trimmed}%`)})`
+        )
+      )
+      .orderBy(desc(messages.id))
+      .limit(200);
+    const mapped = rows.map(mapMessageRow);
+    for (const message of mapped) mergeMessageIntoMemDb(message);
+    return mapped;
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось выполнить поиск по сообщениям', 503, { cause: error });
+  }
+}
+
 export async function searchMessagesRussianFts(chatId: number, query: string): Promise<number[]> {
   if (!isDbPersistenceActive() || getCustomDbBackendForTests()) return [];
   try {
