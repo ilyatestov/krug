@@ -480,6 +480,9 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       const storageKeyCondition = expected.storageKey === null
         ? isNull(files.storageKey)
         : eq(files.storageKey, expected.storageKey);
+      const previousStorageKey = expected.storageKey || `file_${file.id}_${expected.checksum.slice(0, 12)}.enc`;
+      // Rotation and garbage collection serialize on the immutable object key.
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${previousStorageKey}))`);
       const result = await exec
         .update(files)
         .set({
@@ -499,7 +502,73 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
           eq(files.checksum, expected.checksum)
         ))
         .returning({ id: files.id });
-      return result.length === 1;
+      if (result.length !== 1) return false;
+      await exec.execute(sql`
+        INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+        VALUES (${previousStorageKey}, ${new Date(Date.now() + 10 * 60 * 1000)}, now())
+        ON CONFLICT (storage_key) DO UPDATE
+        SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+            next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+      `);
+      return true;
+    },
+    async processNextFileStorageGc(
+      deleteObject: (storageKey: string) => Promise<void>,
+      now: Date
+    ): Promise<'deleted' | 'active' | 'empty' | 'retry'> {
+      // Read a candidate without locking its queue row, then acquire the
+      // per-object lock before FOR UPDATE. Rotation uses the same lock before
+      // touching the file row/queue, keeping lock order consistent.
+      const candidate = await exec.execute(sql`
+        SELECT storage_key
+        FROM public.file_storage_gc
+        WHERE not_before <= ${now} AND next_attempt_at <= ${now}
+        ORDER BY next_attempt_at, created_at
+        LIMIT 1
+      `);
+      const storageKey = (candidate as unknown as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      if (!storageKey) return 'empty';
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${storageKey}))`);
+      const claimed = await exec.execute(sql`
+        SELECT storage_key
+        FROM public.file_storage_gc
+        WHERE storage_key = ${storageKey}
+          AND not_before <= ${now}
+          AND next_attempt_at <= ${now}
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+      `);
+      const lockedKey = (claimed as unknown as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      if (!lockedKey) return 'empty';
+      // Hold the same key lock through the object-store operation. A rotation
+      // cannot make this key active between the reference check and deletion.
+      const active = await exec.execute(sql`
+        SELECT 1
+        FROM public.files
+        WHERE COALESCE(storage_key, 'file_' || id::text || '_' || left(checksum, 12) || '.enc') = ${storageKey}
+        LIMIT 1
+      `);
+      const activeRows = (active as { rows?: unknown[] }).rows ?? [];
+      if (activeRows.length > 0) {
+        await exec.execute(sql`DELETE FROM public.file_storage_gc WHERE storage_key = ${storageKey}`);
+        return 'active';
+      }
+      try {
+        await deleteObject(storageKey);
+        await exec.execute(sql`DELETE FROM public.file_storage_gc WHERE storage_key = ${storageKey}`);
+        return 'deleted';
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await exec.execute(sql`
+          UPDATE public.file_storage_gc
+          SET attempts = attempts + 1,
+              last_error = ${message.slice(0, 1000)},
+              next_attempt_at = now() + (interval '1 minute' * LEAST(60, power(2, LEAST(attempts, 6)))),
+              updated_at = now()
+          WHERE storage_key = ${storageKey}
+        `);
+        return 'retry';
+      }
     },
     async deleteFileReturning(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
       const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({

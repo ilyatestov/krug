@@ -131,11 +131,16 @@ export async function deleteEncryptedObject(storageKey: string): Promise<void> {
     if (process.env['KRUG_OBJECT_TOKEN']) {
       headers['Authorization'] = `Bearer ${process.env['KRUG_OBJECT_TOKEN']}`;
     }
-    await fetch(`${endpoint}/${bucket}/${encodeURIComponent(storageKey)}`, {
+    const response = await fetch(`${endpoint}/${bucket}/${encodeURIComponent(storageKey)}`, {
       method: 'DELETE',
       headers,
       signal: AbortSignal.timeout(10000),
-    }).catch(() => {});
+    });
+    // Missing objects are already in the desired state; other failures must
+    // reach the durable GC queue so they can be retried and observed.
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`Object storage DELETE failed (${response.status})`);
+    }
   } else if (driver === 'fs') {
     const target = safeObjectPath(storageKey);
     if (fs.existsSync(target)) {

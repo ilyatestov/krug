@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync } from './db/repository.ts';
+import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync } from './db/repository.ts';
 import { getCustomDbBackendForTests } from './db/repoTypes.ts';
 import { logAction } from './logging.ts';
 import {
@@ -174,7 +174,7 @@ async function finalizeFileRecord(
       getMaxChatStorageBytes()
     );
     if (quotaResult !== 'inserted') {
-      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey);
+      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey).catch(() => {});
       if (quotaResult === 'user_quota') {
         logAction(userId, 'user_storage_quota_exceeded', `quota=${getMaxUserStorageBytes()} incoming=${size}`);
         throw new FileQuotaError('Превышена квота хранилища пользователя');
@@ -609,8 +609,13 @@ export function startFileRetentionScheduler(intervalMs?: number): NodeJS.Timeout
         ? envMs
         : 5 * 60 * 1000;
   retentionTimer = setInterval(() => {
-    void pruneExpiredFilesAsync().catch(() => {
-      // Non-fatal background retention pass; a later sweep retries.
+    // Retention and delayed object GC are independent durable jobs. Both are
+    // safe to run on every replica; PostgreSQL coordinates the GC workers.
+    void Promise.all([
+      pruneExpiredFilesAsync(),
+      processFileStorageGcBatchAsync(deleteEncryptedObject, 20),
+    ]).catch(() => {
+      // Non-fatal background maintenance pass; later sweeps retry.
     });
   }, resolvedMs);
   retentionTimer.unref();
