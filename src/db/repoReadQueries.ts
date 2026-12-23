@@ -29,6 +29,18 @@ export async function fetchFileFromDb(fileId: number): Promise<FileRecord | null
   }
 }
 
+export async function fetchFilesByIdsFromDb(fileIds: number[]): Promise<FileRecord[] | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  const ids = Array.from(new Set(fileIds.filter((id) => Number.isInteger(id) && id > 0)));
+  if (ids.length === 0) return [];
+  try {
+    const rows = await pgDb.select().from(files).where(inArray(files.id, ids));
+    return rows.map(mapDbFileRow);
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить метаданные вложений из базы данных', 503, { cause: error });
+  }
+}
+
 export async function deleteExpiredFilesFromDb(now = new Date()): Promise<FileRecord[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
@@ -86,8 +98,12 @@ export async function getFileStorageUsageFromDb(opts: { userId?: number; chatId?
   }
 }
 
-function useAuthoritativePostgresReads(): boolean {
+export function areAuthoritativePostgresReadsEnabled(): boolean {
   return isDbPersistenceActive() && !getCustomDbBackendForTests();
+}
+
+function useAuthoritativePostgresReads(): boolean {
+  return areAuthoritativePostgresReadsEnabled();
 }
 
 function fileAclFailure(error: unknown): DatabasePersistenceError {
@@ -246,6 +262,31 @@ export async function loadPushSubscriptionsFromDb(): Promise<
   }
 }
 
+export async function searchChatMessagesInDb(chatId: number, query: string): Promise<MessageRecord[]> {
+  if (!isDbPersistenceActive() || getCustomDbBackendForTests()) return [];
+  try {
+    const trimmed = query.trim();
+    if (!trimmed) return [];
+    const rows = await pgDb
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.chatId, chatId),
+          eq(messages.isDeleted, 0),
+          sql`(to_tsvector('russian', ${messages.body}) @@ plainto_tsquery('russian', ${trimmed}) OR ${ilike(messages.body, `%${trimmed}%`)})`
+        )
+      )
+      .orderBy(desc(messages.id))
+      .limit(200);
+    const mapped = rows.map(mapMessageRow);
+    for (const message of mapped) mergeMessageIntoMemDb(message);
+    return mapped;
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось выполнить поиск по сообщениям', 503, { cause: error });
+  }
+}
+
 export async function searchMessagesRussianFts(chatId: number, query: string): Promise<number[]> {
   if (!isDbPersistenceActive() || getCustomDbBackendForTests()) return [];
   try {
@@ -292,8 +333,7 @@ export async function searchGlobalMessagesInDb(chatIds: number[], query: string,
     for (const message of mapped) mergeMessageIntoMemDb(message);
     return mapped;
   } catch (error) {
-    console.error('Global message search failed:', error);
-    return [];
+    throw new DatabasePersistenceError('Не удалось выполнить глобальный поиск сообщений', 503, { cause: error });
   }
 }
 
@@ -357,8 +397,7 @@ export async function queryChatMessagesFromDb(opts: DbMessagesQueryOptions): Pro
     }
     return mapped;
   } catch (error) {
-    console.error('Direct SQL message query failed:', error);
-    return null;
+    throw new DatabasePersistenceError('Не удалось получить историю сообщений из базы данных', 503, { cause: error });
   }
 }
 

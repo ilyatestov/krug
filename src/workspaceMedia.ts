@@ -155,9 +155,15 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
       let beforeId: number | null = null;
       while (scannedMessageCount < MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES) {
         const pageLimit = Math.min(200, MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES - scannedMessageCount);
-        const page = await queryChatMessagesFromDb({
-          chatId, limit: pageLimit, beforeId, order: 'desc',
-        });
+        let page: MessageRecord[] | null;
+        try {
+          page = await queryChatMessagesFromDb({
+            chatId, limit: pageLimit, beforeId, order: 'desc',
+          });
+        } catch {
+          res.status(503).json({ detail: 'Не удалось получить материалы рабочего пространства' });
+          return;
+        }
         if (page === null) {
           res.status(503).json({ detail: 'Не удалось получить материалы рабочего пространства' });
           return;

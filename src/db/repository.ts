@@ -29,6 +29,7 @@ import {
   userGroups,
   users,
 } from './schema.ts';
+import { areAuthoritativePostgresReadsEnabled } from './repoReadQueries.ts';
 import {
   addChatMember,
   addGroupMemberRecord,
@@ -61,6 +62,7 @@ import {
 } from '../store.ts';
 
 export {
+  areAuthoritativePostgresReadsEnabled,
   DatabasePersistenceError,
   DuplicateUsernameError,
   buildUserUpsertConflictSet,
@@ -79,6 +81,7 @@ export {
 export {
   deletePushSubscriptionInDb,
   fetchFileFromDb,
+  fetchFilesByIdsFromDb,
   deleteExpiredFilesFromDb,
   getFileStorageUsageFromDb,
   getFileStorageGcStatsFromDb,
@@ -94,6 +97,7 @@ export {
   queryAuditLogFromDb,
   queryChatMessagesFromDb,
   savePushSubscriptionInDb,
+  searchChatMessagesInDb,
   searchGlobalMessagesInDb,
   searchMessagesRussianFts,
 } from './repoReadQueries.ts';
