@@ -105,6 +105,7 @@ export {
   storeAvatarImageFile,
   handleAvatarUploadFromRequest,
   deleteFileRecordByAvatarPath,
+  deleteFileRecordByAvatarPathAsync,
   rotateFileEncryptionKeys,
   pruneExpiredFiles,
   pruneExpiredFilesAsync,
