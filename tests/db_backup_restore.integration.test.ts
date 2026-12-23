@@ -212,6 +212,11 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       }] as [number, typeof page]),
     };
     assert.throws(() => prepareSnapshotForRestore(cyclicWikiSnapshot), /цикл/i);
+    await assert.rejects(restoreStoreSnapshotAsync(cyclicWikiSnapshot), /цикл/i);
+    assert.deepEqual(
+      (await listWikiPagesFromPostgres(wsId)).map((page) => page.id).sort((a, b) => a - b),
+      [wikiRoot.id, wikiChild.id].sort((a, b) => a - b)
+    );
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
     assert.equal(snapshot.organizations?.organizations.some((item) => item.id === organization.id), true);
     assert.equal(snapshot.organizations?.members.some((item) =>
@@ -388,6 +393,9 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       'Must survive failed restore'
     );
 
+    const wikiAfterRollback = await listWikiPagesFromPostgres(wsId);
+    assert.deepEqual(wikiAfterRollback.map((page) => page.id).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
+    assert.equal(wikiAfterRollback.find((page) => page.id === wikiRoot.id)?.title, 'Backup Wiki Root v2');
     const workspaceAfterRollback = await getWorkspaceDetailFromPostgres(wsId, userId);
     assert.equal(workspaceAfterRollback?.name, 'Snapshot Workspace');
     assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);
