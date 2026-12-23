@@ -510,8 +510,8 @@ export function prepareSnapshotForRestore(raw: unknown): PreparedSnapshotState {
     validForPage.sort((a, b) => a.version - b.version || a.id - b.id);
     wikiRevisions.push(...validForPage.slice(-50));
   }
-  const wikiPageSeq = Math.max(Number(snap.seq.wikiPage || 0), ...wikiPages.map((page) => page.id), 0);
-  const wikiRevisionSeq = Math.max(Number(snap.seq.wikiRevision || 0), ...wikiRevisions.map((revision) => revision.id), 0);
+  const wikiPageSeq = wikiPages.reduce((maxId, page) => Math.max(maxId, page.id), Number(snap.seq.wikiPage || 0));
+  const wikiRevisionSeq = wikiRevisions.reduce((maxId, revision) => Math.max(maxId, revision.id), Number(snap.seq.wikiRevision || 0));
 
   const organizations = prepareOrganizationSnapshot(snap.organizations, userIds, new Set(workspaces.map((workspace) => workspace.id)));
   const auditLog = Array.isArray(snap.auditLog) ? snap.auditLog.map((a) => ({ ...a })) : [];
