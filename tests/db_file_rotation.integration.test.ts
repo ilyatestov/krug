@@ -173,6 +173,30 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     assert.deepEqual(successfulRetry, [retryKey]);
     assert.equal(retriedResult.deleted, 1);
 
+    // Two replicas racing for one due item must perform the object deletion once.
+    const concurrentKey = `rotation-concurrent-${suffix}.enc`;
+    gcKeys.push(concurrentKey);
+    await pool.query(
+      'INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at) VALUES ($1, now() - interval \'1 second\', now() - interval \'1 second\')',
+      [concurrentKey]
+    );
+    let signalStarted!: () => void;
+    const started = new Promise<void>((resolve) => { signalStarted = resolve; });
+    let releaseDelete!: () => void;
+    const holdDelete = new Promise<void>((resolve) => { releaseDelete = resolve; });
+    let deleteCalls = 0;
+    const firstWorker = processFileStorageGcBatchAsync(async () => {
+      deleteCalls += 1;
+      signalStarted();
+      await holdDelete;
+    }, 1);
+    await started;
+    const secondWorker = processFileStorageGcBatchAsync(async () => { deleteCalls += 1; }, 1);
+    releaseDelete();
+    const [firstWorkerResult, secondWorkerResult] = await Promise.all([firstWorker, secondWorker]);
+    assert.equal(deleteCalls, 1, 'only one worker may delete a claimed object');
+    assert.equal(firstWorkerResult.deleted + secondWorkerResult.deleted, 1);
+
     // A deleted/recreated row can reuse the same numeric ID and old encryption
     // metadata. The checksum comparison prevents a stale rotation from winning
     // against a different file generation (an ABA-style race).
