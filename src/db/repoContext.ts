@@ -576,7 +576,17 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         checksum: files.checksum,
       });
       const row = rows[0];
-      return row ? { storageKey: row.storageKey ?? null, checksum: row.checksum } : null;
+      if (!row) return null;
+      const storageKey = row.storageKey || `file_${fileId}_${row.checksum.slice(0, 12)}.enc`;
+      // Keep object cleanup durable in the same transaction as metadata deletion.
+      await exec.execute(sql`
+        INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+        VALUES (${storageKey}, ${new Date(Date.now() + 10 * 60 * 1000)}, now())
+        ON CONFLICT (storage_key) DO UPDATE
+        SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+            next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+      `);
+      return { storageKey: row.storageKey ?? null, checksum: row.checksum };
     },
     async deleteFile(fileId: number): Promise<void> {
       await exec.delete(files).where(eq(files.id, fileId));
