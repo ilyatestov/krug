@@ -178,5 +178,5 @@ groups:
           service: krug-chat
         annotations:
           summary: "Ошибка фонового обслуживания файлов"
-          description: "Планировщик retention/GC завершил задачу с ошибкой.";
+          description: "Планировщик retention/GC завершил задачу с ошибкой."
 
