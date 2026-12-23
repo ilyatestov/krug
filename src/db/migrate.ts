@@ -345,6 +345,26 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS files_uploader_idx ON public.files (uploader_id)'));
     },
   },
+  {
+    version: '0015_file_storage_gc',
+    description: 'Durable delayed cleanup queue for superseded encrypted storage objects',
+    checkExists: async () =>
+      (await tableExists('file_storage_gc')) && (await indexExists('file_storage_gc_due_idx')),
+    up: async () => {
+      await db.execute(sql.raw(`
+        CREATE TABLE IF NOT EXISTS public.file_storage_gc (
+          storage_key text PRIMARY KEY,
+          not_before timestamptz NOT NULL,
+          attempts integer NOT NULL DEFAULT 0,
+          next_attempt_at timestamptz NOT NULL DEFAULT now(),
+          last_error text,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS file_storage_gc_due_idx ON public.file_storage_gc (next_attempt_at, not_before, created_at)'));
+    },
+  },
 ];
 
 let migrationsApplied = false;
