@@ -323,6 +323,17 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.deepEqual(durableWikiDetail.json.page.linked_chat_ids, [chatId]);
     assert.deepEqual(durableWikiDetail.json.page.linked_task_ids, [wikiTask.json.task.id]);
 
+    // Workspace membership alone must not reveal linked chat/task metadata after chat access is revoked.
+    const revokedWikiDetail = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, {
+      token: member.token,
+    });
+    assert.equal(revokedWikiDetail.status, 200, JSON.stringify(revokedWikiDetail.json));
+    assert.equal(revokedWikiDetail.json.page.content, 'Workspace-only page');
+    assert.deepEqual(revokedWikiDetail.json.page.linked_chat_ids, []);
+    assert.deepEqual(revokedWikiDetail.json.page.linked_task_ids, []);
+    assert.deepEqual(revokedWikiDetail.json.page.linked_chats, []);
+    assert.deepEqual(revokedWikiDetail.json.page.linked_tasks, []);
+
     const durableWikiList = await request('GET', `/workspaces/${workspaceId}/wiki`, { token: owner.token });
     assert.equal(durableWikiList.status, 200, JSON.stringify(durableWikiList.json));
     assert.ok(durableWikiList.json.pages.some((page: any) => page.id === wikiPageId));
