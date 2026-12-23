@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
-import { persistFileRotationAsync } from '../src/db/repository.ts';
+import { deleteFileAsync, persistFileRotationAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/store.ts';
 
 const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
@@ -139,5 +139,20 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     assert.equal(afterStaleWrite.rows[0]?.checksum, 'b'.repeat(64));
     assert.equal(afterStaleWrite.rows[0]?.key_id, 'v1');
     assert.equal(afterStaleWrite.rows[0]?.storage_key, null);
+
+    // Deletion must return the storage reference from the row actually removed,
+    // not a potentially stale process-local record captured before rotation.
+    await pool.query(
+      'UPDATE public.files SET storage_key = $2 WHERE id = $1',
+      [fileId, 'rotation-current-object.enc']
+    );
+    const deletedStorageRef = await deleteFileAsync(fileId);
+    assert.deepEqual(deletedStorageRef, {
+      storageKey: 'rotation-current-object.enc',
+      checksum: 'b'.repeat(64),
+    });
+    const deletedRow = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(deletedRow.rowCount, 0);
+    fileId = null;
   });
 });
