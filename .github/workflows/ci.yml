@@ -98,7 +98,8 @@ jobs:
             tests/db_backup_restore.integration.test.ts \
             tests/db_file_rotation.integration.test.ts \
             tests/db_files_read.integration.test.ts \
-            tests/db_files_fail_closed.integration.test.ts; do
+            tests/db_files_fail_closed.integration.test.ts \
+            tests/db_message_reads_fail_closed.integration.test.ts; do
             echo "=== Running $suite ==="
             if output=$(node --test --test-reporter=tap "$suite" 2>&1); then
               echo "$output"
