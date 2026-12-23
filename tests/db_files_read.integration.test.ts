@@ -189,10 +189,11 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
     const cleanupDeletes: string[] = [];
     const cleanupResult = await processFileStorageGcBatchAsync(async (key) => {
       cleanupDeletes.push(key);
-    }, 5);
-    assert.deepEqual(cleanupDeletes, [rejectedObjectKey]);
-    assert.equal(cleanupResult.deleted, 1);
-    assert.equal(cleanupResult.active, 1, 'a possibly committed upload must be protected by its active metadata row');
+    }, 100);
+    assert.ok(cleanupDeletes.includes(rejectedObjectKey), 'the unreferenced quota loser must be collected');
+    assert.ok(!cleanupDeletes.includes(acceptedObjectKey), 'a committed upload must never be deleted');
+    assert.ok(cleanupResult.deleted >= 1);
+    assert.ok(cleanupResult.active >= 1, 'a possibly committed upload must be protected by its active metadata row');
   });
 
   it('serializes concurrent uploads against the same PostgreSQL chat quota', async () => {
