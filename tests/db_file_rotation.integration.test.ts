@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
-import { deleteFileAsync, persistFileRotationAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
+import { deleteFileAsync, enqueueFileStorageGcAsync, persistFileRotationAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/store.ts';
 
 const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
@@ -140,6 +140,32 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     const gcResult = await processFileStorageGcBatchAsync(async (key) => { deletedObjects.push(key); }, 5);
     assert.deepEqual(deletedObjects, [previousObjectKey]);
     assert.equal(gcResult.deleted, 1);
+
+    // A losing CAS candidate was never active. Queue it before best-effort
+    // immediate deletion so transient object-store failures remain recoverable.
+    const loser = results[0] ? candidateV3 : candidateV2;
+    const losingCandidateKey = loser.storage_key!;
+    gcKeys.push(losingCandidateKey);
+    await enqueueFileStorageGcAsync(losingCandidateKey);
+    const queuedLosingCandidate = await pool.query(
+      'SELECT storage_key, not_before FROM public.file_storage_gc WHERE storage_key = $1',
+      [losingCandidateKey]
+    );
+    assert.equal(queuedLosingCandidate.rowCount, 1, 'a losing CAS candidate must enter durable GC');
+    assert.ok(
+      new Date(queuedLosingCandidate.rows[0]?.not_before).getTime() >= Date.now() + 9 * 60 * 1000,
+      'losing candidates must observe the standard grace period'
+    );
+    await pool.query(
+      'UPDATE public.file_storage_gc SET not_before = now() - interval \'1 second\', next_attempt_at = now() - interval \'1 second\' WHERE storage_key = $1',
+      [losingCandidateKey]
+    );
+    const losingCandidateDeletes: string[] = [];
+    const losingCandidateGc = await processFileStorageGcBatchAsync(async (key) => {
+      losingCandidateDeletes.push(key);
+    }, 5);
+    assert.deepEqual(losingCandidateDeletes, [losingCandidateKey]);
+    assert.equal(losingCandidateGc.deleted, 1);
 
     // A queued key that is still referenced by an active row must never be deleted.
     await pool.query(
