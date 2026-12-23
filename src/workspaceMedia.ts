@@ -128,7 +128,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
   let accessibleChatCount = 0;
   let scannedMessageCount = 0;
   let scanTruncated = false;
-  const fileMetadataCache = new Map<number, NonNullable<Awaited<ReturnType<typeof fetchFileFromDb>>>>();
+  const fileMetadataCache = new Map<number, NonNullable<Awaited<ReturnType<typeof fetchFileFromDb>>> | null>();
 
   for (const chatId of linkedChatIds) {
     if (isDbPersistenceActive() && !db.chats.has(chatId)) {
@@ -151,11 +151,11 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
     let messages: MessageRecord[];
     if (isDbPersistenceActive()) {
       messages = [];
-      let offset = 0;
+      let beforeId: number | null = null;
       while (scannedMessageCount < MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES) {
         const pageLimit = Math.min(200, MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES - scannedMessageCount);
         const page = await queryChatMessagesFromDb({
-          chatId, limit: pageLimit, offset, order: 'desc',
+          chatId, limit: pageLimit, beforeId, order: 'desc',
         });
         if (page === null) {
           res.status(503).json({ detail: 'Не удалось получить материалы рабочего пространства' });
@@ -163,7 +163,7 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
         }
         messages.push(...page);
         scannedMessageCount += page.length;
-        offset += page.length;
+        if (page.length > 0) beforeId = page[page.length - 1]!.id;
         if (page.length < pageLimit) break;
       }
       if (scannedMessageCount >= MAX_POSTGRES_WORKSPACE_MEDIA_MESSAGES) scanTruncated = true;
@@ -179,16 +179,21 @@ workspaceMediaRouter.get('/:workspace_id/media', requireUser, async (req: Authen
         if (fileMetadataCache.has(m.file_id)) {
           file = fileMetadataCache.get(m.file_id) ?? null;
         } else if (isDbPersistenceActive()) {
-          const databaseFile = await fetchFileFromDb(m.file_id);
-          if (databaseFile === undefined) {
+          try {
+            const databaseFile = await fetchFileFromDb(m.file_id);
+            if (databaseFile === undefined) {
+              res.status(503).json({ detail: 'Не удалось получить метаданные файлов рабочего пространства' });
+              return;
+            }
+            file = databaseFile;
+            fileMetadataCache.set(m.file_id, file);
+          } catch {
             res.status(503).json({ detail: 'Не удалось получить метаданные файлов рабочего пространства' });
             return;
           }
-          file = databaseFile;
-          if (file) fileMetadataCache.set(m.file_id, file);
         } else {
           file = db.files.get(m.file_id) ?? null;
-          if (file) fileMetadataCache.set(m.file_id, file);
+          fileMetadataCache.set(m.file_id, file);
         }
       }
       const fileMeta = file
