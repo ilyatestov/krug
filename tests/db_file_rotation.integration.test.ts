@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 import { isDatabaseConfigured, pool } from '../src/db/index.ts';
 import { runPendingMigrations } from '../src/db/migrate.ts';
-import { deleteFileAsync, persistFileRotationAsync } from '../src/db/repository.ts';
+import { deleteFileAsync, persistFileRotationAsync, processFileStorageGcBatchAsync } from '../src/db/repository.ts';
 import type { FileRecord } from '../src/store.ts';
 
 const enabled = process.env['KRUG_RUN_POSTGRES_INTEGRATION_TESTS'] === '1' && isDatabaseConfigured();
@@ -12,8 +12,10 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
   const previousDbTests = process.env['KRUG_ENABLE_DB_TESTS'];
   let userId: number | null = null;
   let fileId: number | null = null;
+  const gcKeys: string[] = [];
 
   after(async () => {
+    if (gcKeys.length > 0) await pool.query('DELETE FROM public.file_storage_gc WHERE storage_key = ANY($1::text[])', [gcKeys]);
     if (fileId !== null) await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
     if (userId !== null) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     if (previousDbTests === undefined) delete process.env['KRUG_ENABLE_DB_TESTS'];
@@ -116,6 +118,34 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     assert.equal(row.storage_key, winner.storage_key);
     assert.equal(row.iv_b64, winner.iv.toString('base64'));
     assert.equal(row.auth_tag_b64, winner.auth_tag.toString('base64'));
+
+    // Only the winning CAS may enqueue the previous immutable object.
+    const previousObjectKey = `file_${fileId}_${'a'.repeat(12)}.enc`;
+    gcKeys.push(previousObjectKey, winner.storage_key!);
+    const queuedOldObject = await pool.query(
+      'SELECT storage_key FROM public.file_storage_gc WHERE storage_key = $1',
+      [previousObjectKey]
+    );
+    assert.equal(queuedOldObject.rowCount, 1, 'successful CAS must enqueue the old object');
+    const dueOldObject = await pool.query(
+      'UPDATE public.file_storage_gc SET not_before = now() - interval \'1 second\' WHERE storage_key = $1',
+      [previousObjectKey]
+    );
+    assert.equal(dueOldObject.rowCount, 1);
+    const deletedObjects: string[] = [];
+    const gcResult = await processFileStorageGcBatchAsync(async (key) => { deletedObjects.push(key); }, 5);
+    assert.deepEqual(deletedObjects, [previousObjectKey]);
+    assert.equal(gcResult.deleted, 1);
+
+    // A queued key that is still referenced by an active row must never be deleted.
+    await pool.query(
+      'INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at) VALUES ($1, now() - interval \'1 second\', now() - interval \'1 second\')',
+      [winner.storage_key]
+    );
+    const protectedDeletes: string[] = [];
+    const protectedResult = await processFileStorageGcBatchAsync(async (key) => { protectedDeletes.push(key); }, 5);
+    assert.deepEqual(protectedDeletes, []);
+    assert.equal(protectedResult.active, 1);
 
     // A deleted/recreated row can reuse the same numeric ID and old encryption
     // metadata. The checksum comparison prevents a stale rotation from winning
