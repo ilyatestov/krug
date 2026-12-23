@@ -4,8 +4,13 @@ import { getClientIp, requireUser, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import {
   DatabasePersistenceError,
+  fetchFileFromDb,
+  fetchUserByIdFromDb,
+  isChatMemberOrAdminFromDb,
+  isDbPersistenceActive,
   persistChatAsync,
   persistChatMemberAsync,
+  queryChatMessagesFromDb,
 } from './db/repository.ts';
 import {
   cleanupTempFile,
@@ -217,7 +222,24 @@ chatMediaRouter.delete('/:chat_id/avatar', requireUser, async (req: Authenticate
 chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
   const userId = req.userId!;
-  if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
+  const postgresMode = isDbPersistenceActive();
+
+  if (postgresMode) {
+    let databaseAccess: boolean | null;
+    try {
+      databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+    } catch {
+      res.status(503).json({ detail: 'Не удалось проверить доступ к материалам чата' });
+      return;
+    }
+    if (databaseAccess === false) {
+      res.status(403).json({ detail: 'Доступ запрещен' });
+      return;
+    }
+    if (databaseAccess === null && !(await ensureChatMemberAsync(chatId, userId, res))) return;
+  } else if (!(await ensureChatMemberAsync(chatId, userId, res))) {
+    return;
+  }
 
   const rawTab = String(req.query.tab || 'all').toLowerCase();
   const tab = ['all', 'media', 'files', 'voice', 'links'].includes(rawTab) ? rawTab : 'all';
@@ -243,19 +265,102 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
     link_preview: MessageRecord['link_preview'];
   }> = [];
 
-  const getSenderName = (senderId: number) => {
+  const fileMetadataCache = new Map<number, Awaited<ReturnType<typeof fetchFileFromDb>>>();
+  const senderNameCache = new Map<number, string | null>();
+  const getSenderName = async (senderId: number): Promise<string | null> => {
+    if (senderNameCache.has(senderId)) return senderNameCache.get(senderId) ?? null;
+    if (postgresMode) {
+      const sender = await fetchUserByIdFromDb(senderId);
+      const name = sender ? sender.display_name || sender.username : null;
+      senderNameCache.set(senderId, name);
+      return name;
+    }
     const sender = db.users.get(senderId);
-    return sender ? sender.display_name || sender.username : null;
+    const name = sender ? sender.display_name || sender.username : null;
+    senderNameCache.set(senderId, name);
+    return name;
   };
 
-  const list = getChatMessages(chatId);
-  for (let i = list.length - 1; i >= 0; i--) {
-    const m = list[i];
+  let list: MessageRecord[];
+  let scanTruncated = false;
+  if (postgresMode) {
+    list = [];
+    let beforeMessageId: number | null = null;
+    const maxScan = 10_000;
+    let scanned = 0;
+    while (scanned < maxScan) {
+      const pageLimit = Math.min(200, maxScan - scanned);
+      let page: MessageRecord[] | null;
+      try {
+        page = await queryChatMessagesFromDb({
+          chatId,
+          limit: pageLimit,
+          beforeId: beforeMessageId,
+          order: 'desc',
+        });
+      } catch {
+        res.status(503).json({ detail: 'Не удалось получить материалы чата' });
+        return;
+      }
+      if (page === null) {
+        res.status(503).json({ detail: 'Не удалось получить материалы чата' });
+        return;
+      }
+      list.push(...page);
+      scanned += page.length;
+      if (page.length > 0) beforeMessageId = page[page.length - 1]!.id;
+      if (page.length < pageLimit) break;
+      if (scanned >= maxScan) {
+        try {
+          const nextPage = await queryChatMessagesFromDb({
+            chatId,
+            limit: 1,
+            beforeId: beforeMessageId,
+            order: 'desc',
+          });
+          if (nextPage === null) {
+            res.status(503).json({ detail: 'Не удалось получить материалы чата' });
+            return;
+          }
+          scanTruncated = nextPage.length > 0;
+        } catch {
+          res.status(503).json({ detail: 'Не удалось получить материалы чата' });
+          return;
+        }
+      }
+    }
+  } else {
+    list = getChatMessages(chatId).slice().reverse();
+  }
+
+  for (const m of list) {
     if (m.is_deleted) continue;
     const withinCursor = beforeId === null || m.id < beforeId;
-    const file = m.file_id ? db.files.get(m.file_id) : undefined;
-    const getFileMeta = () =>
-      file ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size } : null;
+    let file: Awaited<ReturnType<typeof fetchFileFromDb>> | undefined;
+    if (m.file_id) {
+      if (fileMetadataCache.has(m.file_id)) {
+        file = fileMetadataCache.get(m.file_id);
+      } else if (postgresMode) {
+        try {
+          file = await fetchFileFromDb(m.file_id);
+          if (file === undefined) {
+            res.status(503).json({ detail: 'Не удалось получить метаданные файла чата' });
+            return;
+          }
+          fileMetadataCache.set(m.file_id, file);
+        } catch {
+          res.status(503).json({ detail: 'Не удалось получить метаданные файла чата' });
+          return;
+        }
+      } else {
+        file = db.files.get(m.file_id) ?? null;
+        fileMetadataCache.set(m.file_id, file);
+      }
+    }
+    const fileMeta = file
+      ? { id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size }
+      : null;
+    const senderName = await getSenderName(m.sender_id);
 
     if (m.msg_type === 'voice') {
       counts.voice += 1;
@@ -266,15 +371,15 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
           kind: 'voice',
           created_at: m.created_at,
           sender_id: m.sender_id,
-          sender_username: getSenderName(m.sender_id),
+          sender_username: senderName,
           body: m.body,
-          file: getFileMeta(),
+          file: fileMeta,
           voice_duration_sec: m.voice_duration_sec ?? null,
           url: null,
           link_preview: null,
         });
       }
-    } else if (file && isImageFile(file.mime_type, file.filename)) {
+    } else if (fileMeta && isImageFile(fileMeta.mime_type, fileMeta.filename)) {
       counts.media += 1;
       if ((tab === 'all' || tab === 'media') && withinCursor && matched.length < limit) {
         matched.push({
@@ -283,15 +388,15 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
           kind: 'media',
           created_at: m.created_at,
           sender_id: m.sender_id,
-          sender_username: getSenderName(m.sender_id),
+          sender_username: senderName,
           body: m.body,
-          file: getFileMeta(),
+          file: fileMeta,
           voice_duration_sec: null,
           url: null,
           link_preview: null,
         });
       }
-    } else if (file) {
+    } else if (fileMeta) {
       counts.files += 1;
       if ((tab === 'all' || tab === 'files') && withinCursor && matched.length < limit) {
         matched.push({
@@ -300,9 +405,9 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
           kind: 'files',
           created_at: m.created_at,
           sender_id: m.sender_id,
-          sender_username: getSenderName(m.sender_id),
+          sender_username: senderName,
           body: m.body,
-          file: getFileMeta(),
+          file: fileMeta,
           voice_duration_sec: null,
           url: null,
           link_preview: null,
@@ -314,7 +419,6 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
     if (urls.length > 0) {
       counts.links += urls.length;
       if ((tab === 'all' || tab === 'links') && withinCursor && matched.length < limit) {
-        const senderName = getSenderName(m.sender_id);
         urls.forEach((url, idx) => {
           if (matched.length < limit) {
             matched.push({
@@ -341,6 +445,7 @@ chatMediaRouter.get('/:chat_id/media', requireUser, async (req: AuthenticatedReq
     tab,
     items: matched.slice(0, limit),
     counts,
+    ...(postgresMode ? { truncated: scanTruncated } : {}),
   });
 });
 
