@@ -250,8 +250,9 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     const fileId = Number(uploaded.id);
     assert.ok(fileId > 0);
     aclFileIds.push(fileId);
-    const stored = await pool.query('SELECT storage_key FROM public.files WHERE id = $1', [fileId]);
-    if (stored.rows[0]?.storage_key) aclStorageKeys.push(String(stored.rows[0].storage_key));
+    const stored = await pool.query('SELECT storage_key, checksum FROM public.files WHERE id = $1', [fileId]);
+    const expectedStorageKey = stored.rows[0]?.storage_key || 'file_' + fileId + '_' + String(stored.rows[0]?.checksum || '').slice(0, 12) + '.enc';
+    if (expectedStorageKey) aclStorageKeys.push(expectedStorageKey);
     const avatarPath = '/files/' + fileId + '?preview=1';
 
     // Write references directly to PostgreSQL, leaving this process's avatar
@@ -289,7 +290,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     present = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
     assert.equal(present.rowCount, 0);
     const queued = await pool.query('SELECT storage_key FROM public.file_storage_gc WHERE storage_key = ANY($1::text[])', [aclStorageKeys]);
-    assert.ok(queued.rows.some((row) => row.storage_key === stored.rows[0]?.storage_key),
+    assert.ok(queued.rows.some((row) => row.storage_key === expectedStorageKey),
       'metadata deletion must enqueue durable object cleanup');
   });
 
