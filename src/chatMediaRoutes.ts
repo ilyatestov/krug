@@ -173,10 +173,10 @@ chatMediaRouter.post(
       setChatAvatarPath(chat, stored.avatar_path);
       chat.updated_at = candidate.updated_at;
       try {
-        await deleteFileRecordByAvatarPathAsync(oldPath);
-      } catch (cleanupError) {
-        console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
-      }
+    await deleteFileRecordByAvatarPathAsync(oldPath);
+  } catch (cleanupError) {
+    console.error('[avatar-cleanup] deferred after avatar update', cleanupError);
+  }
       invalidateChatCache(chatId);
       schedulePersistenceFlush(true);
       broadcastChat(chatId, { event: 'chat_updated', chat_id: chatId, chat: sanitizeChatPublic(chat) }, 0);
