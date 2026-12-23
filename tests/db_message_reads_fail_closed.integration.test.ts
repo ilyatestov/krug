@@ -12,6 +12,7 @@ let userId = 0;
 let chatId = 0;
 let messageId = 0;
 let russianMessageId = 0;
+const postedMessageIds: number[] = [];
 let lockClient: PoolClient | null = null;
 const previousStatementTimeout = process.env.KRUG_PG_STATEMENT_TIMEOUT_MS;
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
@@ -21,6 +22,25 @@ const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boole
 async function request(path: string, token: string): Promise<{ status: number; json: any }> {
   const response = await fetch(`${baseUrl}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
+  });
+  const raw = await response.text();
+  let json: any = null;
+  try {
+    json = raw ? JSON.parse(raw) : null;
+  } catch {
+    json = { raw };
+  }
+  return { status: response.status, json };
+}
+
+async function postMessage(path: string, token: string, body: string): Promise<{ status: number; json: any }> {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ body, msg_type: 'text' }),
   });
   const raw = await response.text();
   let json: any = null;
@@ -94,6 +114,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     }
     if (messageId > 0) await pool.query('DELETE FROM public.messages WHERE id = $1', [messageId]);
     if (russianMessageId > 0) await pool.query('DELETE FROM public.messages WHERE id = $1', [russianMessageId]);
+    if (postedMessageIds.length > 0) await pool.query('DELETE FROM public.messages WHERE id = ANY($1::int[])', [postedMessageIds]);
     if (chatId > 0) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatId]);
     if (userId > 0) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -154,6 +175,67 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     assert.equal(chatSearch.json.messages.some((message: any) => message.id === messageId), false);
     assert.equal(globalSearch.status, 200, JSON.stringify(globalSearch.json));
     assert.equal(globalSearch.json.messages.some((message: any) => message.id === messageId), false);
+  });
+
+  it('rejects a post when the replica has stale membership after PostgreSQL revocation', async () => {
+    const warm = await request(`/chats/${chatId}/messages?limit=20`, token);
+    assert.equal(warm.status, 200, JSON.stringify(warm.json));
+    assert.ok(db.chatMembers.some((member) => member.chat_id === chatId && member.user_id === userId),
+      'the local replica must hold the original membership before revocation');
+
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, userId]);
+    assert.ok(db.chatMembers.some((member) => member.chat_id === chatId && member.user_id === userId),
+      'the local membership cache intentionally remains stale');
+
+    const deniedBody = `stale-revoked-post-${randomUUID()}`;
+    try {
+      const denied = await postMessage(`/chats/${chatId}/messages`, token, deniedBody);
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      const persistedDenied = await pool.query(
+        'SELECT id FROM public.messages WHERE chat_id = $1 AND body = $2',
+        [chatId, deniedBody]
+      );
+      assert.equal(persistedDenied.rowCount, 0, 'a revoked member must not persist a message');
+    } finally {
+      await pool.query(
+        "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO UPDATE SET role = EXCLUDED.role",
+        [chatId, userId]
+      );
+    }
+
+    const allowedBody = `active-member-post-${randomUUID()}`;
+    const allowed = await postMessage(`/chats/${chatId}/messages`, token, allowedBody);
+    assert.equal(allowed.status, 200, JSON.stringify(allowed.json));
+    const allowedId = Number(allowed.json.id);
+    assert.ok(allowedId > 0);
+    postedMessageIds.push(allowedId);
+    const persistedAllowed = await pool.query(
+      'SELECT id FROM public.messages WHERE id = $1 AND body = $2',
+      [allowedId, allowedBody]
+    );
+    assert.equal(persistedAllowed.rowCount, 1, 'a currently authorized member can post');
+  });
+
+  it('returns 503 when the authoritative post-access check cannot read current membership', async () => {
+    const body = `post-access-db-failure-${randomUUID()}`;
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query('LOCK TABLE public.chat_members IN ACCESS EXCLUSIVE MODE');
+
+    try {
+      const denied = await postMessage(`/chats/${chatId}/messages`, token, body);
+      assert.equal(denied.status, 503, JSON.stringify(denied.json));
+    } finally {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      lockClient.release();
+      lockClient = null;
+    }
+
+    const persisted = await pool.query(
+      'SELECT id FROM public.messages WHERE chat_id = $1 AND body = $2',
+      [chatId, body]
+    );
+    assert.equal(persisted.rowCount, 0, 'a failed access check must not persist a message');
   });
 
   it('returns 503 instead of falling back to local message cache when PostgreSQL reads fail', async () => {
