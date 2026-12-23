@@ -122,6 +122,15 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     assert.ok(chatSearch.json.messages.some((message: any) => message.id === messageId));
     assert.equal(globalSearch.status, 200, JSON.stringify(globalSearch.json));
     assert.ok(globalSearch.json.messages.some((message: any) => message.id === messageId));
+
+    const russianInserted = await pool.query(
+      'INSERT INTO public.messages (chat_id, sender_id, body, msg_type) VALUES ($1, $2, $3, \'text\') RETURNING id',
+      [chatId, userId, 'Во дворе стоят новые машины']
+    );
+    const russianMessageId = Number(russianInserted.rows[0].id);
+    const inflectionSearch = await request(`/chats/${chatId}/messages/search?q=${encodeURIComponent('машина')}`, token);
+    assert.equal(inflectionSearch.status, 200, JSON.stringify(inflectionSearch.json));
+    assert.ok(inflectionSearch.json.messages.some((message: any) => message.id === russianMessageId));
   });
 
   it('does not reintroduce a stale cached message after PostgreSQL marks it deleted', async () => {
