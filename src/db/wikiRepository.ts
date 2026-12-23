@@ -293,7 +293,8 @@ export async function listWikiRevisionsFromPostgres(
     );
     if (!page.rowCount) return null;
     const revisions = await pool.query(
-      'SELECT * FROM public.wiki_revisions WHERE page_id = $1 ORDER BY version DESC LIMIT $2',
+      `SELECT id, page_id, version, title, content, editor_id, created_at
+       FROM public.wiki_revisions WHERE page_id = $1 ORDER BY version DESC LIMIT $2`,
       [pageId, MAX_REVISIONS_PER_PAGE]
     );
     return revisions.rows.map(mapRevision);
