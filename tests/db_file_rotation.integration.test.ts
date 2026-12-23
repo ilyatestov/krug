@@ -147,6 +147,32 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     assert.deepEqual(protectedDeletes, []);
     assert.equal(protectedResult.active, 1);
 
+    // Failed object-store deletes remain queued with a retry schedule.
+    const retryKey = `rotation-retry-${suffix}.enc`;
+    gcKeys.push(retryKey);
+    await pool.query(
+      'INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at) VALUES ($1, now() - interval \'1 second\', now() - interval \'1 second\')',
+      [retryKey]
+    );
+    const failedAttempt = await processFileStorageGcBatchAsync(async () => {
+      throw new Error('simulated object-store outage');
+    }, 1);
+    assert.equal(failedAttempt.retried, 1);
+    const retryState = await pool.query(
+      'SELECT attempts, last_error, next_attempt_at FROM public.file_storage_gc WHERE storage_key = $1',
+      [retryKey]
+    );
+    assert.equal(Number(retryState.rows[0]?.attempts), 1);
+    assert.match(String(retryState.rows[0]?.last_error), /simulated object-store outage/);
+    await pool.query(
+      'UPDATE public.file_storage_gc SET next_attempt_at = now() - interval \'1 second\' WHERE storage_key = $1',
+      [retryKey]
+    );
+    const successfulRetry: string[] = [];
+    const retriedResult = await processFileStorageGcBatchAsync(async (key) => { successfulRetry.push(key); }, 1);
+    assert.deepEqual(successfulRetry, [retryKey]);
+    assert.equal(retriedResult.deleted, 1);
+
     // A deleted/recreated row can reuse the same numeric ID and old encryption
     // metadata. The checksum comparison prevents a stale rotation from winning
     // against a different file generation (an ABA-style race).
