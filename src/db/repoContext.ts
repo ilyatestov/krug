@@ -526,7 +526,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         ORDER BY next_attempt_at, created_at
         LIMIT 1
       `);
-      const storageKey = (candidate as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      const storageKey = (candidate as unknown as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
       if (!storageKey) return 'empty';
       await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${storageKey}))`);
       const claimed = await exec.execute(sql`
@@ -538,7 +538,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         FOR UPDATE SKIP LOCKED
         LIMIT 1
       `);
-      const lockedKey = (claimed as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
+      const lockedKey = (claimed as unknown as { rows?: Array<{ storage_key: string }> }).rows?.[0]?.storage_key;
       if (!lockedKey) return 'empty';
       // Hold the same key lock through the object-store operation. A rotation
       // cannot make this key active between the reference check and deletion.
