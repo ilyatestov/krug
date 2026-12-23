@@ -259,6 +259,10 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     await pool.query('UPDATE public.users SET avatar_path = $2 WHERE id = $1', [userId, avatarPath]);
     await pool.query('UPDATE public.chats SET avatar_path = $2 WHERE id = $1', [aclChatId, '/files/' + fileId]);
 
+    await pool.query('UPDATE public.chats SET avatar_path = NULL WHERE id = $1', [aclChatId]);
+    const userAvatar = await deleteFileRecordByAvatarPathAsync(avatarPath);
+    assert.equal(userAvatar, false, 'a user avatar reference must preserve the file');
+    await pool.query('UPDATE public.chats SET avatar_path = $2 WHERE id = $1', [aclChatId, '/files/' + fileId]);
     await pool.query('UPDATE public.users SET avatar_path = NULL WHERE id = $1', [userId]);
     const sharedAvatar = await deleteFileRecordByAvatarPathAsync(avatarPath);
     assert.equal(sharedAvatar, false, 'a chat avatar reference must preserve the shared file');
