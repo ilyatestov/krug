@@ -218,7 +218,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
           }
         }
         await ensureSendersLoadedFromDb(source.map((m) => m.sender_id));
-        matched = source.filter(matchesFilters).slice(0, 1000);
+        matched = source.filter((message) => matchesFilters(message)).slice(0, 1000);
       }
     } catch (error) {
       res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
@@ -227,7 +227,7 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
     }
   } else {
     matched = getChatMessages(chatId)
-      .filter(matchesFilters)
+      .filter((message) => matchesFilters(message))
       .reverse()
       .slice(0, 1000);
   }
