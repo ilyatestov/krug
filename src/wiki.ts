@@ -7,7 +7,23 @@ import {
   isPostgresWorkspacePersistenceActive,
   isSystemAdminFromPostgres,
 } from './db/workspaceRepository.ts';
-import { fetchChatAndMembersFromDb, getWikiTaskFromDb, isChatMemberOrAdminFromDb, isDbPersistenceActive } from './db/repository.ts';
+import {
+  DatabasePersistenceError,
+  fetchChatAndMembersFromDb,
+  getWikiTaskFromDb,
+  isChatMemberOrAdminFromDb,
+  isDbPersistenceActive,
+} from './db/repository.ts';
+import {
+  createWikiPageInPostgres,
+  deleteWikiPageFromPostgres,
+  getWikiPageFromPostgres,
+  listWikiPagesFromPostgres,
+  listWikiRevisionsFromPostgres,
+  restoreWikiRevisionInPostgres,
+  updateWikiPageInPostgres,
+  WikiRepositoryActionError,
+} from './db/wikiRepository.ts';
 import { logAction } from './logging.ts';
 import { db, getChatMembers, isChatMember, nowIso, type WorkspaceRole } from './store.ts';
 
@@ -97,6 +113,15 @@ function normalizeIdList(raw: unknown): number[] {
 }
 
 async function hasWikiChatAccess(chatId: number, userId: number, sysAdmin: boolean): Promise<boolean> {
+  if (isPostgresWorkspacePersistenceActive()) {
+    const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+    if (databaseAccess === null) {
+      throw new DatabasePersistenceError('Не удалось проверить доступ к связанному чату Wiki', 503);
+    }
+    if (!databaseAccess) return false;
+    await fetchChatAndMembersFromDb(chatId);
+    return true;
+  }
   if (isDbPersistenceActive()) {
     try {
       const loaded = await fetchChatAndMembersFromDb(chatId);
@@ -120,6 +145,12 @@ async function filterAuthorizedChatIds(rawIds: number[], userId: number, sysAdmi
 
 async function getWikiTask(taskId: number) {
   const databaseTask = await getWikiTaskFromDb(taskId);
+  if (isPostgresWorkspacePersistenceActive()) {
+    if (databaseTask === undefined) {
+      throw new DatabasePersistenceError('Не удалось проверить доступ к связанной задаче Wiki', 503);
+    }
+    return databaseTask;
+  }
   if (databaseTask !== undefined) return databaseTask;
   return db.chatTasks.get(taskId) ?? null;
 }
@@ -131,6 +162,18 @@ async function filterAuthorizedTaskIds(rawIds: number[], userId: number, sysAdmi
     if (task && await hasWikiChatAccess(task.chat_id, userId, sysAdmin)) authorized.push(taskId);
   }
   return authorized;
+}
+
+function sendWikiRepositoryError(res: Response, error: unknown): void {
+  const statusCode = error instanceof WikiRepositoryActionError
+    ? error.statusCode
+    : error instanceof DatabasePersistenceError
+      ? error.statusCode
+      : 503;
+  const detail = statusCode === 503
+    ? 'Сервис Wiki временно недоступен'
+    : error instanceof Error ? error.message : 'Не удалось выполнить операцию Wiki';
+  res.status(statusCode).json({ detail });
 }
 
 function getWorkspacePages(wsId: number): WikiPageRecord[] {
@@ -183,21 +226,19 @@ async function serializePage(
   page: WikiPageRecord,
   viewerId: number,
   sysAdmin: boolean,
-  includeContent: boolean
+  includeContent: boolean,
+  workspacePages?: WikiPageRecord[]
 ): Promise<Record<string, unknown>> {
-  const wsPages = pageIdsByWorkspace.get(page.workspace_id);
-  let childCount = 0;
-  if (wsPages) {
-    for (const id of wsPages) {
-      if (pagesById.get(id)?.parent_id === page.id) childCount += 1;
-    }
-  }
+  const pages = workspacePages ?? getWorkspacePages(page.workspace_id);
+  const childCount = pages.filter((candidate) => candidate.parent_id === page.id).length;
   const linkedChatIds = await filterAuthorizedChatIds(page.linked_chat_ids, viewerId, sysAdmin);
   const linkedChats = linkedChatIds.map((chatId) => {
-    const chat = db.chats.get(chatId)!;
+    const chat = db.chats.get(chatId);
     return {
       id: chatId,
-      title: resolveChatTitleForViewer(chat, getChatMembers(chatId), viewerId) || `Чат #${chatId}`,
+      title: chat
+        ? resolveChatTitleForViewer(chat, getChatMembers(chatId), viewerId) || `Чат #${chatId}`
+        : `Чат #${chatId}`,
     };
   });
   const linkedTasks = [];
@@ -310,45 +351,48 @@ wikiRouter.get('/:workspace_id/wiki', requireUser, async (req: AuthenticatedRequ
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const q = String(req.query.q || '').trim().toLowerCase().slice(0, 120);
-  const parentFilterRaw = req.query.parent_id;
-  const hasParentFilter = parentFilterRaw !== undefined && parentFilterRaw !== '';
-  const parentFilter = hasParentFilter ? (parentFilterRaw === 'null' ? null : Number(parentFilterRaw)) : null;
-
+  const parentRaw = req.query.parent_id;
+  const hasParent = parentRaw !== undefined && parentRaw !== '';
+  const parentFilter = hasParent ? (parentRaw === 'null' ? null : Number(parentRaw)) : null;
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const allPages = await listWikiPagesFromPostgres(access.wsId);
+      const pages = allPages.filter((p) =>
+        (!hasParent || p.parent_id === parentFilter) &&
+        (!q || p.title.toLowerCase().includes(q) || p.content.toLowerCase().includes(q))
+      );
+      res.json({ workspace_id: access.wsId, pages: await Promise.all(pages.map((p) =>
+        serializePage(p, req.userId!, access.sysAdmin, false, allPages))) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
+    return;
+  }
   const pages = getWorkspacePages(access.wsId).filter((p) => {
-    if (hasParentFilter && p.parent_id !== parentFilter) return false;
-    if (q) {
-      return p.title.toLowerCase().includes(q) || p.content.toLowerCase().includes(q);
-    }
-    return true;
+    if (hasParent && p.parent_id !== parentFilter) return false;
+    return !q || p.title.toLowerCase().includes(q) || p.content.toLowerCase().includes(q);
   });
-
-  res.json({
-    workspace_id: access.wsId,
-    pages: await Promise.all(pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, false))),
-  });
+  res.json({ workspace_id: access.wsId, pages: await Promise.all(pages.map((p) =>
+    serializePage(p, req.userId!, access.sysAdmin, false))) });
 });
 
 wikiRouter.get('/:workspace_id/wiki/export', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const format = String(req.query.format || 'md').toLowerCase() === 'json' ? 'json' : 'md';
-  const pages = getWorkspacePages(access.wsId);
+  let pages: WikiPageRecord[];
+  if (isPostgresWorkspacePersistenceActive()) {
+    try { pages = await listWikiPagesFromPostgres(access.wsId); }
+    catch (error) { sendWikiRepositoryError(res, error); return; }
+  } else pages = getWorkspacePages(access.wsId);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (format === 'json') {
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', buildAttachmentDisposition(`wiki_${access.wsName}`, 'json', `wiki_${access.wsId}`));
-    res.send(
-      JSON.stringify(
-        {
-          workspace_id: access.wsId,
-          workspace_name: access.wsName,
-          exported_at: nowIso(),
-          pages: await Promise.all(pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, true))),
-        },
-        null,
-        2
-      )
-    );
+    try {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', buildAttachmentDisposition(`wiki_${access.wsName}`, 'json', `wiki_${access.wsId}`));
+      res.send(JSON.stringify({
+        workspace_id: access.wsId, workspace_name: access.wsName, exported_at: nowIso(),
+        pages: await Promise.all(pages.map((p) => serializePage(p, req.userId!, access.sysAdmin, true, pages))),
+      }, null, 2));
+    } catch (error) { if (!res.headersSent) sendWikiRepositoryError(res, error); }
     return;
   }
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -360,10 +404,18 @@ wikiRouter.get('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const page = await getWikiPageFromPostgres(access.wsId, pageId);
+      if (!page) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      const pages = await listWikiPagesFromPostgres(access.wsId);
+      res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true, pages) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
+    return;
+  }
   const page = pagesById.get(pageId);
   if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
-    return;
+    res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
   }
   res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
@@ -372,17 +424,28 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/export', requireUser, async (req: A
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
-  const page = pagesById.get(pageId);
-  if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
-    return;
+  let page: WikiPageRecord | null;
+  let pages: WikiPageRecord[] = [];
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      page = await getWikiPageFromPostgres(access.wsId, pageId);
+      if (!page) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      pages = await listWikiPagesFromPostgres(access.wsId);
+    } catch (error) { sendWikiRepositoryError(res, error); return; }
+  } else {
+    page = pagesById.get(pageId) ?? null;
+    if (!page || page.workspace_id !== access.wsId) {
+      res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
+    }
   }
   const format = String(req.query.format || 'md').toLowerCase() === 'json' ? 'json' : 'md';
   res.setHeader('X-Content-Type-Options', 'nosniff');
   if (format === 'json') {
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Content-Disposition', buildAttachmentDisposition(page.title, 'json', `page_${page.id}`));
-    res.send(JSON.stringify({ page: await serializePage(page, req.userId!, access.sysAdmin, true) }, null, 2));
+    try {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', buildAttachmentDisposition(page.title, 'json', `page_${page.id}`));
+      res.send(JSON.stringify({ page: await serializePage(page, req.userId!, access.sysAdmin, true, pages) }, null, 2));
+    } catch (error) { if (!res.headersSent) sendWikiRepositoryError(res, error); }
     return;
   }
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
@@ -394,46 +457,45 @@ wikiRouter.post('/:workspace_id/wiki', requireUser, async (req: AuthenticatedReq
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const title = sanitizeText(String(req.body?.title || '').trim()).slice(0, MAX_TITLE_LEN);
-  if (!title) {
-    res.status(400).json({ detail: 'Укажите заголовок страницы' });
+  if (!title) { res.status(400).json({ detail: 'Укажите заголовок страницы' }); return; }
+  const content = sanitizeText(String(req.body?.content || '')).slice(0, MAX_CONTENT_LEN);
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const rawParent = req.body?.parent_id;
+      const parentId = rawParent === undefined || rawParent === null || rawParent === '' ? null : Number(rawParent);
+      const linkedChatIds = await filterAuthorizedChatIds(normalizeIdList(req.body?.linked_chat_ids), req.userId!, access.sysAdmin);
+      const linkedTaskIds = await filterAuthorizedTaskIds(normalizeIdList(req.body?.linked_task_ids), req.userId!, access.sysAdmin);
+      const page = await createWikiPageInPostgres({
+        workspaceId: access.wsId, parentId, title, content, linkedChatIds, linkedTaskIds,
+        actorUserId: req.userId!, now: nowIso(),
+      });
+      logAction(req.userId!, 'wiki_page_created', `workspace_id=${access.wsId} page_id=${page.id}`, getClientIp(req));
+      const pages = await listWikiPagesFromPostgres(access.wsId);
+      res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true, pages) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
     return;
   }
-  const content = sanitizeText(String(req.body?.content || '')).slice(0, MAX_CONTENT_LEN);
   let parentId: number | null = null;
   if (req.body?.parent_id !== undefined && req.body?.parent_id !== null && req.body?.parent_id !== '') {
     const pid = Number(req.body.parent_id);
     const parent = Number.isInteger(pid) ? pagesById.get(pid) : undefined;
     if (!parent || parent.workspace_id !== access.wsId) {
-      res.status(400).json({ detail: 'Родительская страница не найдена в этом пространстве' });
-      return;
+      res.status(400).json({ detail: 'Родительская страница не найдена в этом пространстве' }); return;
     }
     parentId = pid;
   }
-
   const linkedChatIds = await filterAuthorizedChatIds(normalizeIdList(req.body?.linked_chat_ids), req.userId!, access.sysAdmin);
   const linkedTaskIds = await filterAuthorizedTaskIds(normalizeIdList(req.body?.linked_task_ids), req.userId!, access.sysAdmin);
   const now = nowIso();
   const id = ++wikiPageSeq;
   const page: WikiPageRecord = {
-    id,
-    workspace_id: access.wsId,
-    parent_id: parentId,
-    title,
-    content,
-    linked_chat_ids: linkedChatIds,
-    linked_task_ids: linkedTaskIds,
-    version: 1,
-    created_by: req.userId!,
-    updated_by: req.userId!,
-    created_at: now,
-    updated_at: now,
+    id, workspace_id: access.wsId, parent_id: parentId, title, content,
+    linked_chat_ids: linkedChatIds, linked_task_ids: linkedTaskIds, version: 1,
+    created_by: req.userId!, updated_by: req.userId!, created_at: now, updated_at: now,
   };
   pagesById.set(id, page);
   let set = pageIdsByWorkspace.get(access.wsId);
-  if (!set) {
-    set = new Set<number>();
-    pageIdsByWorkspace.set(access.wsId, set);
-  }
+  if (!set) { set = new Set<number>(); pageIdsByWorkspace.set(access.wsId, set); }
   set.add(id);
   appendRevision(page, req.userId!);
   logAction(req.userId!, 'wiki_page_created', `workspace_id=${access.wsId} page_id=${id}`, getClientIp(req));
@@ -444,47 +506,64 @@ wikiRouter.put('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
-  const page = pagesById.get(pageId);
-  if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const current = await getWikiPageFromPostgres(access.wsId, pageId);
+      if (!current) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      const title = req.body?.title !== undefined
+        ? sanitizeText(String(req.body.title || '').trim()).slice(0, MAX_TITLE_LEN) : current.title;
+      if (!title) { res.status(400).json({ detail: 'Заголовок не может быть пустым' }); return; }
+      const content = req.body?.content !== undefined
+        ? sanitizeText(String(req.body.content || '')).slice(0, MAX_CONTENT_LEN) : current.content;
+      let parentId = current.parent_id;
+      if (req.body?.parent_id !== undefined) {
+        parentId = req.body.parent_id === null || req.body.parent_id === '' ? null : Number(req.body.parent_id);
+      }
+      const linkedChatIds = req.body?.linked_chat_ids !== undefined
+        ? await filterAuthorizedChatIds(normalizeIdList(req.body.linked_chat_ids), req.userId!, access.sysAdmin)
+        : current.linked_chat_ids;
+      const linkedTaskIds = req.body?.linked_task_ids !== undefined
+        ? await filterAuthorizedTaskIds(normalizeIdList(req.body.linked_task_ids), req.userId!, access.sysAdmin)
+        : current.linked_task_ids;
+      const page = await updateWikiPageInPostgres({
+        workspaceId: access.wsId, pageId, actorUserId: req.userId!, title, content,
+        parentId, linkedChatIds, linkedTaskIds, now: nowIso(),
+      });
+      if (!page) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      logAction(req.userId!, 'wiki_page_updated', `workspace_id=${access.wsId} page_id=${page.id} v=${page.version}`, getClientIp(req));
+      const pages = await listWikiPagesFromPostgres(access.wsId);
+      res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true, pages) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
     return;
   }
-
+  const page = pagesById.get(pageId);
+  if (!page || page.workspace_id !== access.wsId) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
+  }
   if (req.body?.title !== undefined) {
     const nextTitle = sanitizeText(String(req.body.title || '').trim()).slice(0, MAX_TITLE_LEN);
-    if (!nextTitle) {
-      res.status(400).json({ detail: 'Заголовок не может быть пустым' });
-      return;
-    }
+    if (!nextTitle) { res.status(400).json({ detail: 'Заголовок не может быть пустым' }); return; }
     page.title = nextTitle;
   }
-  if (req.body?.content !== undefined) {
-    page.content = sanitizeText(String(req.body.content || '')).slice(0, MAX_CONTENT_LEN);
-  }
+  if (req.body?.content !== undefined) page.content = sanitizeText(String(req.body.content || '')).slice(0, MAX_CONTENT_LEN);
   if (req.body?.parent_id !== undefined) {
-    if (req.body.parent_id === null || req.body.parent_id === '') {
-      page.parent_id = null;
-    } else {
+    if (req.body.parent_id === null || req.body.parent_id === '') page.parent_id = null;
+    else {
       const pid = Number(req.body.parent_id);
       const parent = Number.isInteger(pid) ? pagesById.get(pid) : undefined;
       if (!parent || parent.workspace_id !== access.wsId) {
-        res.status(400).json({ detail: 'Родительская страница не найдена в этом пространстве' });
-        return;
+        res.status(400).json({ detail: 'Родительская страница не найдена в этом пространстве' }); return;
       }
       if (createsCycle(page.id, pid, access.wsId)) {
-        res.status(400).json({ detail: 'Нельзя сделать страницу дочерней по отношению к самой себе' });
-        return;
+        res.status(400).json({ detail: 'Нельзя сделать страницу дочерней по отношению к самой себе' }); return;
       }
       page.parent_id = pid;
     }
   }
-  if (req.body?.linked_chat_ids !== undefined) {
-    page.linked_chat_ids = await filterAuthorizedChatIds(normalizeIdList(req.body.linked_chat_ids), req.userId!, access.sysAdmin);
-  }
-  if (req.body?.linked_task_ids !== undefined) {
-    page.linked_task_ids = await filterAuthorizedTaskIds(normalizeIdList(req.body.linked_task_ids), req.userId!, access.sysAdmin);
-  }
-
+  if (req.body?.linked_chat_ids !== undefined) page.linked_chat_ids =
+    await filterAuthorizedChatIds(normalizeIdList(req.body.linked_chat_ids), req.userId!, access.sysAdmin);
+  if (req.body?.linked_task_ids !== undefined) page.linked_task_ids =
+    await filterAuthorizedTaskIds(normalizeIdList(req.body.linked_task_ids), req.userId!, access.sysAdmin);
   page.version += 1;
   page.updated_by = req.userId!;
   page.updated_at = nowIso();
@@ -497,29 +576,35 @@ wikiRouter.delete('/:workspace_id/wiki/:page_id', requireUser, async (req: Authe
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const page = await getWikiPageFromPostgres(access.wsId, pageId);
+      if (!page) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      const canDelete = access.sysAdmin || access.role === 'owner' || access.role === 'admin' || page.created_by === req.userId!;
+      if (!canDelete) {
+        res.status(403).json({ detail: 'Удалить страницу может автор или администратор пространства' }); return;
+      }
+      if (!await deleteWikiPageFromPostgres(access.wsId, pageId)) {
+        res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
+      }
+      logAction(req.userId!, 'wiki_page_deleted', `workspace_id=${access.wsId} page_id=${page.id}`, getClientIp(req));
+      res.json({ message: 'Страница удалена' });
+    } catch (error) { sendWikiRepositoryError(res, error); }
+    return;
+  }
   const page = pagesById.get(pageId);
   if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
-    return;
+    res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
   }
-  const canDelete =
-    access.sysAdmin ||
-    access.role === 'owner' ||
-    access.role === 'admin' ||
-    page.created_by === req.userId!;
+  const canDelete = access.sysAdmin || access.role === 'owner' || access.role === 'admin' || page.created_by === req.userId!;
   if (!canDelete) {
-    res.status(403).json({ detail: 'Удалить страницу может автор или администратор пространства' });
-    return;
+    res.status(403).json({ detail: 'Удалить страницу может автор или администратор пространства' }); return;
   }
-
-  // Re-parent direct children to keep tree intact
   const wsSet = pageIdsByWorkspace.get(access.wsId);
   if (wsSet) {
     for (const id of wsSet) {
       const candidate = pagesById.get(id);
-      if (candidate && candidate.parent_id === page.id) {
-        candidate.parent_id = page.parent_id;
-      }
+      if (candidate && candidate.parent_id === page.id) candidate.parent_id = page.parent_id;
     }
     wsSet.delete(page.id);
   }
@@ -533,23 +618,25 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/revisions', requireUser, async (req
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
-  const page = pagesById.get(pageId);
-  if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const revisions = await listWikiRevisionsFromPostgres(access.wsId, pageId);
+      if (!revisions) { res.status(404).json({ detail: 'Страница Wiki не найдена' }); return; }
+      res.json({ revisions: revisions.map((r) => ({
+        id: r.id, version: r.version, title: r.title, excerpt: r.content.slice(0, 120),
+        editor_id: r.editor_id, editor_name: getUserDisplay(r.editor_id), created_at: r.created_at,
+      })) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
     return;
   }
-  const list = (revisionsByPage.get(pageId) || [])
-    .slice()
-    .reverse()
-    .map((r) => ({
-      id: r.id,
-      version: r.version,
-      title: r.title,
-      excerpt: r.content.slice(0, 120),
-      editor_id: r.editor_id,
-      editor_name: getUserDisplay(r.editor_id),
-      created_at: r.created_at,
-    }));
+  const page = pagesById.get(pageId);
+  if (!page || page.workspace_id !== access.wsId) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
+  }
+  const list = (revisionsByPage.get(pageId) || []).slice().reverse().map((r) => ({
+    id: r.id, version: r.version, title: r.title, excerpt: r.content.slice(0, 120),
+    editor_id: r.editor_id, editor_name: getUserDisplay(r.editor_id), created_at: r.created_at,
+  }));
   res.json({ revisions: list });
 });
 
@@ -558,22 +645,32 @@ wikiRouter.post('/:workspace_id/wiki/:page_id/revisions/:rev_id/restore', requir
   if (!access) return;
   const pageId = Number(req.params.page_id);
   const revId = Number(req.params.rev_id);
+  if (isPostgresWorkspacePersistenceActive()) {
+    try {
+      const page = await restoreWikiRevisionInPostgres({
+        workspaceId: access.wsId, pageId, revisionId: revId, actorUserId: req.userId!, now: nowIso(),
+      });
+      if (!page) { res.status(404).json({ detail: 'Ревизия не найдена' }); return; }
+      logAction(req.userId!, 'wiki_revision_restored',
+        `workspace_id=${access.wsId} page_id=${pageId} from_revision_id=${revId}`, getClientIp(req));
+      const pages = await listWikiPagesFromPostgres(access.wsId);
+      res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true, pages) });
+    } catch (error) { sendWikiRepositoryError(res, error); }
+    return;
+  }
   const page = pagesById.get(pageId);
   if (!page || page.workspace_id !== access.wsId) {
-    res.status(404).json({ detail: 'Страница Wiki не найдена' });
-    return;
+    res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
   }
   const rev = (revisionsByPage.get(pageId) || []).find((r) => r.id === revId);
-  if (!rev) {
-    res.status(404).json({ detail: 'Ревизия не найдена' });
-    return;
-  }
+  if (!rev) { res.status(404).json({ detail: 'Ревизия не найдена' }); return; }
   page.title = rev.title;
   page.content = rev.content;
   page.version += 1;
   page.updated_by = req.userId!;
   page.updated_at = nowIso();
   appendRevision(page, req.userId!);
-  logAction(req.userId!, 'wiki_revision_restored', `workspace_id=${access.wsId} page_id=${pageId} from_v=${rev.version}`, getClientIp(req));
+  logAction(req.userId!, 'wiki_revision_restored',
+    `workspace_id=${access.wsId} page_id=${pageId} from_v=${rev.version}`, getClientIp(req));
   res.json({ page: await serializePage(page, req.userId!, access.sysAdmin, true) });
 });
