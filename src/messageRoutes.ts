@@ -157,7 +157,6 @@ messageRouter.get('/:chat_id/messages/search', requireUser, async (req: Authenti
   const dateToRaw = String(req.query.date_to || '').trim();
   const dateFrom = dateFromRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFromRaw) ? `${dateFromRaw}T00:00:00.000Z` : dateFromRaw) : null;
   const dateTo = dateToRaw ? (/^\d{4}-\d{2}-\d{2}$/.test(dateToRaw) ? `${dateToRaw}T23:59:59.999Z` : dateToRaw) : null;
-  const hasFilters = (typeFilter !== 'all' && typeFilter !== '') || senderId !== null || Boolean(dateFrom) || Boolean(dateTo);
   const authoritative = areAuthoritativePostgresReadsEnabled();
 
   const cacheKey = `chat:${chatId}:search:${makeKey(`${query}|${typeFilter}|${senderId ?? ''}|${dateFrom ?? ''}|${dateTo ?? ''}`)}`;
