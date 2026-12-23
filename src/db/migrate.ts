@@ -365,6 +365,67 @@ const MIGRATIONS: MigrationDef[] = [
       await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS file_storage_gc_due_idx ON public.file_storage_gc (next_attempt_at, not_before, created_at)'));
     },
   },
+
+  {
+    version: '0016_wiki_pages_revisions',
+    description: 'Persist workspace Wiki pages and revision history in PostgreSQL',
+    checkExists: async () =>
+      (await tableExists('wiki_pages')) &&
+      (await tableExists('wiki_revisions')) &&
+      (await indexExists('wiki_pages_workspace_parent_idx')) &&
+      (await indexExists('wiki_pages_workspace_title_idx')) &&
+      (await indexExists('wiki_revisions_page_version_uidx')) &&
+      (await indexExists('wiki_revisions_page_created_idx')) &&
+      (await constraintExists('wiki_pages_workspace_id_fkey', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_parent_id_fkey', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_created_by_fkey', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_updated_by_fkey', 'wiki_pages')) &&
+      (await constraintExists('wiki_revisions_page_id_fkey', 'wiki_revisions')) &&
+      (await constraintExists('wiki_revisions_editor_id_fkey', 'wiki_revisions')) &&
+      (await constraintExists('wiki_revisions_page_version_uidx', 'wiki_revisions')) &&
+      (await constraintExists('wiki_pages_title_length_check', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_content_length_check', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_linked_chat_ids_json_check', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_linked_task_ids_json_check', 'wiki_pages')) &&
+      (await constraintExists('wiki_pages_version_check', 'wiki_pages')) &&
+      (await constraintExists('wiki_revisions_version_check', 'wiki_revisions')) &&
+      (await constraintExists('wiki_revisions_title_length_check', 'wiki_revisions')) &&
+      (await constraintExists('wiki_revisions_content_length_check', 'wiki_revisions')),
+    up: async () => {
+      await db.execute(sql.raw(`
+        CREATE TABLE IF NOT EXISTS public.wiki_pages (
+          id serial PRIMARY KEY,
+          workspace_id integer NOT NULL REFERENCES public.workspaces(id) ON DELETE CASCADE,
+          parent_id integer REFERENCES public.wiki_pages(id) ON DELETE SET NULL,
+          title text NOT NULL CONSTRAINT wiki_pages_title_length_check CHECK (char_length(title) BETWEEN 1 AND 120),
+          content text NOT NULL DEFAULT '' CONSTRAINT wiki_pages_content_length_check CHECK (char_length(content) <= 50000),
+          linked_chat_ids_json text NOT NULL DEFAULT '[]' CONSTRAINT wiki_pages_linked_chat_ids_json_check CHECK (jsonb_typeof(linked_chat_ids_json::jsonb) = 'array'),
+          linked_task_ids_json text NOT NULL DEFAULT '[]' CONSTRAINT wiki_pages_linked_task_ids_json_check CHECK (jsonb_typeof(linked_task_ids_json::jsonb) = 'array'),
+          version integer NOT NULL DEFAULT 1 CONSTRAINT wiki_pages_version_check CHECK (version > 0),
+          created_by integer NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+          updated_by integer NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          updated_at timestamptz NOT NULL DEFAULT now()
+        )
+      `));
+      await db.execute(sql.raw(`
+        CREATE TABLE IF NOT EXISTS public.wiki_revisions (
+          id serial PRIMARY KEY,
+          page_id integer NOT NULL REFERENCES public.wiki_pages(id) ON DELETE CASCADE,
+          version integer NOT NULL CONSTRAINT wiki_revisions_version_check CHECK (version > 0),
+          title text NOT NULL CONSTRAINT wiki_revisions_title_length_check CHECK (char_length(title) BETWEEN 1 AND 120),
+          content text NOT NULL CONSTRAINT wiki_revisions_content_length_check CHECK (char_length(content) <= 50000),
+          editor_id integer NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+          created_at timestamptz NOT NULL DEFAULT now(),
+          CONSTRAINT wiki_revisions_page_version_uidx UNIQUE (page_id, version)
+        )
+      `));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS wiki_pages_workspace_parent_idx ON public.wiki_pages (workspace_id, parent_id, id)'));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS wiki_pages_workspace_title_idx ON public.wiki_pages (workspace_id, title, id)'));
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS wiki_revisions_page_created_idx ON public.wiki_revisions (page_id, created_at, id)'));
+    },
+  },
+
 ];
 
 let migrationsApplied = false;
