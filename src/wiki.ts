@@ -404,6 +404,10 @@ wikiRouter.get('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const page = await getWikiPageFromPostgres(access.wsId, pageId);
@@ -424,6 +428,10 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/export', requireUser, async (req: A
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   let page: WikiPageRecord | null;
   let pages: WikiPageRecord[] = [];
   if (isPostgresWorkspacePersistenceActive()) {
@@ -506,6 +514,10 @@ wikiRouter.put('/:workspace_id/wiki/:page_id', requireUser, async (req: Authenti
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const current = await getWikiPageFromPostgres(access.wsId, pageId);
@@ -576,6 +588,10 @@ wikiRouter.delete('/:workspace_id/wiki/:page_id', requireUser, async (req: Authe
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const page = await getWikiPageFromPostgres(access.wsId, pageId);
@@ -618,6 +634,10 @@ wikiRouter.get('/:workspace_id/wiki/:page_id/revisions', requireUser, async (req
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const revisions = await listWikiRevisionsFromPostgres(access.wsId, pageId);
@@ -644,7 +664,15 @@ wikiRouter.post('/:workspace_id/wiki/:page_id/revisions/:rev_id/restore', requir
   const access = await resolveWorkspaceAccess(req, res);
   if (!access) return;
   const pageId = Number(req.params.page_id);
+  if (!Number.isSafeInteger(pageId) || pageId <= 0) {
+    res.status(404).json({ detail: 'Страница Wiki не найдена' });
+    return;
+  }
   const revId = Number(req.params.rev_id);
+  if (!Number.isSafeInteger(revId) || revId <= 0) {
+    res.status(404).json({ detail: 'Ревизия не найдена' });
+    return;
+  }
   if (isPostgresWorkspacePersistenceActive()) {
     try {
       const page = await restoreWikiRevisionInPostgres({
