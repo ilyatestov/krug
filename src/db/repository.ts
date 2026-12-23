@@ -81,6 +81,7 @@ export {
 export {
   deletePushSubscriptionInDb,
   fetchFileFromDb,
+  fetchFilesByIdsFromDb,
   deleteExpiredFilesFromDb,
   getFileStorageUsageFromDb,
   getFileStorageGcStatsFromDb,
