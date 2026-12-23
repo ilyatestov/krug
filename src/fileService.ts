@@ -519,7 +519,7 @@ export function removeFileRecord(
 
 export async function deleteFileRecordByAvatarPathAsync(avatarPath: string | null | undefined): Promise<boolean> {
   if (!avatarPath) return false;
-  const match = /^\\/files\\/(\\d+)(?:\\?.*)?$/.exec(String(avatarPath));
+  const match = /^\/files\/(\d+)(?:\?.*)?$/.exec(String(avatarPath));
   const fileId = Number(match?.[1]);
   if (!Number.isInteger(fileId) || fileId <= 0) return false;
 
