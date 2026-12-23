@@ -507,8 +507,8 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
         VALUES (${previousStorageKey}, ${new Date(Date.now() + 10 * 60 * 1000)}, now())
         ON CONFLICT (storage_key) DO UPDATE
-        SET not_before = GREATEST(public.file_storage_gc.not_before, EXCLUDED.not_before),
-            next_attempt_at = LEAST(public.file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+        SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+            next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
       `);
       return true;
     },
