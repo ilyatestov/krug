@@ -43,11 +43,15 @@ function toIso(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
+function normalizeIdList(values: number[]): number[] {
+  return [...new Set(values.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 20);
+}
+
 function parseIdList(value: unknown): number[] {
   try {
     const parsed: unknown = typeof value === 'string' ? JSON.parse(value) : value;
     if (!Array.isArray(parsed)) return [];
-    return [...new Set(parsed.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 20);
+    return normalizeIdList(parsed.map(Number));
   } catch {
     return [];
   }
@@ -133,7 +137,7 @@ async function assertParentInWorkspace(
     const cycle = await client.query(
       `WITH RECURSIVE ancestors(id, parent_id) AS (
          SELECT id, parent_id FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2
-         UNION ALL
+         UNION
          SELECT p.id, p.parent_id
          FROM public.wiki_pages p
          JOIN ancestors a ON p.id = a.parent_id
@@ -213,7 +217,8 @@ export async function createWikiPageInPostgres(input: {
         version, created_by, updated_by, created_at, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $7, $8, $8) RETURNING *`,
       [input.workspaceId, input.parentId, input.title, input.content,
-       JSON.stringify(input.linkedChatIds), JSON.stringify(input.linkedTaskIds), input.actorUserId, input.now]
+       JSON.stringify(normalizeIdList(input.linkedChatIds)), JSON.stringify(normalizeIdList(input.linkedTaskIds)),
+       input.actorUserId, input.now]
     );
     const page = mapPage(inserted.rows[0]);
     await appendRevision(client, page, input.actorUserId);
@@ -246,7 +251,8 @@ export async function updateWikiPageInPostgres(input: {
            linked_task_ids_json = $7, version = version + 1, updated_by = $8, updated_at = $9
        WHERE id = $1 AND workspace_id = $2 RETURNING *`,
       [input.pageId, input.workspaceId, input.title, input.content, input.parentId,
-       JSON.stringify(input.linkedChatIds), JSON.stringify(input.linkedTaskIds), input.actorUserId, input.now]
+       JSON.stringify(normalizeIdList(input.linkedChatIds)), JSON.stringify(normalizeIdList(input.linkedTaskIds)),
+       input.actorUserId, input.now]
     );
     const page = mapPage(updated.rows[0]);
     await appendRevision(client, page, input.actorUserId);
