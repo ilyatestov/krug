@@ -8,7 +8,7 @@ import { type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { cacheDelete } from './cache.ts';
 import { getActiveEncryptionKeyId, getFileEncryptionKeyById } from './cryptoKeys.ts';
-import { allocateFileIdAsync, deleteExpiredFilesFromDb, deleteFileAsync, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync, enqueueFileStorageGcAsync } from './db/repository.ts';
+import { allocateFileIdAsync, areAuthoritativePostgresReadsEnabled, deleteExpiredFilesFromDb, deleteFileAsync, deleteFileIfUnreferencedFromDb, isDbPersistenceActive, persistFileRotationAsync, persistFileWithQuotaAsync, processFileStorageGcBatchAsync, enqueueFileStorageGcAsync } from './db/repository.ts';
 import { getCustomDbBackendForTests } from './db/repoTypes.ts';
 import { logAction } from './logging.ts';
 import {
@@ -515,6 +515,31 @@ export function removeFileRecord(
     }).catch(() => {});
   }
   cacheDelete(`filedata:${oldId}`);
+}
+
+export async function deleteFileRecordByAvatarPathAsync(avatarPath: string | null | undefined): Promise<boolean> {
+  if (!avatarPath) return false;
+  const match = /^\\/files\\/(\\d+)(?:\\?.*)?$/.exec(String(avatarPath));
+  const fileId = Number(match?.[1]);
+  if (!Number.isInteger(fileId) || fileId <= 0) return false;
+
+  if (areAuthoritativePostgresReadsEnabled()) {
+    // PostgreSQL owns the reference decision and metadata deletion. Never
+    // consult local avatar indexes as a fallback if this transaction fails.
+    const deletedRef = await deleteFileIfUnreferencedFromDb(fileId);
+    if (!deletedRef) return false;
+    const localFile = db.files.get(fileId);
+    if (localFile) {
+      removeFileRecord(fileId, localFile, true, deletedRef);
+    } else {
+      db.files.delete(fileId);
+      cacheDelete(`filedata:${fileId}`);
+    }
+    return true;
+  }
+
+  deleteFileRecordByAvatarPath(avatarPath);
+  return true;
 }
 
 export function deleteFileRecordByAvatarPath(avatarPath: string | null | undefined): void {
