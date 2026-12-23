@@ -306,6 +306,58 @@ export async function addOrganizationMemberInPostgres(input: {
   });
 }
 
+export async function transferOrganizationOwnershipInPostgres(input: {
+  organizationId: number; actorUserId: number; targetUserId: number; now: string;
+}): Promise<OrganizationRow> {
+  if (!Number.isSafeInteger(input.targetUserId) || input.targetUserId <= 0 ||
+      input.targetUserId === input.actorUserId) {
+    throw new OrganizationRepositoryActionError('Укажите другого участника организации', 400);
+  }
+  return transaction(async (client) => {
+    await lockOrganizationActor(client, input.organizationId, input.actorUserId, 'update');
+    const organization = await client.query(
+      'SELECT owner_id FROM public.organizations WHERE id = $1 FOR UPDATE',
+      [input.organizationId]
+    );
+    if (Number(organization.rows[0]?.owner_id) !== input.actorUserId) {
+      throw new OrganizationRepositoryActionError('Передать владение может только текущий владелец', 403);
+    }
+    const target = await client.query(
+      'SELECT id FROM public.users WHERE id = $1 AND is_active = 1 FOR SHARE',
+      [input.targetUserId]
+    );
+    if (target.rowCount !== 1) {
+      throw new OrganizationRepositoryActionError('Новый владелец должен быть активным участником организации', 404);
+    }
+    const memberships = await client.query(
+      `SELECT user_id, role FROM public.organization_members
+       WHERE organization_id = $1 AND user_id = ANY($2::integer[])
+       ORDER BY user_id FOR UPDATE`,
+      [input.organizationId, [input.actorUserId, input.targetUserId].sort((a, b) => a - b)]
+    );
+    const currentOwner = memberships.rows.find((row) => Number(row.user_id) === input.actorUserId);
+    const nextOwner = memberships.rows.find((row) => Number(row.user_id) === input.targetUserId);
+    if (currentOwner?.role !== 'owner' || !nextOwner) {
+      throw new OrganizationRepositoryActionError('Новый владелец должен состоять в организации', 404);
+    }
+    await client.query(
+      `UPDATE public.organization_members
+       SET role = CASE WHEN user_id = $2 THEN 'owner' ELSE 'admin' END
+       WHERE organization_id = $1 AND user_id = ANY($3::integer[])`,
+      [input.organizationId, input.targetUserId, [input.actorUserId, input.targetUserId]]
+    );
+    const updated = await client.query(
+      `UPDATE public.organizations SET owner_id = $2, updated_at = $3
+       WHERE id = $1
+       RETURNING id, slug, name, description, owner_id, storage_quota_mb, retention_days, created_at, updated_at`,
+      [input.organizationId, input.targetUserId, input.now]
+    );
+    await appendAudit(client, input.organizationId, input.actorUserId, 'org_ownership_transferred',
+      `from_user_id=${input.actorUserId} to_user_id=${input.targetUserId}`, input.now);
+    return normalizeOrganization(updated.rows[0]);
+  });
+}
+
 export async function removeOrganizationMemberInPostgres(input: {
   organizationId: number; actorUserId: number; userId: number; isSystemAdmin?: boolean; now: string;
 }): Promise<OrganizationRole | null> {
