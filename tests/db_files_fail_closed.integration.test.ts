@@ -199,6 +199,20 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     });
     assert.equal(activeDelete.status, 200, await activeDelete.text());
 
+    const messageFileId = await insertFile(`message_attachment_${suffix}.txt`, null);
+    await pool.query(
+      "INSERT INTO public.messages (chat_id, sender_id, body, file_id) VALUES ($1, $2, 'shared attachment', $3)",
+      [aclChatId, userId, messageFileId]
+    );
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [aclChatId, userId]);
+    const revokedAttachmentDelete = await fetch(`${baseUrl}/files/${messageFileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(revokedAttachmentDelete.status, 403, await revokedAttachmentDelete.text());
+    const attachmentStillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [messageFileId]);
+    assert.equal(attachmentStillPresent.rowCount, 1, 'a former member must not delete a file referenced by a chat message');
+
     const avatarFileId = await insertFile(`chat_avatar_${suffix}.txt`, null);
     await pool.query('UPDATE public.chats SET avatar_path = $2 WHERE id = $1', [aclChatId, `/files/${avatarFileId}`]);
     const avatarDelete = await fetch(`${baseUrl}/files/${avatarFileId}`, {
