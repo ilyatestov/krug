@@ -187,6 +187,7 @@ describe('Observability: OpenTelemetry Tracing & Prometheus Monitoring', () => {
     assert.match(alertsRaw, /KrugFileStorageGcBacklog/);
     assert.match(alertsRaw, /KrugFileStorageGcOldestItem/);
     assert.match(alertsRaw, /KrugFileStorageGcRetries/);
+    assert.match(alertsRaw, /KrugFileMaintenanceSchedulerErrors/);
 
     const scrapeRaw = fs.readFileSync(
       path.join(process.cwd(), 'monitoring/prometheus/prometheus.yml'),
