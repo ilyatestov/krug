@@ -1159,6 +1159,28 @@ export async function persistFileRotationAsync(
   });
 }
 
+export async function processFileStorageGcBatchAsync(
+  deleteObject: (storageKey: string) => Promise<void>,
+  maxItems = 20
+): Promise<{ deleted: number; active: number; retried: number }> {
+  if (!isDbPersistenceActive() || getCustomDbBackendForTests()) {
+    return { deleted: 0, active: 0, retried: 0 };
+  }
+  const totals = { deleted: 0, active: 0, retried: 0 };
+  const limit = Math.max(1, Math.min(100, Math.trunc(maxItems) || 20));
+  for (let i = 0; i < limit; i += 1) {
+    const result = await runDbTransaction(async (tx) => {
+      if (!tx.processNextFileStorageGc) return 'empty' as const;
+      return tx.processNextFileStorageGc(deleteObject, new Date());
+    });
+    if (result === 'empty') break;
+    if (result === 'deleted') totals.deleted += 1;
+    else if (result === 'active') totals.active += 1;
+    else totals.retried += 1;
+  }
+  return totals;
+}
+
 export async function deleteFileAsync(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
   if (!isDbPersistenceActive()) return null;
   return runDbTransaction(async (tx) => {
