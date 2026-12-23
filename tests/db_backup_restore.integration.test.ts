@@ -204,6 +204,14 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     const legacyPrepared = prepareSnapshotForRestore(legacySnapshot);
     assert.deepEqual(legacyPrepared.wikiPages, []);
     assert.deepEqual(legacyPrepared.wikiRevisions, []);
+    const cyclicWikiSnapshot = {
+      ...snapshot,
+      wikiPages: snapshot.wikiPages?.map(([id, page]) => [id, {
+        ...page,
+        parent_id: id === wikiRoot.id ? wikiChild.id : id === wikiChild.id ? wikiRoot.id : null,
+      }] as [number, typeof page]),
+    };
+    assert.throws(() => prepareSnapshotForRestore(cyclicWikiSnapshot), /цикл/i);
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
     assert.equal(snapshot.organizations?.organizations.some((item) => item.id === organization.id), true);
     assert.equal(snapshot.organizations?.members.some((item) =>
