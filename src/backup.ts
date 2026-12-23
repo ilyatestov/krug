@@ -16,6 +16,8 @@ import {
 import { exportChatTasksSnapshotFromPostgres, isPostgresTaskPersistenceActive } from './db/taskRepository.ts';
 import { exportWorkspacesSnapshotFromPostgres, isPostgresWorkspacePersistenceActive } from './db/workspaceRepository.ts';
 import { exportOrganizationsSnapshotFromPostgres, isPostgresOrganizationPersistenceActive } from './db/organizationRepository.ts';
+import { exportWikiSnapshotFromPostgres } from './db/wikiRepository.ts';
+import { exportWikiSnapshotFromMemory } from './wiki.ts';
 import { db } from './store.ts';
 import { exportOrganizationsSnapshotFromMemory } from './organizations.ts';
 import { isDbPersistenceActive } from './db/repository.ts';
@@ -126,7 +128,14 @@ export function exportStoreSnapshot(options?: ExportSnapshotOptions): StoreSnaps
     ]);
   }
 
-  return sealSnapshotComponents(files, { organizations: exportOrganizationsSnapshotFromMemory() });
+  const wikiSnapshot = exportWikiSnapshotFromMemory();
+  return sealSnapshotComponents(files, {
+    organizations: exportOrganizationsSnapshotFromMemory(),
+    wikiPages: wikiSnapshot.pages,
+    wikiRevisions: wikiSnapshot.revisions,
+    wikiPageSeq: wikiSnapshot.pageSeq,
+    wikiRevisionSeq: wikiSnapshot.revisionSeq,
+  });
 }
 
 export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions): Promise<StoreSnapshot> {
@@ -198,6 +207,17 @@ export async function exportStoreSnapshotAsync(options?: ExportSnapshotOptions):
     overrides.workspaceMembers = workspaceSnapshot.workspaceMembers;
     overrides.workspaceChats = workspaceSnapshot.workspaceChats;
     overrides.workspaceSeq = workspaceSnapshot.workspaces.reduce((maxId, [id]) => Math.max(maxId, id), db.seq.workspace);
+    const wikiSnapshot = await exportWikiSnapshotFromPostgres();
+    overrides.wikiPages = wikiSnapshot.pages;
+    overrides.wikiRevisions = wikiSnapshot.revisions;
+    overrides.wikiPageSeq = wikiSnapshot.pageSeq;
+    overrides.wikiRevisionSeq = wikiSnapshot.revisionSeq;
+  } else {
+    const wikiSnapshot = exportWikiSnapshotFromMemory();
+    overrides.wikiPages = wikiSnapshot.pages;
+    overrides.wikiRevisions = wikiSnapshot.revisions;
+    overrides.wikiPageSeq = wikiSnapshot.pageSeq;
+    overrides.wikiRevisionSeq = wikiSnapshot.revisionSeq;
   }
   return sealSnapshotComponents(files, overrides);
 }
