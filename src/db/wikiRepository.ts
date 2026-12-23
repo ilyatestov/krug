@@ -177,7 +177,8 @@ async function appendRevision(
 export async function listWikiPagesFromPostgres(workspaceId: number): Promise<WikiPageRow[]> {
   try {
     const result = await pool.query(
-      'SELECT * FROM public.wiki_pages WHERE workspace_id = $1 ORDER BY title ASC, id ASC',
+      'SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json, version, created_by, updated_by, created_at, updated_at
+       FROM public.wiki_pages WHERE workspace_id = $1 ORDER BY title ASC, id ASC',
       [workspaceId]
     );
     return result.rows.map(mapPage);
@@ -189,7 +190,8 @@ export async function listWikiPagesFromPostgres(workspaceId: number): Promise<Wi
 export async function getWikiPageFromPostgres(workspaceId: number, pageId: number): Promise<WikiPageRow | null> {
   try {
     const result = await pool.query(
-      'SELECT * FROM public.wiki_pages WHERE workspace_id = $1 AND id = $2',
+      'SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json, version, created_by, updated_by, created_at, updated_at
+       FROM public.wiki_pages WHERE workspace_id = $1 AND id = $2',
       [workspaceId, pageId]
     );
     return result.rows[0] ? mapPage(result.rows[0]) : null;
