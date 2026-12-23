@@ -42,6 +42,8 @@ export interface SnapshotSeqState {
   scheduledMessage: number;
   task: number;
   workspace: number;
+  wikiPage: number;
+  wikiRevision: number;
 }
 
 export interface WikiPageSnapshotRecord {
