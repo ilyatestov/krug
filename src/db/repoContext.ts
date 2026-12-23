@@ -501,6 +501,14 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         .returning({ id: files.id });
       return result.length === 1;
     },
+    async deleteFileReturning(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
+      const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({
+        storageKey: files.storageKey,
+        checksum: files.checksum,
+      });
+      const row = rows[0];
+      return row ? { storageKey: row.storageKey ?? null, checksum: row.checksum } : null;
+    },
     async deleteFile(fileId: number): Promise<void> {
       await exec.delete(files).where(eq(files.id, fileId));
     },

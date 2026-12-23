@@ -420,18 +420,31 @@ export async function handleAvatarUploadFromRequest(
   return null;
 }
 
-export function removeFileRecord(oldId: number, oldFile: FileRecord, skipDbDelete = false): void {
+export function removeFileRecord(
+  oldId: number,
+  oldFile: FileRecord,
+  skipDbDelete = false,
+  deletedStorageRef?: { storageKey: string | null; checksum: string }
+): void {
   db.files.delete(oldId);
   unindexFileRecord(oldFile);
-  const storageKey = oldFile.storage_key || `file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`;
+  const storageKey = deletedStorageRef
+    ? (deletedStorageRef.storageKey || `file_${oldId}_${deletedStorageRef.checksum.slice(0, 12)}.enc`)
+    : (oldFile.storage_key || `file_${oldId}_${oldFile.checksum.slice(0, 12)}.enc`);
   if (skipDbDelete) {
     // The caller has already durably deleted the metadata row.
     void deleteEncryptedObject(storageKey).catch(() => {});
   } else {
-    // Delete the object only after the metadata row is durably deleted. If the
-    // DB outcome is ambiguous or fails, retaining an orphan is safer than
+    // Delete the object referenced by the row actually removed. A concurrent
+    // key rotation may have changed storage_key since this replica cached it.
+    // If the DB outcome is ambiguous or fails, retain the object rather than
     // leaving a live row pointing at missing ciphertext.
-    void deleteFileAsync(oldId).then(() => deleteEncryptedObject(storageKey)).catch(() => {});
+    void deleteFileAsync(oldId).then((deletedRef) => {
+      const currentStorageKey = deletedRef
+        ? (deletedRef.storageKey || `file_${oldId}_${deletedRef.checksum.slice(0, 12)}.enc`)
+        : storageKey;
+      return deleteEncryptedObject(currentStorageKey);
+    }).catch(() => {});
   }
   cacheDelete(`filedata:${oldId}`);
 }
