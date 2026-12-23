@@ -11,6 +11,7 @@ let pool: (typeof import('../src/db/index.ts'))['pool'];
 let userId = 0;
 let chatId = 0;
 let messageId = 0;
+let russianMessageId = 0;
 let lockClient: PoolClient | null = null;
 const previousStatementTimeout = process.env.KRUG_PG_STATEMENT_TIMEOUT_MS;
 const enabled = process.env.KRUG_RUN_POSTGRES_INTEGRATION_TESTS === '1' && Boolean(
@@ -92,6 +93,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       lockClient = null;
     }
     if (messageId > 0) await pool.query('DELETE FROM public.messages WHERE id = $1', [messageId]);
+    if (russianMessageId > 0) await pool.query('DELETE FROM public.messages WHERE id = $1', [russianMessageId]);
     if (chatId > 0) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatId]);
     if (userId > 0) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -127,7 +129,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       'INSERT INTO public.messages (chat_id, sender_id, body, msg_type) VALUES ($1, $2, $3, \'text\') RETURNING id',
       [chatId, userId, 'Во дворе стоят новые машины']
     );
-    const russianMessageId = Number(russianInserted.rows[0].id);
+    russianMessageId = Number(russianInserted.rows[0].id);
     const inflectionSearch = await request(`/chats/${chatId}/messages/search?q=${encodeURIComponent('машина')}`, token);
     assert.equal(inflectionSearch.status, 200, JSON.stringify(inflectionSearch.json));
     assert.ok(inflectionSearch.json.messages.some((message: any) => message.id === russianMessageId));
