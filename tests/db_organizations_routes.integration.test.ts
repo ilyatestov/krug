@@ -336,11 +336,61 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     ), false);
     assert.ok(ownerWorkspaceMedia.json.items.some((item: any) => item.url === 'https://example.com/live-media'));
 
+    // PostgreSQL chat media must also read authoritative messages/files on a cold replica.
+    const staleChatMedia = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: 'chat-media-stale-replica-marker-7394' },
+    });
+    assert.equal(staleChatMedia.status, 200, JSON.stringify(staleChatMedia.json));
+    await pool.query('UPDATE public.messages SET is_deleted = 1 WHERE id = $1', [staleChatMedia.json.id]);
+
+    const chatMediaFile = await request('POST', '/files/upload', {
+      token: owner.token,
+      body: {
+        filename: 'chat-media-authoritative.txt',
+        mime_type: 'text/plain',
+        content_base64: Buffer.from('authoritative chat media file').toString('base64'),
+        chat_id: chatId,
+      },
+    });
+    assert.equal(chatMediaFile.status, 200, JSON.stringify(chatMediaFile.json));
+    fileIdsToCleanup.push(chatMediaFile.json.id);
+    const liveChatMedia = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token,
+      body: { body: 'chat-media-live-replica-marker-7395 https://example.com/chat-media', file_id: chatMediaFile.json.id },
+    });
+    assert.equal(liveChatMedia.status, 200, JSON.stringify(liveChatMedia.json));
+
+    const expectedSenderName = localStore.users.get(owner.userId)?.display_name ||
+      localStore.users.get(owner.userId)?.username;
+    localStore.messagesByChat.delete(chatId);
+    localStore.messages.delete(liveChatMedia.json.id);
+    localStore.files.delete(chatMediaFile.json.id);
+    localStore.users.delete(owner.userId);
+    const ownerChatMedia = await request('GET', `/chats/${chatId}/media`, { token: owner.token });
+    assert.equal(ownerChatMedia.status, 200, JSON.stringify(ownerChatMedia.json));
+    assert.ok(ownerChatMedia.json.items.some((item: any) =>
+      String(item.body).includes('chat-media-live-replica-marker-7395') &&
+      item.file?.id === chatMediaFile.json.id
+    ));
+    assert.equal(ownerChatMedia.json.items.some((item: any) =>
+      String(item.body).includes('chat-media-stale-replica-marker-7394')
+    ), false);
+    assert.ok(ownerChatMedia.json.items.some((item: any) => item.url === 'https://example.com/chat-media'));
+    assert.ok(ownerChatMedia.json.items.some((item: any) =>
+      item.message_id === liveChatMedia.json.id && item.sender_username === expectedSenderName
+    ));
+
+    // Membership revocation must be checked against PostgreSQL, not a stale local member cache.
+    const revokedChatMedia = await request('GET', `/chats/${chatId}/media`, { token: member.token });
+    assert.equal(revokedChatMedia.status, 403, JSON.stringify(revokedChatMedia.json));
+
     // A failed authoritative message query must return 503, never fall back to local cache.
     await pool.query('ALTER TABLE public.messages RENAME COLUMN chat_id TO chat_id_temporarily_unavailable');
     try {
       const unavailableMedia = await request('GET', `/workspaces/${workspaceId}/media`, { token: owner.token });
       assert.equal(unavailableMedia.status, 503, JSON.stringify(unavailableMedia.json));
+      const unavailableChatMedia = await request('GET', `/chats/${chatId}/media`, { token: owner.token });
+      assert.equal(unavailableChatMedia.status, 503, JSON.stringify(unavailableChatMedia.json));
     } finally {
       await pool.query('ALTER TABLE public.messages RENAME COLUMN chat_id_temporarily_unavailable TO chat_id');
     }
