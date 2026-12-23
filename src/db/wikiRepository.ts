@@ -180,29 +180,30 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
   pageSeq: number;
   revisionSeq: number;
 }> {
+  let client: PoolClient | undefined;
   try {
-    const [pageResult, revisionResult, sequenceResult] = await Promise.all([
-      pool.query(
-        `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json,
-                version, created_by, updated_by, created_at, updated_at
-         FROM public.wiki_pages ORDER BY id ASC`
-      ),
-      pool.query(
-        `SELECT id, page_id, version, title, content, editor_id, created_at
-         FROM (
-           SELECT id, page_id, version, title, content, editor_id, created_at,
-                  row_number() OVER (PARTITION BY page_id ORDER BY version DESC, id DESC) AS retention_rank
-           FROM public.wiki_revisions
-         ) retained
-         WHERE retention_rank <= 50
-         ORDER BY page_id ASC, version ASC, id ASC`
-      ),
-      pool.query(
-        `SELECT
-           COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_pages', 'id')::regclass), 0) AS page_seq,
-           COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_revisions', 'id')::regclass), 0) AS revision_seq`
-      ),
-    ]);
+    client = await pool.connect();
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const pageResult = await client.query(
+      `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json,
+              version, created_by, updated_by, created_at, updated_at
+       FROM public.wiki_pages ORDER BY id ASC`
+    );
+    const revisionResult = await client.query(
+      `SELECT id, page_id, version, title, content, editor_id, created_at
+       FROM (
+         SELECT id, page_id, version, title, content, editor_id, created_at,
+                row_number() OVER (PARTITION BY page_id ORDER BY version DESC, id DESC) AS retention_rank
+         FROM public.wiki_revisions
+       ) retained
+       WHERE retention_rank <= 50
+       ORDER BY page_id ASC, version ASC, id ASC`
+    );
+    const sequenceResult = await client.query(
+      `SELECT
+         COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_pages', 'id')::regclass), 0) AS page_seq,
+         COALESCE(pg_sequence_last_value(pg_get_serial_sequence('public.wiki_revisions', 'id')::regclass), 0) AS revision_seq`
+    );
     const pages = pageResult.rows.map(mapPage);
     const revisions = revisionResult.rows.map(mapRevision);
     const revisionsByPage = new Map<number, WikiRevisionRow[]>();
@@ -211,6 +212,7 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
       list.push(revision);
       revisionsByPage.set(revision.page_id, list);
     }
+    await client.query('COMMIT');
     return {
       pages: pages.map((page) => [page.id, page]),
       revisions: Array.from(revisionsByPage.entries()),
@@ -218,7 +220,10 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
       revisionSeq: Math.max(revisions.reduce((max, revision) => Math.max(max, revision.id), 0), Number(sequenceResult.rows[0]?.revision_seq ?? 0)),
     };
   } catch (error) {
+    if (client) await client.query('ROLLBACK').catch(() => undefined);
     throw persistenceError(error);
+  } finally {
+    client?.release();
   }
 }
 
