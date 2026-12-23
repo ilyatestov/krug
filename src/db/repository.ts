@@ -1200,6 +1200,18 @@ export async function processFileStorageGcBatchAsync(
   return totals;
 }
 
+export async function deleteFileIfUnreferencedFromDb(
+  fileId: number
+): Promise<{ storageKey: string | null; checksum: string } | null | undefined> {
+  if (!areAuthoritativePostgresReadsEnabled()) return undefined;
+  return runDbTransaction(async (tx) => {
+    if (!tx.deleteFileIfUnreferencedReturning) {
+      throw new DatabasePersistenceError('Безопасное удаление файла не поддерживается текущим backend', 503);
+    }
+    return tx.deleteFileIfUnreferencedReturning(fileId);
+  });
+}
+
 export async function deleteFileAsync(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
   if (!isDbPersistenceActive()) return null;
   return runDbTransaction(async (tx) => {
