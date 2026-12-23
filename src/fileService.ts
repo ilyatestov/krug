@@ -174,7 +174,7 @@ async function finalizeFileRecord(
       getMaxChatStorageBytes()
     );
     if (quotaResult !== 'inserted') {
-      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey);
+      if (driver !== 'memory' && storageKey) await deleteEncryptedObject(storageKey).catch(() => {});
       if (quotaResult === 'user_quota') {
         logAction(userId, 'user_storage_quota_exceeded', `quota=${getMaxUserStorageBytes()} incoming=${size}`);
         throw new FileQuotaError('Превышена квота хранилища пользователя');
