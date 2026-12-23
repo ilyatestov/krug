@@ -32,7 +32,27 @@ export async function fetchFileFromDb(fileId: number): Promise<FileRecord | null
 export async function deleteExpiredFilesFromDb(now = new Date()): Promise<FileRecord[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
-    const rows = await pgDb.delete(files).where(lte(files.expiresAt, now)).returning();
+    const rows = await pgDb.transaction(async (tx) => {
+      const deleted = await tx.delete(files).where(lte(files.expiresAt, now)).returning();
+      if (deleted.length > 0) {
+        const notBefore = new Date(Date.now() + 10 * 60 * 1000);
+        const values = deleted.map((row) => {
+          const storageKey = row.storageKey || `file_${row.id}_${row.checksum.slice(0, 12)}.enc`;
+          return sql`(${storageKey}, ${notBefore}, now())`;
+        });
+        // Chunk the VALUES list to stay comfortably below PostgreSQL's bind limit.
+        for (let offset = 0; offset < values.length; offset += 500) {
+          await tx.execute(sql`
+            INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+            VALUES ${sql.join(values.slice(offset, offset + 500), sql`, `)}
+            ON CONFLICT (storage_key) DO UPDATE
+            SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+                next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+          `);
+        }
+      }
+      return deleted;
+    });
     return rows.map(mapDbFileRow);
   } catch (error) {
     throw new DatabasePersistenceError('Не удалось удалить истекшие файлы из базы данных', 503, { cause: error });
