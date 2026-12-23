@@ -123,10 +123,14 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     const previousObjectKey = `file_${fileId}_${'a'.repeat(12)}.enc`;
     gcKeys.push(previousObjectKey, winner.storage_key!);
     const queuedOldObject = await pool.query(
-      'SELECT storage_key FROM public.file_storage_gc WHERE storage_key = $1',
+      'SELECT storage_key, not_before FROM public.file_storage_gc WHERE storage_key = $1',
       [previousObjectKey]
     );
     assert.equal(queuedOldObject.rowCount, 1, 'successful CAS must enqueue the old object');
+    assert.ok(
+      new Date(queuedOldObject.rows[0]?.not_before).getTime() >= Date.now() + 9 * 60 * 1000,
+      'superseded objects must remain queued for the full grace period'
+    );
     const dueOldObject = await pool.query(
       'UPDATE public.file_storage_gc SET not_before = now() - interval \'1 second\' WHERE storage_key = $1',
       [previousObjectKey]
@@ -146,6 +150,18 @@ describe('PostgreSQL file rotation compare-and-swap', { skip: !enabled }, () => 
     const protectedResult = await processFileStorageGcBatchAsync(async (key) => { protectedDeletes.push(key); }, 5);
     assert.deepEqual(protectedDeletes, []);
     assert.equal(protectedResult.active, 1);
+
+    // Legacy rows with NULL storage_key still reference their derived object key.
+    await pool.query('UPDATE public.files SET storage_key = NULL WHERE id = $1', [fileId]);
+    await pool.query(
+      'INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at) VALUES ($1, now() - interval \'1 second\', now() - interval \'1 second\')',
+      [previousObjectKey]
+    );
+    const legacyProtectedDeletes: string[] = [];
+    const legacyProtectedResult = await processFileStorageGcBatchAsync(async (key) => { legacyProtectedDeletes.push(key); }, 1);
+    assert.deepEqual(legacyProtectedDeletes, []);
+    assert.equal(legacyProtectedResult.active, 1);
+    await pool.query('UPDATE public.files SET storage_key = $2 WHERE id = $1', [fileId, winner.storage_key]);
 
     // Failed object-store deletes remain queued with a retry schedule.
     const retryKey = `rotation-retry-${suffix}.enc`;
