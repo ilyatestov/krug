@@ -314,6 +314,54 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(wikiPage.status, 200, JSON.stringify(wikiPage.json));
     const wikiPageId = wikiPage.json.page.id;
 
+    // Simulate a cold replica: the PostgreSQL-backed routes must not need process-local Wiki maps.
+    const { resetWikiForTests } = await import('../src/wiki.ts');
+    resetWikiForTests();
+    const durableWikiDetail = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, { token: owner.token });
+    assert.equal(durableWikiDetail.status, 200, JSON.stringify(durableWikiDetail.json));
+    assert.equal(durableWikiDetail.json.page.content, 'Workspace-only page');
+    assert.deepEqual(durableWikiDetail.json.page.linked_chat_ids, [chatId]);
+    assert.deepEqual(durableWikiDetail.json.page.linked_task_ids, [wikiTask.json.task.id]);
+
+    const durableWikiList = await request('GET', `/workspaces/${workspaceId}/wiki`, { token: owner.token });
+    assert.equal(durableWikiList.status, 200, JSON.stringify(durableWikiList.json));
+    assert.ok(durableWikiList.json.pages.some((page: any) => page.id === wikiPageId));
+
+    const initialWikiRevisions = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}/revisions`, {
+      token: owner.token,
+    });
+    assert.equal(initialWikiRevisions.status, 200, JSON.stringify(initialWikiRevisions.json));
+    assert.equal(initialWikiRevisions.json.revisions.length, 1);
+    const originalWikiRevisionId = initialWikiRevisions.json.revisions[0].id;
+
+    const updatedWikiPage = await request('PUT', `/workspaces/${workspaceId}/wiki/${wikiPageId}`, {
+      token: owner.token,
+      body: { title: 'ACL boundary v2', content: 'Workspace-only page updated' },
+    });
+    assert.equal(updatedWikiPage.status, 200, JSON.stringify(updatedWikiPage.json));
+    assert.equal(updatedWikiPage.json.page.version, 2);
+
+    const wikiJsonExport = await request('GET', `/workspaces/${workspaceId}/wiki/${wikiPageId}/export?format=json`, {
+      token: owner.token,
+    });
+    assert.equal(wikiJsonExport.status, 200, JSON.stringify(wikiJsonExport.json));
+    assert.equal(wikiJsonExport.json.page.title, 'ACL boundary v2');
+    const wikiMarkdownExport = await request('GET', `/workspaces/${workspaceId}/wiki/export?format=md`, {
+      token: owner.token,
+    });
+    assert.equal(wikiMarkdownExport.status, 200, JSON.stringify(wikiMarkdownExport.json));
+    assert.match(wikiMarkdownExport.json?.raw ?? '', /ACL boundary v2/);
+
+    const restoredWikiPage = await request(
+      'POST',
+      `/workspaces/${workspaceId}/wiki/${wikiPageId}/revisions/${originalWikiRevisionId}/restore`,
+      { token: owner.token },
+    );
+    assert.equal(restoredWikiPage.status, 200, JSON.stringify(restoredWikiPage.json));
+    assert.equal(restoredWikiPage.json.page.version, 3);
+    assert.equal(restoredWikiPage.json.page.title, 'ACL boundary');
+    assert.equal(restoredWikiPage.json.page.content, 'Workspace-only page');
+
     // A page ID from another workspace must not be usable through this workspace's routes.
     const foreignWorkspace = await request('POST', '/workspaces', {
       token: outsider.token,
