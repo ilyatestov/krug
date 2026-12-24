@@ -90,6 +90,7 @@ export {
   listFilesFromDb,
   hasActiveUserAvatarFileFromDb,
   getWikiTaskFromDb,
+  isChatAdminFromDb,
   isChatMemberFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
