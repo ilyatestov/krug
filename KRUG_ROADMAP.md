@@ -46,12 +46,12 @@
 - [x] Перевести HTTP API `/orgs` на PostgreSQL при активной БД; сохранить in-memory fallback для автономного режима.
 - [x] Проверять системную роль и membership в БД внутри транзакций; сериализовать конфликтующие операции и запретить удаление owner membership до отдельной передачи владения.
 - [x] Добавить PostgreSQL integration tests для CRUD, участников, workspace linking, квот, retention, pinned messages, аудита и tenant access.
-- [ ] Провести полный cross-domain ACL audit для сообщений, файлов и Wiki: проверить все read/write/export/media endpoints и межрепликовые пути авторизации.
+- [ ] Провести полный cross-domain ACL audit для сообщений, файлов, Wiki и realtime: проверить все read/write/export/media endpoints, WebSocket/SSE fan-out и межрепликовые пути авторизации.
 - [x] Добавить первые негативные PostgreSQL integration tests: членство в организации не даёт доступ к workspace/Wiki; членство в workspace не даёт доступ к сообщениям и файлам связанного чата.
 - [ ] Расширить негативные тесты на остальные связанные API, включая media, search, exports, revisions и cross-workspace IDOR.
 - [x] Реализовать отдельную транзакционную операцию передачи владения организацией; бывший владелец становится admin, новый — owner, изменения и audit фиксируются атомарно (PR #95).
 
-**Статус:** durable persistence и API организаций готовы; передача владения реализована и покрыта repository-тестами (PR #95), HTTP route regression tests добавлены отдельно. Cross-domain ACL audit продолжается: основные негативные сценарии для workspace, Wiki, chat messages, files, media и search уже присутствуют, но полный аудит всех связанных endpoints и дополнительных межпространственных сценариев ещё не завершён.
+**Статус:** durable persistence и API организаций готовы; передача владения реализована (PR #95) и покрыта repository- и HTTP route tests (PR #96). Cross-domain ACL audit продолжается: основные негативные сценарии для workspace, Wiki, chat messages, files, media и search присутствуют. Дополнительно выявлена проблема realtime fan-out/inbound authorization при устаревшем межрепликовом chat membership cache; исправление и PostgreSQL regression tests готовятся в PR #97. Полный аудит остальных связанных endpoints ещё не завершён.
 
 ## Этап 4. Опциональные AI-возможности (strictly opt-in)
 
