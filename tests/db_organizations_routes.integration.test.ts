@@ -383,6 +383,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token, body: { body: realtimeMarker },
     });
     assert.equal(ownerMessage.status, 200, JSON.stringify(ownerMessage.json));
+    // Message persistence refreshes the local chat snapshot; restore the DB-only avatar reference afterwards.
+    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [
+      `/files/${memberChatAvatar.json.id}`, chatId,
+    ]);
     await otherMemberRealtime.waitFor((event) =>
       event.event === 'new_message' && JSON.stringify(event).includes(realtimeMarker)
     );
