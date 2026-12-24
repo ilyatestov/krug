@@ -85,7 +85,10 @@ public class MainActivity extends AppCompatActivity {
     private static final String KEY_SERVER_URL = "server_url";
     private static final String KEY_MIRROR_URLS = "mirror_urls";
     private static final String KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested";
+    private static final String STATE_ACTIVE_SERVER_URL = "state_active_server_url";
+    private static final String STATE_TRUSTED_WEB_URL = "state_trusted_web_url";
     private static final long MAX_BASE64_SAVE_BYTES = 32L * 1024L * 1024L;
+    private static final int MAX_SANITIZED_FILENAME_LEN = 180;
 
     private final ExecutorService fileIoExecutor = Executors.newSingleThreadExecutor();
     private final BiometricLockHelper biometricLockHelper = new BiometricLockHelper();
@@ -136,9 +139,13 @@ public class MainActivity extends AppCompatActivity {
                 if (result.getResultCode() == Activity.RESULT_OK) {
                     Intent data = result.getData();
                     if (data != null) {
-                        uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), data);
+                        uris = parseFileChooserResult(result.getResultCode(), data);
                     }
-                    if ((uris == null || uris.length == 0) && camUri != null) {
+                    if ((uris == null || uris.length == 0)
+                            && camUri != null
+                            && camFile != null
+                            && camFile.exists()
+                            && camFile.length() > 0L) {
                         uris = new Uri[]{camUri};
                         usedCameraUri = true;
                     }
@@ -322,10 +329,27 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        String initialTarget = getIntent() != null
+        String restoredMirror = savedInstanceState != null
+                ? normalizeServerUrl(savedInstanceState.getString(STATE_ACTIVE_SERVER_URL))
+                : null;
+        if (restoredMirror != null) {
+            activeServerUrl = restoredMirror;
+        }
+        String restoredWebUrl = savedInstanceState != null
+                ? resolveTrustedTargetUrl(savedInstanceState.getString(STATE_TRUSTED_WEB_URL))
+                : null;
+        String initialTarget = (savedInstanceState == null && getIntent() != null)
                 ? resolveTrustedTargetUrl(getIntent().getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL))
                 : null;
-        if (initialTarget != null) {
+        if (restoredWebUrl != null) {
+            failedMirrorsInCycle.clear();
+            if (activeServerUrl.isEmpty()) {
+                activeServerUrl = getConfiguredServerUrl();
+            }
+            if (webView != null) {
+                webView.loadUrl(restoredWebUrl);
+            }
+        } else if (initialTarget != null) {
             failedMirrorsInCycle.clear();
             activeServerUrl = getConfiguredServerUrl();
             if (webView != null) {
@@ -590,12 +614,12 @@ public class MainActivity extends AppCompatActivity {
                     if (!TextUtils.isEmpty(mimeType)) {
                         req.setMimeType(mimeType);
                     }
-                    if (isTrustedServerOrigin(downloadUri)) {
+                    if (downloadUri.getUserInfo() == null && isTrustedServerOrigin(downloadUri)) {
                         String cookies = CookieManager.getInstance().getCookie(url);
                         if (cookies != null) {
                             req.addRequestHeader("Cookie", cookies);
                         }
-                        if (!TextUtils.isEmpty(authToken)) {
+                        if (DraftSyncWorker.isValidAuthToken(authToken)) {
                             req.addRequestHeader("Authorization", "Bearer " + authToken);
                         }
                     }
@@ -603,6 +627,7 @@ public class MainActivity extends AppCompatActivity {
                         req.addRequestHeader("User-Agent", userAgent);
                     }
                     String fileName = sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType));
+                    req.setTitle(fileName);
                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                             || ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -637,6 +662,8 @@ public class MainActivity extends AppCompatActivity {
                 webView.setAlpha(0f);
             }
             promptBiometricLockScreen();
+        } else if (webView != null && webView.getAlpha() < 1f) {
+            webView.setAlpha(1f);
         }
     }
 
@@ -678,6 +705,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (!activeServerUrl.isEmpty()) {
+            outState.putString(STATE_ACTIVE_SERVER_URL, activeServerUrl);
+        }
+        String trusted = resolveTrustedTargetUrl(currentTrustedWebUrl);
+        if (trusted != null) {
+            outState.putString(STATE_TRUSTED_WEB_URL, trusted);
+        }
+    }
+
+    @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
@@ -691,11 +730,8 @@ public class MainActivity extends AppCompatActivity {
 
     @Nullable
     private String resolveTrustedTargetUrl(@Nullable String rawTarget) {
-        if (rawTarget == null) {
-            return null;
-        }
-        String trimmed = rawTarget.trim();
-        if (trimmed.isEmpty() || trimmed.contains("\\") || trimmed.startsWith("//")) {
+        String trimmed = KrugFcmHelper.sanitizeNotificationTargetUrl(rawTarget);
+        if (trimmed == null) {
             return null;
         }
         try {
@@ -839,10 +875,11 @@ public class MainActivity extends AppCompatActivity {
             pendingWebPermissionRequest = null;
             pendingWebPermissionResources = null;
         }
-        fileIoExecutor.shutdownNow();
+        fileIoExecutor.shutdown();
         if (webView != null) {
             webView.stopLoading();
             webView.removeJavascriptInterface("KrugAndroid");
+            webView.setWebViewClient(null);
             webView.setWebChromeClient(null);
             if (webView.getParent() instanceof ViewGroup) {
                 ((ViewGroup) webView.getParent()).removeView(webView);
@@ -876,18 +913,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void deleteFileQuietly(@Nullable File file) {
-        if (file == null) {
+        if (file == null || fileIoExecutor.isShutdown()) {
             return;
         }
-        fileIoExecutor.execute(() -> {
-            try {
-                if (file.exists()) {
-                    //noinspection ResultOfMethodCallIgnored
-                    file.delete();
+        try {
+            fileIoExecutor.execute(() -> {
+                try {
+                    if (file.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        file.delete();
+                    }
+                } catch (Exception ignored) {
                 }
-            } catch (Exception ignored) {
-            }
-        });
+            });
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void cleanupStaleCameraFiles() {
@@ -988,6 +1028,24 @@ public class MainActivity extends AppCompatActivity {
             pendingCameraUri = null;
             return false;
         }
+    }
+
+    @Nullable
+    private Uri[] parseFileChooserResult(int resultCode, @NonNull Intent data) {
+        android.content.ClipData clipData = data.getClipData();
+        if (clipData != null && clipData.getItemCount() > 0) {
+            List<Uri> collected = new ArrayList<>();
+            for (int i = 0; i < clipData.getItemCount(); i++) {
+                android.content.ClipData.Item item = clipData.getItemAt(i);
+                if (item != null && item.getUri() != null) {
+                    collected.add(item.getUri());
+                }
+            }
+            if (!collected.isEmpty()) {
+                return collected.toArray(new Uri[0]);
+            }
+        }
+        return WebChromeClient.FileChooserParams.parseResult(resultCode, data);
     }
 
     @Nullable
@@ -1215,7 +1273,11 @@ public class MainActivity extends AppCompatActivity {
         try {
             Uri parsed = Uri.parse(trimmed);
             String host = parsed.getHost();
-            if (host == null || host.trim().isEmpty() || parsed.getUserInfo() != null) {
+            if (host == null
+                    || host.trim().isEmpty()
+                    || parsed.getUserInfo() != null
+                    || parsed.getQuery() != null
+                    || parsed.getFragment() != null) {
                 return null;
             }
             return trimmed;
@@ -1361,12 +1423,16 @@ public class MainActivity extends AppCompatActivity {
                             }
                         }
                     }
+                    String previousPrimary = getConfiguredServerUrl();
                     String normalizedMirrors = TextUtils.join("\n", validMirrors);
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                             .edit()
                             .putString(KEY_SERVER_URL, next)
                             .putString(KEY_MIRROR_URLS, normalizedMirrors)
                             .apply();
+                    if (!next.equalsIgnoreCase(previousPrimary)) {
+                        clearSessionForServerChange(next);
+                    }
                     if (skippedInvalid > 0) {
                         Toast.makeText(
                                 this,
@@ -1377,15 +1443,27 @@ public class MainActivity extends AppCompatActivity {
                     loadPrimaryOrReset();
                 })
                 .setNeutralButton("Сбросить", (dialog, which) -> {
+                    String previousPrimary = getConfiguredServerUrl();
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                             .edit()
                             .remove(KEY_SERVER_URL)
                             .remove(KEY_MIRROR_URLS)
                             .apply();
+                    String nextPrimary = getConfiguredServerUrl();
+                    if (!nextPrimary.equalsIgnoreCase(previousPrimary)) {
+                        clearSessionForServerChange(nextPrimary);
+                    }
                     loadPrimaryOrReset();
                 })
                 .setNegativeButton("Отмена", null)
                 .show();
+    }
+
+    private void clearSessionForServerChange(String nextServerUrl) {
+        authToken = "";
+        currentTrustedWebUrl = "";
+        DraftSyncWorker.updateCredentials(this, nextServerUrl, "");
+        KrugFcmHelper.clearFcmToken(this);
     }
 
     private void applyThemeToSystemBars(String theme) {
@@ -1409,12 +1487,30 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private String sanitizeFileName(String raw) {
+    static String sanitizeFileName(@Nullable String raw) {
         if (raw == null || raw.trim().isEmpty()) {
             return "krug_file";
         }
-        String cleaned = raw.replaceAll("[\\\\/:*?\"<>|]+", "_").trim();
-        return cleaned.isEmpty() ? "krug_file" : cleaned;
+        String cleaned = raw
+                .replaceAll("[\\u0000-\\u001F\\u007F]+", "")
+                .replaceAll("[\\\\/:*?\"<>|]+", "_")
+                .trim();
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "krug_file";
+        }
+        if (cleaned.length() > MAX_SANITIZED_FILENAME_LEN) {
+            int dotIdx = cleaned.lastIndexOf('.');
+            if (dotIdx > 0 && cleaned.length() - dotIdx <= 16) {
+                String ext = cleaned.substring(dotIdx);
+                cleaned = cleaned.substring(0, MAX_SANITIZED_FILENAME_LEN - ext.length()) + ext;
+            } else {
+                cleaned = cleaned.substring(0, MAX_SANITIZED_FILENAME_LEN);
+            }
+        }
+        return cleaned;
     }
 
     private String stripDataUrlPrefix(String rawBase64) {
@@ -1599,7 +1695,14 @@ public class MainActivity extends AppCompatActivity {
             if (!isBridgeOriginTrusted()) {
                 return;
             }
-            authToken = token == null ? "" : token.trim();
+            String clean = token == null ? "" : token.trim();
+            if (!clean.isEmpty() && !DraftSyncWorker.isValidAuthToken(clean)) {
+                authToken = "";
+                String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+                DraftSyncWorker.updateCredentials(MainActivity.this, base, "");
+                return;
+            }
+            authToken = clean;
             String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
             DraftSyncWorker.updateCredentials(MainActivity.this, base, authToken);
             if (!authToken.isEmpty()) {

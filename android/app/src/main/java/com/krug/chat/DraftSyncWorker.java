@@ -8,6 +8,7 @@ import android.util.Base64;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.work.BackoffPolicy;
 import androidx.work.Constraints;
 import androidx.work.ExistingWorkPolicy;
 import androidx.work.NetworkType;
@@ -25,8 +26,13 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 import javax.crypto.Cipher;
@@ -49,31 +55,73 @@ public class DraftSyncWorker extends Worker {
     private static final String KEYSTORE_ALIAS = "krug_draft_sync_aes_key";
     private static final String AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final Pattern POSITIVE_ID_PATTERN = Pattern.compile("^[1-9][0-9]{0,18}$");
+    private static final Pattern WHITESPACE_OR_CTRL = Pattern.compile("[\\s\\u0000-\\u001F\\u007F]");
+    private static final int MAX_RETRY_ATTEMPTS = 5;
+    private static final Object QUEUE_LOCK = new Object();
+
+    enum SyncAction {
+        REMOVE,
+        CLEAR_AUTH_AND_FAIL,
+        RETRY
+    }
+
+    static SyncAction classifyHttpStatus(int status) {
+        if (status >= 200 && status < 300) {
+            return SyncAction.REMOVE;
+        }
+        if (status == 400 || status == 403 || status == 404) {
+            return SyncAction.REMOVE;
+        }
+        if (status == 401) {
+            return SyncAction.CLEAR_AUTH_AND_FAIL;
+        }
+        if (status >= 300 && status < 400) {
+            return SyncAction.RETRY;
+        }
+        return SyncAction.RETRY;
+    }
 
     public DraftSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
         super(context, params);
     }
 
+    static boolean isValidAuthToken(@Nullable String token) {
+        if (token == null) {
+            return false;
+        }
+        String clean = token.trim();
+        return !clean.isEmpty() && !WHITESPACE_OR_CTRL.matcher(clean).find();
+    }
+
+    static boolean isValidPositiveChatId(@Nullable String chatIdKey) {
+        if (chatIdKey == null || !POSITIVE_ID_PATTERN.matcher(chatIdKey).matches()) {
+            return false;
+        }
+        try {
+            return Long.parseLong(chatIdKey) > 0L;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
     public static void updateCredentials(Context context, String serverUrl, String authToken) {
-        SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
-        SharedPreferences.Editor editor = prefs.edit();
         String cleanUrl = normalizeValidServerUrl(serverUrl);
         String cleanToken = authToken == null ? "" : authToken.trim();
-        editor.putString(KEY_SYNC_SERVER_URL, cleanUrl);
-        editor.remove(KEY_SYNC_TOKEN_LEGACY);
-        if (cleanToken.isEmpty()) {
-            editor.remove(KEY_SYNC_TOKEN_ENC);
-            editor.remove(KEY_QUEUE_JSON);
-        } else {
-            String encrypted = encryptToken(cleanToken);
-            if (encrypted != null) {
-                editor.putString(KEY_SYNC_TOKEN_ENC, encrypted);
-            } else {
+        boolean validToken = isValidAuthToken(cleanToken);
+        String encrypted = validToken ? encryptToken(cleanToken) : null;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+        synchronized (QUEUE_LOCK) {
+            SharedPreferences.Editor editor = prefs.edit();
+            editor.putString(KEY_SYNC_SERVER_URL, cleanUrl);
+            editor.remove(KEY_SYNC_TOKEN_LEGACY);
+            if (!validToken || encrypted == null) {
                 editor.remove(KEY_SYNC_TOKEN_ENC);
                 editor.remove(KEY_QUEUE_JSON);
+            } else {
+                editor.putString(KEY_SYNC_TOKEN_ENC, encrypted);
             }
+            editor.apply();
         }
-        editor.apply();
     }
 
     public static void enqueueDraft(
@@ -87,7 +135,7 @@ public class DraftSyncWorker extends Worker {
     ) {
         String cleanUrl = normalizeValidServerUrl(serverUrl);
         String cleanToken = authToken == null ? "" : authToken.trim();
-        if (chatId <= 0 || cleanUrl.isEmpty() || cleanToken.isEmpty()) {
+        if (chatId <= 0 || cleanUrl.isEmpty() || !isValidAuthToken(cleanToken)) {
             return;
         }
         String encrypted = encryptToken(cleanToken);
@@ -96,26 +144,34 @@ public class DraftSyncWorker extends Worker {
         }
         SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
         try {
-            String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
-            JSONObject map = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
-            JSONObject entry = new JSONObject();
-            entry.put("text", text == null ? "" : text);
-            entry.put("updated_at", updatedAt == null ? "" : updatedAt);
-            entry.put("client_id", clientId == null ? "android_bg" : clientId);
-            map.put(String.valueOf(chatId), entry);
+            synchronized (QUEUE_LOCK) {
+                String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
+                JSONObject map;
+                try {
+                    map = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+                } catch (Exception corrupted) {
+                    map = new JSONObject();
+                }
+                JSONObject entry = new JSONObject();
+                entry.put("text", text == null ? "" : text);
+                entry.put("updated_at", updatedAt == null ? "" : updatedAt);
+                entry.put("client_id", clientId == null ? "android_bg" : clientId);
+                map.put(String.valueOf(chatId), entry);
 
-            prefs.edit()
-                    .putString(KEY_QUEUE_JSON, map.toString())
-                    .putString(KEY_SYNC_SERVER_URL, cleanUrl)
-                    .putString(KEY_SYNC_TOKEN_ENC, encrypted)
-                    .remove(KEY_SYNC_TOKEN_LEGACY)
-                    .apply();
+                prefs.edit()
+                        .putString(KEY_QUEUE_JSON, map.toString())
+                        .putString(KEY_SYNC_SERVER_URL, cleanUrl)
+                        .putString(KEY_SYNC_TOKEN_ENC, encrypted)
+                        .remove(KEY_SYNC_TOKEN_LEGACY)
+                        .apply();
+            }
 
             Constraints constraints = new Constraints.Builder()
                     .setRequiredNetworkType(NetworkType.CONNECTED)
                     .build();
             OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(DraftSyncWorker.class)
                     .setConstraints(constraints)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                     .build();
             WorkManager.getInstance(context).enqueueUniqueWork(
                     WORK_NAME,
@@ -130,10 +186,20 @@ public class DraftSyncWorker extends Worker {
     @Override
     public Result doWork() {
         SharedPreferences prefs = getApplicationContext().getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
-        String serverUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
-        String token = readAndMigrateToken(prefs);
-        String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
-        if (serverUrl.isEmpty() || token.isEmpty()) {
+        String serverUrl;
+        String token;
+        String encSnapshot;
+        String raw;
+        synchronized (QUEUE_LOCK) {
+            serverUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
+            token = readAndMigrateToken(prefs);
+            encSnapshot = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
+            if (encSnapshot == null) {
+                encSnapshot = "";
+            }
+            raw = prefs.getString(KEY_QUEUE_JSON, "{}");
+        }
+        if (serverUrl.isEmpty() || !isValidAuthToken(token) || encSnapshot.isEmpty()) {
             return Result.success();
         }
         if (raw == null || raw.isEmpty() || "{}".equals(raw)) {
@@ -141,6 +207,8 @@ public class DraftSyncWorker extends Worker {
         }
 
         boolean needsRetry = false;
+        Map<String, String> removedSnapshots = new HashMap<>();
+        Set<String> invalidKeys = new HashSet<>();
         try {
             JSONObject map = new JSONObject(raw);
             List<String> keys = new ArrayList<>();
@@ -150,39 +218,52 @@ public class DraftSyncWorker extends Worker {
             }
 
             for (String chatIdKey : keys) {
-                if (chatIdKey == null || !POSITIVE_ID_PATTERN.matcher(chatIdKey).matches()) {
-                    map.remove(chatIdKey);
+                if (isStopped()) {
+                    needsRetry = true;
+                    break;
+                }
+                if (!isValidPositiveChatId(chatIdKey)) {
+                    if (chatIdKey != null) {
+                        invalidKeys.add(chatIdKey);
+                    }
                     continue;
                 }
                 JSONObject entry = map.optJSONObject(chatIdKey);
                 if (entry == null) {
-                    map.remove(chatIdKey);
+                    invalidKeys.add(chatIdKey);
                     continue;
                 }
+                String entryJson = entry.toString();
                 URL url = new URL(serverUrl + "/chats/" + chatIdKey + "/draft");
                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
                 try {
+                    byte[] payload = entryJson.getBytes(StandardCharsets.UTF_8);
                     conn.setInstanceFollowRedirects(false);
+                    conn.setUseCaches(false);
                     conn.setConnectTimeout(6000);
                     conn.setReadTimeout(8000);
                     conn.setRequestMethod("PUT");
                     conn.setDoOutput(true);
+                    conn.setFixedLengthStreamingMode(payload.length);
                     conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+                    conn.setRequestProperty("Accept", "application/json");
                     conn.setRequestProperty("Authorization", "Bearer " + token);
 
-                    byte[] payload = entry.toString().getBytes(StandardCharsets.UTF_8);
                     try (OutputStream out = conn.getOutputStream()) {
                         out.write(payload);
                     }
                     int status = conn.getResponseCode();
-                    if ((status >= 200 && status < 300)
-                            || (status >= 300 && status < 400)
-                            || status == 400
-                            || status == 403
-                            || status == 404) {
-                        map.remove(chatIdKey);
-                    } else if (status == 401) {
-                        clearStoredCredentialsAndQueue(prefs);
+                    SyncAction action = classifyHttpStatus(status);
+                    if (action == SyncAction.REMOVE) {
+                        removedSnapshots.put(chatIdKey, entryJson);
+                    } else if (action == SyncAction.CLEAR_AUTH_AND_FAIL) {
+                        synchronized (QUEUE_LOCK) {
+                            String latestUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
+                            String latestEnc = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
+                            if (serverUrl.equals(latestUrl) && encSnapshot.equals(latestEnc)) {
+                                clearStoredCredentialsAndQueue(prefs);
+                            }
+                        }
                         return Result.failure();
                     } else {
                         needsRetry = true;
@@ -194,12 +275,59 @@ public class DraftSyncWorker extends Worker {
                 }
             }
 
-            prefs.edit().putString(KEY_QUEUE_JSON, map.toString()).apply();
+            mergeQueueRemovals(prefs, serverUrl, removedSnapshots, invalidKeys);
         } catch (Exception e) {
-            return Result.retry();
+            return getRunAttemptCount() >= MAX_RETRY_ATTEMPTS ? Result.failure() : Result.retry();
         }
 
-        return needsRetry ? Result.retry() : Result.success();
+        if (!needsRetry) {
+            return Result.success();
+        }
+        return getRunAttemptCount() >= MAX_RETRY_ATTEMPTS ? Result.failure() : Result.retry();
+    }
+
+    private static void mergeQueueRemovals(
+            SharedPreferences prefs,
+            String serverUrl,
+            Map<String, String> removedSnapshots,
+            Set<String> invalidKeys
+    ) {
+        if (removedSnapshots.isEmpty() && invalidKeys.isEmpty()) {
+            return;
+        }
+        synchronized (QUEUE_LOCK) {
+            String latestUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
+            String latestEnc = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
+            if (latestEnc == null || latestEnc.isEmpty() || !serverUrl.equals(latestUrl)) {
+                return;
+            }
+            try {
+                String latestRaw = prefs.getString(KEY_QUEUE_JSON, "{}");
+                JSONObject latestMap = new JSONObject(latestRaw == null || latestRaw.isEmpty() ? "{}" : latestRaw);
+                boolean changed = false;
+                for (String invalidKey : invalidKeys) {
+                    if (latestMap.has(invalidKey)
+                            && (!isValidPositiveChatId(invalidKey)
+                                    || latestMap.optJSONObject(invalidKey) == null)) {
+                        latestMap.remove(invalidKey);
+                        changed = true;
+                    }
+                }
+                for (Map.Entry<String, String> entry : removedSnapshots.entrySet()) {
+                    String chatIdKey = entry.getKey();
+                    String sentJson = entry.getValue();
+                    JSONObject currentEntry = latestMap.optJSONObject(chatIdKey);
+                    if (currentEntry != null && sentJson.equals(currentEntry.toString())) {
+                        latestMap.remove(chatIdKey);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    prefs.edit().putString(KEY_QUEUE_JSON, latestMap.toString()).apply();
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private static void clearStoredCredentialsAndQueue(SharedPreferences prefs) {
@@ -210,12 +338,12 @@ public class DraftSyncWorker extends Worker {
                 .apply();
     }
 
-    private static String normalizeValidServerUrl(@Nullable String raw) {
+    static String normalizeValidServerUrl(@Nullable String raw) {
         if (raw == null) {
             return "";
         }
         String trimmed = raw.trim();
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || WHITESPACE_OR_CTRL.matcher(trimmed).find() || trimmed.contains("\\")) {
             return "";
         }
         while (trimmed.endsWith("/") && trimmed.length() > 8) {
@@ -225,7 +353,12 @@ public class DraftSyncWorker extends Worker {
             URI uri = URI.create(trimmed);
             String scheme = uri.getScheme();
             String host = uri.getHost();
-            if (scheme == null || host == null || host.isEmpty() || uri.getUserInfo() != null) {
+            if (scheme == null
+                    || host == null
+                    || host.isEmpty()
+                    || uri.getUserInfo() != null
+                    || uri.getQuery() != null
+                    || uri.getFragment() != null) {
                 return "";
             }
             if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {

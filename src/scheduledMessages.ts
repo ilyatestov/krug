@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type Response } from 'express';
 import { requireUser, sanitizeText, type AuthenticatedRequest } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
@@ -92,12 +94,36 @@ function sendDbError(err: unknown, res: Response): boolean {
   return true;
 }
 
+export function isUnixSocketPending(sqlHost = process.env['SQL_HOST']): boolean {
+  if (!sqlHost || !sqlHost.startsWith('/')) return false;
+  return !fs.existsSync(path.join(sqlHost, '.s.PGSQL.5432'));
+}
+
+export function isTransientSchedulerDbStartupError(err: unknown): boolean {
+  const seen = new Set<unknown>();
+  let cur: unknown = err;
+  while (cur && typeof cur === 'object' && !seen.has(cur)) {
+    seen.add(cur);
+    const code = 'code' in cur && typeof (cur as { code?: unknown }).code === 'string'
+      ? (cur as { code: string }).code
+      : '';
+    if (['ENOENT', 'ECONNREFUSED', 'ECONNRESET', '57P01', '57P02', '57P03'].includes(code)) {
+      return true;
+    }
+    cur = 'cause' in cur ? (cur as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export async function processDueScheduledMessages(nowMs = Date.now()): Promise<number> {
   if (isProcessingDue) return 0;
   isProcessingDue = true;
   let dispatched = 0;
   try {
     if (isPostgresScheduledPersistenceActive()) {
+      if (isUnixSocketPending()) {
+        return 0;
+      }
       const due = await claimDueScheduledMessagesFromPostgres(new Date(nowMs).toISOString());
       for (const item of due) {
         const claimToken = item.claim_token;
@@ -212,7 +238,13 @@ export async function processDueScheduledMessages(nowMs = Date.now()): Promise<n
       }
     }
   } catch (err) {
-    console.error('[krug][scheduled] Dispatcher error:', err);
+    if (isTransientSchedulerDbStartupError(err)) {
+      const cause = err && typeof err === 'object' && 'cause' in err ? (err as { cause?: unknown }).cause : err;
+      const msg = cause instanceof Error ? cause.message : String(err);
+      console.warn(`[krug][scheduled] PostgreSQL socket not ready yet, skipping dispatch tick: ${msg}`);
+    } else {
+      console.error('[krug][scheduled] Dispatcher error:', err);
+    }
   } finally {
     isProcessingDue = false;
   }

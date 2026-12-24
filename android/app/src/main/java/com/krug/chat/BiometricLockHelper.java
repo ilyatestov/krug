@@ -73,7 +73,8 @@ public final class BiometricLockHelper {
             return true;
         }
         long lastBg = prefs.getLong(KEY_LAST_BACKGROUNDED_MS, 0L);
-        if (lastBg > 0L && (System.currentTimeMillis() - lastBg) >= LOCK_GRACE_PERIOD_MS) {
+        long now = System.currentTimeMillis();
+        if (lastBg > 0L && (now < lastBg || (now - lastBg) >= LOCK_GRACE_PERIOD_MS)) {
             prefs.edit().putBoolean(KEY_LOCKED, true).apply();
             return true;
         }

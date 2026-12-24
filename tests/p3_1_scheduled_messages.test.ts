@@ -3,7 +3,11 @@ import http from 'node:http';
 import { after, before, describe, it } from 'node:test';
 import { createApp } from '../server.ts';
 import { exportStoreSnapshot, restoreStoreSnapshot } from '../src/backup.ts';
-import { processDueScheduledMessages } from '../src/scheduledMessages.ts';
+import {
+  isTransientSchedulerDbStartupError,
+  isUnixSocketPending,
+  processDueScheduledMessages,
+} from '../src/scheduledMessages.ts';
 import { db, resetStore } from '../src/store.ts';
 
 let server: http.Server;
@@ -168,5 +172,18 @@ describe('P3-1: Scheduled Messages', () => {
 
     const remaining = await req(`/chats/${chatId}/scheduled`, { token: aliceToken });
     assert.equal(remaining.data.scheduled.length, 0);
+  });
+
+  it('skips missing Cloud SQL Unix socket and classifies nested ENOENT startup errors as transient', () => {
+    assert.equal(isUnixSocketPending('/nonexistent-cloudsql-socket-dir-for-test'), true);
+    assert.equal(isUnixSocketPending('127.0.0.1'), false);
+    assert.equal(isUnixSocketPending(undefined), false);
+
+    const socketErr = Object.assign(new Error('connect ENOENT /app/cloudsql/.../.s.PGSQL.5432'), { code: 'ENOENT' });
+    const wrapped = new Error('Не удалось выполнить операцию с отложенными сообщениями в PostgreSQL', {
+      cause: socketErr,
+    });
+    assert.equal(isTransientSchedulerDbStartupError(wrapped), true);
+    assert.equal(isTransientSchedulerDbStartupError(new Error('syntax error')), false);
   });
 });

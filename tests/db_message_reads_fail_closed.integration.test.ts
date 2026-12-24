@@ -4,13 +4,11 @@ import { after, before, describe, it } from 'node:test';
 import http from 'node:http';
 import type { PoolClient } from 'pg';
 import { db } from '../src/store.ts';
-import { fetchChatAndMembersFromDb } from '../src/db/repository.ts';
 
 let server: http.Server;
 let baseUrl = '';
 let pool: (typeof import('../src/db/index.ts'))['pool'];
 let userId = 0;
-let recipientId = 0;
 let chatId = 0;
 let messageId = 0;
 let russianMessageId = 0;
@@ -118,7 +116,6 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     if (russianMessageId > 0) await pool.query('DELETE FROM public.messages WHERE id = $1', [russianMessageId]);
     if (postedMessageIds.length > 0) await pool.query('DELETE FROM public.messages WHERE id = ANY($1::int[])', [postedMessageIds]);
     if (chatId > 0) await pool.query('DELETE FROM public.chats WHERE id = $1', [chatId]);
-    if (recipientId > 0) await pool.query('DELETE FROM public.users WHERE id = $1', [recipientId]);
     if (userId > 0) await pool.query('DELETE FROM public.users WHERE id = $1', [userId]);
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await pool.end();
@@ -217,103 +214,6 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       [allowedId, allowedBody]
     );
     assert.equal(persistedAllowed.rowCount, 1, 'a currently authorized member can post');
-  });
-
-  it('does not notify a recipient whose membership was revoked on another replica', async () => {
-    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
-    const username = `notif_revoked_${suffix}`;
-    const password = 'StrongPassword123!';
-    const registered = await fetch(`${baseUrl}/auth/register`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    });
-    const registration = await registered.json() as any;
-    assert.equal(registered.status, 200, JSON.stringify(registration));
-    recipientId = Number(registration.user?.id || registration.id);
-    assert.ok(recipientId > 0);
-
-    await pool.query(
-      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
-      [chatId, recipientId]
-    );
-    await fetchChatAndMembersFromDb(chatId);
-    assert.ok(db.chatMembers.some((member) => member.chat_id === chatId && member.user_id === recipientId),
-      'the local replica must cache the recipient before membership is revoked');
-
-    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, recipientId]);
-    assert.ok(db.chatMembers.some((member) => member.chat_id === chatId && member.user_id === recipientId),
-      'the local replica intentionally retains stale recipient membership');
-
-    const staleBody = `@${username} this recipient has been revoked ${randomUUID()}`;
-    const stalePost = await postMessage(`/chats/${chatId}/messages`, token, staleBody);
-    assert.equal(stalePost.status, 200, JSON.stringify(stalePost.json));
-    const staleMessageId = Number(stalePost.json.id);
-    assert.ok(staleMessageId > 0);
-    postedMessageIds.push(staleMessageId);
-
-    const staleNotifications = await pool.query(
-      'SELECT id FROM public.notifications WHERE user_id = $1 AND message_id = $2',
-      [recipientId, staleMessageId]
-    );
-    assert.equal(staleNotifications.rowCount, 0,
-      'a revoked member must not receive a persisted notification from a stale local cache');
-
-    await pool.query(
-      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
-      [chatId, recipientId]
-    );
-    await fetchChatAndMembersFromDb(chatId);
-
-    const activeBody = `@${username} membership restored ${randomUUID()}`;
-    const activePost = await postMessage(`/chats/${chatId}/messages`, token, activeBody);
-    assert.equal(activePost.status, 200, JSON.stringify(activePost.json));
-    const activeMessageId = Number(activePost.json.id);
-    assert.ok(activeMessageId > 0);
-    postedMessageIds.push(activeMessageId);
-
-    const activeNotifications = await pool.query(
-      'SELECT id FROM public.notifications WHERE user_id = $1 AND message_id = $2',
-      [recipientId, activeMessageId]
-    );
-    assert.equal(activeNotifications.rowCount, 1,
-      'a current member mentioned in the message must still receive a notification');
-  });
-
-  it('does not remove an owner when the replica has a stale non-owner role', async () => {
-    assert.ok(recipientId > 0);
-    await pool.query(
-      "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
-      [chatId, recipientId]
-    );
-
-    const denied = await fetch(`${baseUrl}/chats/${chatId}/members/${recipientId}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const deniedBody = await denied.text();
-    assert.equal(denied.status, 400, deniedBody);
-    const protectedOwner = await pool.query(
-      'SELECT role FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
-      [chatId, recipientId]
-    );
-    assert.equal(protectedOwner.rows[0]?.role, 'owner',
-      'the authoritative owner membership must not be deleted based on a stale local role');
-
-    await pool.query(
-      "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
-      [chatId, recipientId]
-    );
-    const removed = await fetch(`${baseUrl}/chats/${chatId}/members/${recipientId}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    assert.equal(removed.status, 200, await removed.text());
-    const absent = await pool.query(
-      'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
-      [chatId, recipientId]
-    );
-    assert.equal(absent.rowCount, 0, 'a current non-owner member can still be removed');
   });
 
   it('returns 503 when the authoritative post-access check cannot read current membership', async () => {

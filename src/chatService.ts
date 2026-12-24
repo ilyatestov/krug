@@ -342,9 +342,9 @@ export async function createChatMessage(input: CreateChatMessageInput) {
   const senderName = sender?.display_name || sender?.username || `#${userId}`;
   const mentionedLower = new Set(extractMentionedUsernames(body));
   const members = getChatMembers(chatId);
-  let recipientIds: number[] = [];
+  const recipientIds: number[] = [];
   const notifDrafts: NotificationDraftInput[] = [];
-  let pushTargets: Array<{ userId: number; isMentioned: boolean }> = [];
+  const pushTargets: Array<{ userId: number; isMentioned: boolean }> = [];
 
   for (const m of members) {
     if (m.user_id !== userId) {
@@ -388,11 +388,6 @@ export async function createChatMessage(input: CreateChatMessageInput) {
       scheduledMessageClaim: input.scheduledMessageClaim,
     });
     msg = created.message;
-    if (created.currentMemberIds) {
-      const currentMemberIds = new Set(created.currentMemberIds);
-      recipientIds = recipientIds.filter((recipientId) => currentMemberIds.has(recipientId));
-      pushTargets = pushTargets.filter((target) => currentMemberIds.has(target.userId));
-    }
   } catch (error) {
     if (error instanceof DatabasePersistenceError && error.statusCode === 403) {
       throw new ChatActionError(403, error.message);

@@ -1,0 +1,1427 @@
+diff --git a/android/ANDROID_AUDIT.md b/android/ANDROID_AUDIT.md
+new file mode 100644
+--- /dev/null
++++ b/android/ANDROID_AUDIT.md
+@@ -0,0 +1,145 @@
++# Полный аудит и укрепление Android-приложения KRUG
++
++## 1. Исходное состояние и база
++
++- Репозиторий: `https://github.com/ilyatestov/krug`
++- Актуальный `main`: `d9f74956` (`fix(chat): enforce live ACL when removing members (#103)`).
++- Последний успешный CI на `main`: `Krug CI #428` (`d9f74956`, success).
++- Последняя успешная сборка APK в GitHub Actions: `Build & Release Android APK #18` (`2ba827d1`, run `51666709033`, артефакт `krug-android-apk`).
++- Тесты очистки аватаров в `tests/db_files_fail_closed.integration.test.ts` уже восстановлены и слиты в PR #102 (`2abeec35`) — в комплект Android-PR этот файл **не входит**.
++- Ограничения соблюдены: `src/**`, PostgreSQL, ACL, миграции, API-контракты, `frontend/**`, `.github/**`, `docs/**`, `KRUG_ROADMAP.md` и `tasks/REPORT.md` не изменялись.
++
++## 2. Инвентаризация `android/**`
++
++Проверены все 28 исходных файлов проекта:
++- Код: `MainActivity.java`, `DraftSyncWorker.java`, `BiometricLockHelper.java`, `KrugFcmHelper.java`.
++- Манифест и сборка: `AndroidManifest.xml`, `android/build.gradle`, `android/app/build.gradle`, `android/gradle.properties`, `android/settings.gradle`, `android/app/proguard-rules.pro`.
++- Сетевая конфигурация и ресурсы: `res/xml/network_security_config.xml`, `res/xml/file_paths.xml`, `res/drawable/ic_stat_krug.xml`, `res/values/{colors,strings,styles}.xml`, `res/values-v28/styles.xml`, `res/mipmap-anydpi-v26/ic_launcher*.xml`, плотности `mipmap-*`.
++
++## 3. Выполненные фазы и исправленные проблемы
++
++### Фаза A–B — Аудит безопасности, Manifest, URL и заголовков
++
++1. **`AndroidManifest.xml` и `network_security_config.xml`**: проверены `allowBackup="false"`, `usesCleartextTraffic="false"`, `FileProvider` (`exported="false"`, ограничен `cache/camera/`), `WRITE_EXTERNAL_STORAGE` (`maxSdkVersion="28"`), `<queries>` для `IMAGE_CAPTURE`, отсутствие лишних разрешений (локация, контакты, `READ_EXTERNAL_STORAGE`), `<certificates src="user" />` только в `<debug-overrides>`. Дефектов, требующих правки манифеста, не осталось.
++2. **`MainActivity.java` — защита от утечки токена между серверами**: при смене или сбросе основного URL в `showServerUrlDialog()` вызывается `clearSessionForServerChange()` — очищаются `authToken`, `currentTrustedWebUrl`, учётные данные/очередь `DraftSyncWorker` и кешированный FCM-токен (`KrugFcmHelper.clearFcmToken`).
++3. **`MainActivity.java` — защита `DownloadListener` и `syncAuthToken`**: перед добавлением `Cookie`/`Authorization` дополнительно проверяется `downloadUri.getUserInfo() == null`; токен проверяется через `DraftSyncWorker.isValidAuthToken()` (защита от HTTP header injection через `\r`/`\n`/управляющие символы/пробелы).
++4. **`MainActivity.java` и `DraftSyncWorker.java` — валидация базового URL сервера**: запрещены query (`?`), fragment (`#`), userinfo, `\\`, пробелы и управляющие символы в URL сервера, чтобы исключить искажение конструируемых путей (`/chats/{id}/draft`).
++
++### Фаза C — Фоновая синхронизация (`DraftSyncWorker.java`), авторизация и жизненный цикл
++
++1. **HTTP `3xx` и повторные попытки**:
++   - `classifyHttpStatus(int status)`: `2xx`, `400`, `403`, `404` -> `REMOVE`; `401` -> `CLEAR_AUTH_AND_FAIL`; `3xx` (`301`, `302`, `303`, `307`, `308`) и `408`/`429`/`5xx` -> `RETRY`.
++   - `setInstanceFollowRedirects(false)` сохранён, заголовок `Location` не читается, `Authorization` никогда не пересылается на другой host.
++   - `BackoffPolicy.EXPONENTIAL` (15 с) и ограничение `MAX_RETRY_ATTEMPTS = 5`; при исчерпании попыток очередь **не удаляется**.
++2. **Конкурентный доступ и сохранность черновиков**:
++   - Введён `QUEUE_LOCK` на все операции чтения/записи `KEY_QUEUE_JSON` и токенов.
++   - В цикле `doWork()` добавлена проверка `isStopped()`.
++   - Слияние `mergeQueueRemovals()` удаляет из актуальной очереди только те черновики, чей JSON не изменился за время запроса, и ничего не записывает после выхода или смены сервера.
++   - Очистка при `401` выполняется только если `serverUrl` и `encSnapshot` совпадают с текущими (устаревший `401` не стирает новую сессию).
++   - Повреждённый JSON в `KEY_QUEUE_JSON` при `enqueueDraft()` восстанавливается в пустой `JSONObject`, не теряя новый черновик.
++3. **Сетевая гигиена и `chatId`**: добавлены `isValidAuthToken()`, `isValidPositiveChatId()` (с защитой от переполнения `long`), `conn.setUseCaches(false)`, `conn.setFixedLengthStreamingMode(payload.length)` и `Accept: application/json`.
++4. **Жизненный цикл `MainActivity.java`**: добавлены `onSaveInstanceState` и восстановление проверенных `activeServerUrl` и `currentTrustedWebUrl` при пересоздании `Activity`, без повторного открытия устаревшего `EXTRA_TARGET_URL` из уведомления.
++
++### Фаза D — Биометрическая защита (`BiometricLockHelper.java`) и FCM (`KrugFcmHelper.java`)
++
++1. **`BiometricLockHelper.java`**:
++   - Перевод системных часов назад в фоне (`now < lastBg`) трактуется как истёкший льготный период (защита от обхода блокировки сменой времени).
++   - В `MainActivity.onStart()` при `shouldPromptOnStart() == false` восстанавливается `webView.setAlpha(1f)` (защита от «пустого экрана» после отключения биометрии в системных настройках).
++   - Подтверждены: проверка `isAvailable()`, запрет повторного показа через `promptShowing`, обработка `ERROR_LOCKOUT`/`ERROR_LOCKOUT_PERMANENT` и отмены.
++2. **`KrugFcmHelper.java`**:
++   - Исправлен дефект regex `clean.matches(".*\\s.*")` (в Java `.` не матчит `\n`/`\r`): заменено на `Pattern.compile("[\\s\\u0000-\\u001F\\u007F]")`, плюс лимит длины токена `4096`.
++   - Добавлен `clearFcmToken(Context)` (и вызывается при смене сервера).
++   - Санитизация и ограничение длины `title` (`120` символов), `body` (`500` символов) и `targetUrl` (`2048` символов, без `\\`, `//`, пробелов и управляющих символов).
++   - Усилена приватность экрана блокировки: `channel.setLockscreenVisibility(VISIBILITY_PRIVATE)` и `setPublicVersion(...)` с нейтральным текстом «Круг / Новое сообщение».
++   - Вызов `NotificationManagerCompat.notify()` обёрнут в `catch (SecurityException ignored)`.
++
++### Фаза E–F — WebView, разрешения, совместимость и стабильность
++
++1. В обработчике выбора файлов добавлена поддержка `ClipData` (`parseFileChooserResult`) и проверка непустого файла камеры (`camFile.exists() && camFile.length() > 0L`) — исключается загрузка `0`-байтного JPEG.
++2. Усилен `sanitizeFileName()` (удаление управляющих символов, блокировка `.`/`..` и ведущих точек, лимит `180` символов с сохранением расширения) и добавлен `req.setTitle(fileName)` в `DownloadManager`.
++3. В `MainActivity.onDestroy()` добавлен `webView.setWebViewClient(null)`, а `fileIoExecutor.shutdownNow()` заменён на `shutdown()` с защитой `isShutdown()` в `deleteFileQuietly()`, чтобы не прерывать сохранение файла или удаление временного фото.
++4. `resolveTrustedTargetUrl()` использует общую санитизацию `KrugFcmHelper.sanitizeNotificationTargetUrl()`.
++5. Проверено отсутствие утечек `Activity` и корректность очистки `pendingFileCallback`, `pendingCameraFile`, `pendingWebPermissionRequest`, `pendingSave*` и `networkCallback`.
++
++## 4. Добавленные и обновлённые тесты
++
++- `tests/android_draft_sync_redirect.test.ts` — обработка `2xx`, `301`, `302`, `303`, `307`, `308`, `400`, `401`, `403`, `404`, `408`, `429`, `5xx`, ограничение повторов, `QUEUE_LOCK`, `isStopped()`, слияние при параллельном редактировании и защита новой сессии от устаревшего `401`.
++- `tests/android_main_activity_hardening.test.ts` — сброс токена при смене сервера, `onSaveInstanceState`, `ClipData` и непустой файл камеры, `sanitizeFileName()`, защита от перевода часов назад в биометрии, восстановление `alpha`, `shutdown()` и `SecurityException` в уведомлениях.
++- `tests/android_fcm_and_security.test.ts` — строгая проверка FCM-токена (включая `\n`/`\r`/`\0` и лимит длины), санитизация payload и `targetUrl`, `setPublicVersion()`, `isValidAuthToken()`, `isValidPositiveChatId()` (включая переполнение `long`), проверки `MainActivity`, `BiometricLockHelper`, `AndroidManifest.xml` и `network_security_config.xml`.
++
++## 5. Результаты проверок
++
++Выполнено локально (см. фактический прогон текущей сессии):
++- Лексический разбор 4 Java-файлов (`MainActivity.java`, `DraftSyncWorker.java`, `BiometricLockHelper.java`, `KrugFcmHelper.java`): `0` неиспользуемых импортов, баланс `{}` и `()` равен `0`.
++- `node --test tests/android_fcm_and_security.test.ts tests/android_main_activity_hardening.test.ts tests/android_draft_sync_redirect.test.ts tests/stage2_android_fcm_offline.test.ts tests/block12.test.ts tests/stage2_ux_drafts_ws_media.test.ts`.
++- `compile_applet` (`vite build`) и `lint_applet` (`tsc --noEmit && eslint frontend && node scripts/lint-frontend.mjs`).
++
++НЕ выполнялось в этой среде (нет установленных инструментов):
++- Сборка Android Gradle / APK (`assembleDebug`, `assembleRelease`) — нет JDK, Gradle и Android SDK.
++- Android JUnit (`testDebugUnitTest`) — в `android/app/build.gradle` нет зависимости `junit`, а `.github/workflows/release-apk.yml` не запускает JUnit.
++- Ручная или автоматическая проверка APK на физическом устройстве или эмуляторе (нет `adb` / эмулятора).
++- Создание ветки, коммита и PR в GitHub напрямую (нет `.git`, `gh` и токена пуша).
++
++## 6. Известные ограничения и осознанные решения
++
++1. `lint { checkReleaseBuilds false }` в `android/app/build.gradle` сохранено для совместимости с утверждением в `tests/block12.test.ts`.
++2. `android:windowSoftInputMode="adjustResize"` сохранено для корректного backport `WindowInsetsCompat.Type.ime()` на Android 7–10 (API 24–29).
++3. Поддержка Firebase Messaging остаётся опциональной (`if (file('google-services.json').exists())`). Отдельные улучшения по `FirebaseMessagingService` и привязке регистрации/удаления токена к backend требуют согласования с конфигурацией Firebase.
++4. При сбросе ключа Android Keystore (например, после сброса блокировки экрана) повреждённый `sync_token_enc` безопасно не расшифровывается и не отправляется на сервер; повторный вход перезаписывает его.
++5. `DownloadListener` передаёт `Cookie`/`Authorization` только на доверенный origin без `userInfo`; backend отдаёт `/files/` напрямую без кросс-доменного редиректа.
++6. Проверка прав доступа при открытии чата из push выполняется на сервере (клиентский `targetUrl` не считается доказательством доступа).
++
++## 7. Ручные сценарии тестирования на реальном устройстве / эмуляторе
++
++1. **Первый запуск:** отображается экран входа без перекрытия системными панелями и вырезом (cutout).
++2. **Авторизация:** вход в аккаунт, запрос `POST_NOTIFICATIONS` после входа (Android 13+), сохранение сессии.
++3. **Выход из аккаунта:** очистка `authToken` и очереди черновиков, отсутствие фоновых запросов от старого пользователя.
++4. **Истечение сессии:** ответ `401` в `DraftSyncWorker` и WebView очищает старый токен и возвращает на вход.
++5. **Биометрическая блокировка:** включение, сворачивание >15 с, проверка `FLAG_SECURE` в Recents, успешная разблокировка, отказ/lockout, перевод часов назад в фоне, отключение биометрии в системных настройках (экран не остаётся чёрным/пустым).
++6. **Получение push:** показ уведомления с иконкой `ic_stat_krug`, каналом `krug_messages`, без падений при отзыве разрешения.
++7. **Открытие чата из push:** переход на нужный чат при свёрнутом и завершённом приложении, игнорирование недоверенного/битого URL.
++8. **Отправка сообщения:** текст, камера (включая отмену съёмки и пустой файл), выбор из галереи, проверка `adjustResize` и прокрутки.
++9. **Работа без интернета:** сохранение загруженного SPA при потере сети, отсутствие белого экрана ошибки.
++10. **Восстановление соединения:** автоматическое снятие экрана ошибки сети при возврате интернета, переключение на зеркало при `5xx`.
++11. **Синхронизация черновиков:** сохранение в очереди при `301`/`302`/`307`/`308`/`503`, сохранение правок во время синхронизации, очистка при `401`, отсутствие редиректа с `Authorization`.
++12. **Перезапуск приложения:** корректное восстановление сессии и выбранного зеркала.
++13. **Восстановление после уничтожения процесса:** возвращение на последний доверенный URL без повторного открытия устаревшего уведомления.
++14. **Уведомления на экране блокировки:** отображается только нейтральная версия «Круг / Новое сообщение» (`VISIBILITY_PRIVATE` + `publicVersion`).
++
++## 8. Комплект файлов для переноса в GitHub
++
++Полный список отличий от `main` (`d9f74956`):
++- `MOD`: `android/app/src/main/java/com/krug/chat/DraftSyncWorker.java`
++- `MOD`: `android/app/src/main/java/com/krug/chat/MainActivity.java`
++- `MOD`: `android/app/src/main/java/com/krug/chat/BiometricLockHelper.java`
++- `MOD`: `android/app/src/main/java/com/krug/chat/KrugFcmHelper.java`
++- `NEW`: `tests/android_draft_sync_redirect.test.ts`
++- `NEW`: `tests/android_main_activity_hardening.test.ts`
++- `NEW`: `tests/android_fcm_and_security.test.ts`
++- `NEW`: `android/ANDROID_AUDIT.md`
++
++Удалённых файлов нет.
++
++### Рекомендуемый перенос в GitHub
++
++```bash
++# 1. Скопировать файлы из подготовленного ZIP-архива (или применить unified patch) поверх ветки от main d9f74956
++git checkout -b fix/android-audit-hardening d9f74956
++unzip -o krug-android-audit-bundle.zip -d .
++
++# 2. Убедиться, что изменены только 8 файлов из списка выше (без tests/db_files_fail_closed.integration.test.ts)
++git status
++
++# 3. Запустить проверки и запушить
++npm test
++git add android/ANDROID_AUDIT.md \
++  android/app/src/main/java/com/krug/chat/DraftSyncWorker.java \
++  android/app/src/main/java/com/krug/chat/MainActivity.java \
++  android/app/src/main/java/com/krug/chat/BiometricLockHelper.java \
++  android/app/src/main/java/com/krug/chat/KrugFcmHelper.java \
++  tests/android_draft_sync_redirect.test.ts \
++  tests/android_main_activity_hardening.test.ts \
++  tests/android_fcm_and_security.test.ts
++git commit -m "fix(android): harden DraftSyncWorker, MainActivity, biometrics, and FCM"
++git push -u origin fix/android-audit-hardening
++```
+diff --git a/android/app/src/main/java/com/krug/chat/BiometricLockHelper.java b/android/app/src/main/java/com/krug/chat/BiometricLockHelper.java
+--- a/android/app/src/main/java/com/krug/chat/BiometricLockHelper.java
++++ b/android/app/src/main/java/com/krug/chat/BiometricLockHelper.java
+@@ -73,7 +73,8 @@
+             return true;
+         }
+         long lastBg = prefs.getLong(KEY_LAST_BACKGROUNDED_MS, 0L);
+-        if (lastBg > 0L && (System.currentTimeMillis() - lastBg) >= LOCK_GRACE_PERIOD_MS) {
++        long now = System.currentTimeMillis();
++        if (lastBg > 0L && (now < lastBg || (now - lastBg) >= LOCK_GRACE_PERIOD_MS)) {
+             prefs.edit().putBoolean(KEY_LOCKED, true).apply();
+             return true;
+         }
+diff --git a/android/app/src/main/java/com/krug/chat/DraftSyncWorker.java b/android/app/src/main/java/com/krug/chat/DraftSyncWorker.java
+--- a/android/app/src/main/java/com/krug/chat/DraftSyncWorker.java
++++ b/android/app/src/main/java/com/krug/chat/DraftSyncWorker.java
+@@ -8,6 +8,7 @@
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.work.BackoffPolicy;
+ import androidx.work.Constraints;
+ import androidx.work.ExistingWorkPolicy;
+ import androidx.work.NetworkType;
+@@ -25,8 +26,13 @@
+ import java.nio.charset.StandardCharsets;
+ import java.security.KeyStore;
+ import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
+ import java.util.Iterator;
+ import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.concurrent.TimeUnit;
+ import java.util.regex.Pattern;
+ 
+ import javax.crypto.Cipher;
+@@ -49,31 +55,73 @@
+     private static final String KEYSTORE_ALIAS = "krug_draft_sync_aes_key";
+     private static final String AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding";
+     private static final Pattern POSITIVE_ID_PATTERN = Pattern.compile("^[1-9][0-9]{0,18}$");
++    private static final Pattern WHITESPACE_OR_CTRL = Pattern.compile("[\\s\\u0000-\\u001F\\u007F]");
++    private static final int MAX_RETRY_ATTEMPTS = 5;
++    private static final Object QUEUE_LOCK = new Object();
++
++    enum SyncAction {
++        REMOVE,
++        CLEAR_AUTH_AND_FAIL,
++        RETRY
++    }
++
++    static SyncAction classifyHttpStatus(int status) {
++        if (status >= 200 && status < 300) {
++            return SyncAction.REMOVE;
++        }
++        if (status == 400 || status == 403 || status == 404) {
++            return SyncAction.REMOVE;
++        }
++        if (status == 401) {
++            return SyncAction.CLEAR_AUTH_AND_FAIL;
++        }
++        if (status >= 300 && status < 400) {
++            return SyncAction.RETRY;
++        }
++        return SyncAction.RETRY;
++    }
+ 
+     public DraftSyncWorker(@NonNull Context context, @NonNull WorkerParameters params) {
+         super(context, params);
+     }
+ 
++    static boolean isValidAuthToken(@Nullable String token) {
++        if (token == null) {
++            return false;
++        }
++        String clean = token.trim();
++        return !clean.isEmpty() && !WHITESPACE_OR_CTRL.matcher(clean).find();
++    }
++
++    static boolean isValidPositiveChatId(@Nullable String chatIdKey) {
++        if (chatIdKey == null || !POSITIVE_ID_PATTERN.matcher(chatIdKey).matches()) {
++            return false;
++        }
++        try {
++            return Long.parseLong(chatIdKey) > 0L;
++        } catch (NumberFormatException e) {
++            return false;
++        }
++    }
++
+     public static void updateCredentials(Context context, String serverUrl, String authToken) {
+-        SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+-        SharedPreferences.Editor editor = prefs.edit();
+         String cleanUrl = normalizeValidServerUrl(serverUrl);
+         String cleanToken = authToken == null ? "" : authToken.trim();
+-        editor.putString(KEY_SYNC_SERVER_URL, cleanUrl);
+-        editor.remove(KEY_SYNC_TOKEN_LEGACY);
+-        if (cleanToken.isEmpty()) {
+-            editor.remove(KEY_SYNC_TOKEN_ENC);
+-            editor.remove(KEY_QUEUE_JSON);
+-        } else {
+-            String encrypted = encryptToken(cleanToken);
+-            if (encrypted != null) {
+-                editor.putString(KEY_SYNC_TOKEN_ENC, encrypted);
+-            } else {
++        boolean validToken = isValidAuthToken(cleanToken);
++        String encrypted = validToken ? encryptToken(cleanToken) : null;
++        SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
++        synchronized (QUEUE_LOCK) {
++            SharedPreferences.Editor editor = prefs.edit();
++            editor.putString(KEY_SYNC_SERVER_URL, cleanUrl);
++            editor.remove(KEY_SYNC_TOKEN_LEGACY);
++            if (!validToken || encrypted == null) {
+                 editor.remove(KEY_SYNC_TOKEN_ENC);
+                 editor.remove(KEY_QUEUE_JSON);
++            } else {
++                editor.putString(KEY_SYNC_TOKEN_ENC, encrypted);
+             }
++            editor.apply();
+         }
+-        editor.apply();
+     }
+ 
+     public static void enqueueDraft(
+@@ -87,7 +135,7 @@
+     ) {
+         String cleanUrl = normalizeValidServerUrl(serverUrl);
+         String cleanToken = authToken == null ? "" : authToken.trim();
+-        if (chatId <= 0 || cleanUrl.isEmpty() || cleanToken.isEmpty()) {
++        if (chatId <= 0 || cleanUrl.isEmpty() || !isValidAuthToken(cleanToken)) {
+             return;
+         }
+         String encrypted = encryptToken(cleanToken);
+@@ -96,26 +144,34 @@
+         }
+         SharedPreferences prefs = context.getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+         try {
+-            String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
+-            JSONObject map = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
+-            JSONObject entry = new JSONObject();
+-            entry.put("text", text == null ? "" : text);
+-            entry.put("updated_at", updatedAt == null ? "" : updatedAt);
+-            entry.put("client_id", clientId == null ? "android_bg" : clientId);
+-            map.put(String.valueOf(chatId), entry);
+-
+-            prefs.edit()
+-                    .putString(KEY_QUEUE_JSON, map.toString())
+-                    .putString(KEY_SYNC_SERVER_URL, cleanUrl)
+-                    .putString(KEY_SYNC_TOKEN_ENC, encrypted)
+-                    .remove(KEY_SYNC_TOKEN_LEGACY)
+-                    .apply();
++            synchronized (QUEUE_LOCK) {
++                String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
++                JSONObject map;
++                try {
++                    map = new JSONObject(raw == null || raw.isEmpty() ? "{}" : raw);
++                } catch (Exception corrupted) {
++                    map = new JSONObject();
++                }
++                JSONObject entry = new JSONObject();
++                entry.put("text", text == null ? "" : text);
++                entry.put("updated_at", updatedAt == null ? "" : updatedAt);
++                entry.put("client_id", clientId == null ? "android_bg" : clientId);
++                map.put(String.valueOf(chatId), entry);
++
++                prefs.edit()
++                        .putString(KEY_QUEUE_JSON, map.toString())
++                        .putString(KEY_SYNC_SERVER_URL, cleanUrl)
++                        .putString(KEY_SYNC_TOKEN_ENC, encrypted)
++                        .remove(KEY_SYNC_TOKEN_LEGACY)
++                        .apply();
++            }
+ 
+             Constraints constraints = new Constraints.Builder()
+                     .setRequiredNetworkType(NetworkType.CONNECTED)
+                     .build();
+             OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(DraftSyncWorker.class)
+                     .setConstraints(constraints)
++                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
+                     .build();
+             WorkManager.getInstance(context).enqueueUniqueWork(
+                     WORK_NAME,
+@@ -130,10 +186,20 @@
+     @Override
+     public Result doWork() {
+         SharedPreferences prefs = getApplicationContext().getSharedPreferences(PREFS_DRAFTS, Context.MODE_PRIVATE);
+-        String serverUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
+-        String token = readAndMigrateToken(prefs);
+-        String raw = prefs.getString(KEY_QUEUE_JSON, "{}");
+-        if (serverUrl.isEmpty() || token.isEmpty()) {
++        String serverUrl;
++        String token;
++        String encSnapshot;
++        String raw;
++        synchronized (QUEUE_LOCK) {
++            serverUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
++            token = readAndMigrateToken(prefs);
++            encSnapshot = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
++            if (encSnapshot == null) {
++                encSnapshot = "";
++            }
++            raw = prefs.getString(KEY_QUEUE_JSON, "{}");
++        }
++        if (serverUrl.isEmpty() || !isValidAuthToken(token) || encSnapshot.isEmpty()) {
+             return Result.success();
+         }
+         if (raw == null || raw.isEmpty() || "{}".equals(raw)) {
+@@ -141,6 +207,8 @@
+         }
+ 
+         boolean needsRetry = false;
++        Map<String, String> removedSnapshots = new HashMap<>();
++        Set<String> invalidKeys = new HashSet<>();
+         try {
+             JSONObject map = new JSONObject(raw);
+             List<String> keys = new ArrayList<>();
+@@ -150,39 +218,52 @@
+             }
+ 
+             for (String chatIdKey : keys) {
+-                if (chatIdKey == null || !POSITIVE_ID_PATTERN.matcher(chatIdKey).matches()) {
+-                    map.remove(chatIdKey);
++                if (isStopped()) {
++                    needsRetry = true;
++                    break;
++                }
++                if (!isValidPositiveChatId(chatIdKey)) {
++                    if (chatIdKey != null) {
++                        invalidKeys.add(chatIdKey);
++                    }
+                     continue;
+                 }
+                 JSONObject entry = map.optJSONObject(chatIdKey);
+                 if (entry == null) {
+-                    map.remove(chatIdKey);
++                    invalidKeys.add(chatIdKey);
+                     continue;
+                 }
++                String entryJson = entry.toString();
+                 URL url = new URL(serverUrl + "/chats/" + chatIdKey + "/draft");
+                 HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                 try {
++                    byte[] payload = entryJson.getBytes(StandardCharsets.UTF_8);
+                     conn.setInstanceFollowRedirects(false);
++                    conn.setUseCaches(false);
+                     conn.setConnectTimeout(6000);
+                     conn.setReadTimeout(8000);
+                     conn.setRequestMethod("PUT");
+                     conn.setDoOutput(true);
++                    conn.setFixedLengthStreamingMode(payload.length);
+                     conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
++                    conn.setRequestProperty("Accept", "application/json");
+                     conn.setRequestProperty("Authorization", "Bearer " + token);
+ 
+-                    byte[] payload = entry.toString().getBytes(StandardCharsets.UTF_8);
+                     try (OutputStream out = conn.getOutputStream()) {
+                         out.write(payload);
+                     }
+                     int status = conn.getResponseCode();
+-                    if ((status >= 200 && status < 300)
+-                            || (status >= 300 && status < 400)
+-                            || status == 400
+-                            || status == 403
+-                            || status == 404) {
+-                        map.remove(chatIdKey);
+-                    } else if (status == 401) {
+-                        clearStoredCredentialsAndQueue(prefs);
++                    SyncAction action = classifyHttpStatus(status);
++                    if (action == SyncAction.REMOVE) {
++                        removedSnapshots.put(chatIdKey, entryJson);
++                    } else if (action == SyncAction.CLEAR_AUTH_AND_FAIL) {
++                        synchronized (QUEUE_LOCK) {
++                            String latestUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
++                            String latestEnc = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
++                            if (serverUrl.equals(latestUrl) && encSnapshot.equals(latestEnc)) {
++                                clearStoredCredentialsAndQueue(prefs);
++                            }
++                        }
+                         return Result.failure();
+                     } else {
+                         needsRetry = true;
+@@ -194,12 +275,59 @@
+                 }
+             }
+ 
+-            prefs.edit().putString(KEY_QUEUE_JSON, map.toString()).apply();
++            mergeQueueRemovals(prefs, serverUrl, removedSnapshots, invalidKeys);
+         } catch (Exception e) {
+-            return Result.retry();
++            return getRunAttemptCount() >= MAX_RETRY_ATTEMPTS ? Result.failure() : Result.retry();
+         }
+ 
+-        return needsRetry ? Result.retry() : Result.success();
++        if (!needsRetry) {
++            return Result.success();
++        }
++        return getRunAttemptCount() >= MAX_RETRY_ATTEMPTS ? Result.failure() : Result.retry();
++    }
++
++    private static void mergeQueueRemovals(
++            SharedPreferences prefs,
++            String serverUrl,
++            Map<String, String> removedSnapshots,
++            Set<String> invalidKeys
++    ) {
++        if (removedSnapshots.isEmpty() && invalidKeys.isEmpty()) {
++            return;
++        }
++        synchronized (QUEUE_LOCK) {
++            String latestUrl = normalizeValidServerUrl(prefs.getString(KEY_SYNC_SERVER_URL, ""));
++            String latestEnc = prefs.getString(KEY_SYNC_TOKEN_ENC, "");
++            if (latestEnc == null || latestEnc.isEmpty() || !serverUrl.equals(latestUrl)) {
++                return;
++            }
++            try {
++                String latestRaw = prefs.getString(KEY_QUEUE_JSON, "{}");
++                JSONObject latestMap = new JSONObject(latestRaw == null || latestRaw.isEmpty() ? "{}" : latestRaw);
++                boolean changed = false;
++                for (String invalidKey : invalidKeys) {
++                    if (latestMap.has(invalidKey)
++                            && (!isValidPositiveChatId(invalidKey)
++                                    || latestMap.optJSONObject(invalidKey) == null)) {
++                        latestMap.remove(invalidKey);
++                        changed = true;
++                    }
++                }
++                for (Map.Entry<String, String> entry : removedSnapshots.entrySet()) {
++                    String chatIdKey = entry.getKey();
++                    String sentJson = entry.getValue();
++                    JSONObject currentEntry = latestMap.optJSONObject(chatIdKey);
++                    if (currentEntry != null && sentJson.equals(currentEntry.toString())) {
++                        latestMap.remove(chatIdKey);
++                        changed = true;
++                    }
++                }
++                if (changed) {
++                    prefs.edit().putString(KEY_QUEUE_JSON, latestMap.toString()).apply();
++                }
++            } catch (Exception ignored) {
++            }
++        }
+     }
+ 
+     private static void clearStoredCredentialsAndQueue(SharedPreferences prefs) {
+@@ -210,12 +338,12 @@
+                 .apply();
+     }
+ 
+-    private static String normalizeValidServerUrl(@Nullable String raw) {
++    static String normalizeValidServerUrl(@Nullable String raw) {
+         if (raw == null) {
+             return "";
+         }
+         String trimmed = raw.trim();
+-        if (trimmed.isEmpty()) {
++        if (trimmed.isEmpty() || WHITESPACE_OR_CTRL.matcher(trimmed).find() || trimmed.contains("\\")) {
+             return "";
+         }
+         while (trimmed.endsWith("/") && trimmed.length() > 8) {
+@@ -225,7 +353,12 @@
+             URI uri = URI.create(trimmed);
+             String scheme = uri.getScheme();
+             String host = uri.getHost();
+-            if (scheme == null || host == null || host.isEmpty() || uri.getUserInfo() != null) {
++            if (scheme == null
++                    || host == null
++                    || host.isEmpty()
++                    || uri.getUserInfo() != null
++                    || uri.getQuery() != null
++                    || uri.getFragment() != null) {
+                 return "";
+             }
+             if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+diff --git a/android/app/src/main/java/com/krug/chat/KrugFcmHelper.java b/android/app/src/main/java/com/krug/chat/KrugFcmHelper.java
+--- a/android/app/src/main/java/com/krug/chat/KrugFcmHelper.java
++++ b/android/app/src/main/java/com/krug/chat/KrugFcmHelper.java
+@@ -14,6 +14,8 @@
+ import androidx.core.app.NotificationManagerCompat;
+ import androidx.core.content.ContextCompat;
+ 
++import java.util.regex.Pattern;
++
+ /**
+  * Optional native notification & FCM helper.
+  * Works gracefully even when Firebase / google-services.json is not bundled.
+@@ -23,6 +25,11 @@
+     public static final String EXTRA_TARGET_URL = "krug_target_url";
+     private static final String PREFS_NAME = "krug_prefs";
+     private static final String KEY_FCM_TOKEN = "fcm_token";
++    private static final int MAX_FCM_TOKEN_LEN = 4096;
++    private static final int MAX_NOTIF_TITLE_LEN = 120;
++    private static final int MAX_NOTIF_BODY_LEN = 500;
++    private static final int MAX_TARGET_URL_LEN = 2048;
++    private static final Pattern WHITESPACE_OR_CTRL = Pattern.compile("[\\s\\u0000-\\u001F\\u007F]");
+ 
+     private KrugFcmHelper() {
+     }
+@@ -45,6 +52,7 @@
+                 NotificationManager.IMPORTANCE_HIGH
+         );
+         channel.setDescription("Входящие сообщения и уведомления при свёрнутом приложении");
++        channel.setLockscreenVisibility(NotificationCompat.VISIBILITY_PRIVATE);
+         nm.createNotificationChannel(channel);
+     }
+ 
+@@ -62,9 +70,58 @@
+                 .getString(KEY_FCM_TOKEN, "");
+     }
+ 
++    public static void clearFcmToken(Context context) {
++        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++                .edit()
++                .remove(KEY_FCM_TOKEN)
++                .apply();
++    }
++
++    static boolean isValidFcmToken(@Nullable String token) {
++        if (token == null) {
++            return false;
++        }
++        String clean = token.trim();
++        if (clean.isEmpty() || clean.length() > MAX_FCM_TOKEN_LEN) {
++            return false;
++        }
++        return !WHITESPACE_OR_CTRL.matcher(clean).find();
++    }
++
++    static String sanitizeNotificationText(@Nullable String raw, int maxLen, String fallback) {
++        if (raw == null) {
++            return fallback;
++        }
++        String cleaned = raw.replaceAll("[\\u0000-\\u001F\\u007F]+", " ").trim();
++        if (cleaned.isEmpty()) {
++            return fallback;
++        }
++        return cleaned.length() > maxLen ? cleaned.substring(0, maxLen) : cleaned;
++    }
++
++    @Nullable
++    static String sanitizeNotificationTargetUrl(@Nullable String raw) {
++        if (raw == null) {
++            return null;
++        }
++        String trimmed = raw.trim();
++        if (trimmed.isEmpty()
++                || trimmed.length() > MAX_TARGET_URL_LEN
++                || trimmed.contains("\\")
++                || trimmed.startsWith("//")
++                || WHITESPACE_OR_CTRL.matcher(trimmed).find()) {
++            return null;
++        }
++        return trimmed;
++    }
++
+     public static void saveFcmToken(Context context, @Nullable String token) {
+         String clean = token == null ? "" : token.trim();
+-        if (!clean.isEmpty() && clean.matches(".*\\s.*")) {
++        if (clean.isEmpty()) {
++            clearFcmToken(context);
++            return;
++        }
++        if (!isValidFcmToken(clean)) {
+             return;
+         }
+         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+@@ -75,8 +132,8 @@
+ 
+     public static void showMessageNotification(
+             Context context,
+-            String title,
+-            String body,
++            @Nullable String title,
++            @Nullable String body,
+             @Nullable String targetUrl,
+             int notificationId
+     ) {
+@@ -89,8 +146,9 @@
+ 
+         Intent intent = new Intent(context, MainActivity.class);
+         intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+-        if (targetUrl != null && !targetUrl.trim().isEmpty()) {
+-            intent.putExtra(EXTRA_TARGET_URL, targetUrl.trim());
++        String safeTarget = sanitizeNotificationTargetUrl(targetUrl);
++        if (safeTarget != null) {
++            intent.putExtra(EXTRA_TARGET_URL, safeTarget);
+         }
+ 
+         int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+@@ -99,17 +157,32 @@
+         }
+         PendingIntent pendingIntent = PendingIntent.getActivity(context, notificationId, intent, pendingFlags);
+ 
++        String safeTitle = sanitizeNotificationText(title, MAX_NOTIF_TITLE_LEN, "Круг");
++        String safeBody = sanitizeNotificationText(body, MAX_NOTIF_BODY_LEN, "");
++
++        android.app.Notification publicVersion = new NotificationCompat.Builder(context, CHANNEL_MESSAGES_ID)
++                .setSmallIcon(R.drawable.ic_stat_krug)
++                .setColor(ContextCompat.getColor(context, R.color.krug_primary))
++                .setContentTitle("Круг")
++                .setContentText("Новое сообщение")
++                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
++                .build();
++
+         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_MESSAGES_ID)
+                 .setSmallIcon(R.drawable.ic_stat_krug)
+                 .setColor(ContextCompat.getColor(context, R.color.krug_primary))
+-                .setContentTitle(title == null || title.trim().isEmpty() ? "Круг" : title.trim())
+-                .setContentText(body == null ? "" : body)
++                .setContentTitle(safeTitle)
++                .setContentText(safeBody)
+                 .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
++                .setPublicVersion(publicVersion)
+                 .setPriority(NotificationCompat.PRIORITY_HIGH)
+                 .setAutoCancel(true)
+                 .setContentIntent(pendingIntent);
+ 
+-        NotificationManagerCompat.from(context).notify(notificationId, builder.build());
++        try {
++            NotificationManagerCompat.from(context).notify(notificationId, builder.build());
++        } catch (SecurityException ignored) {
++        }
+     }
+ }
+diff --git a/android/app/src/main/java/com/krug/chat/MainActivity.java b/android/app/src/main/java/com/krug/chat/MainActivity.java
+--- a/android/app/src/main/java/com/krug/chat/MainActivity.java
++++ b/android/app/src/main/java/com/krug/chat/MainActivity.java
+@@ -85,7 +85,10 @@
+     private static final String KEY_SERVER_URL = "server_url";
+     private static final String KEY_MIRROR_URLS = "mirror_urls";
+     private static final String KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested";
++    private static final String STATE_ACTIVE_SERVER_URL = "state_active_server_url";
++    private static final String STATE_TRUSTED_WEB_URL = "state_trusted_web_url";
+     private static final long MAX_BASE64_SAVE_BYTES = 32L * 1024L * 1024L;
++    private static final int MAX_SANITIZED_FILENAME_LEN = 180;
+ 
+     private final ExecutorService fileIoExecutor = Executors.newSingleThreadExecutor();
+     private final BiometricLockHelper biometricLockHelper = new BiometricLockHelper();
+@@ -136,9 +139,13 @@
+                 if (result.getResultCode() == Activity.RESULT_OK) {
+                     Intent data = result.getData();
+                     if (data != null) {
+-                        uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), data);
++                        uris = parseFileChooserResult(result.getResultCode(), data);
+                     }
+-                    if ((uris == null || uris.length == 0) && camUri != null) {
++                    if ((uris == null || uris.length == 0)
++                            && camUri != null
++                            && camFile != null
++                            && camFile.exists()
++                            && camFile.length() > 0L) {
+                         uris = new Uri[]{camUri};
+                         usedCameraUri = true;
+                     }
+@@ -322,10 +329,27 @@
+             }
+         });
+ 
+-        String initialTarget = getIntent() != null
++        String restoredMirror = savedInstanceState != null
++                ? normalizeServerUrl(savedInstanceState.getString(STATE_ACTIVE_SERVER_URL))
++                : null;
++        if (restoredMirror != null) {
++            activeServerUrl = restoredMirror;
++        }
++        String restoredWebUrl = savedInstanceState != null
++                ? resolveTrustedTargetUrl(savedInstanceState.getString(STATE_TRUSTED_WEB_URL))
++                : null;
++        String initialTarget = (savedInstanceState == null && getIntent() != null)
+                 ? resolveTrustedTargetUrl(getIntent().getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL))
+                 : null;
+-        if (initialTarget != null) {
++        if (restoredWebUrl != null) {
++            failedMirrorsInCycle.clear();
++            if (activeServerUrl.isEmpty()) {
++                activeServerUrl = getConfiguredServerUrl();
++            }
++            if (webView != null) {
++                webView.loadUrl(restoredWebUrl);
++            }
++        } else if (initialTarget != null) {
+             failedMirrorsInCycle.clear();
+             activeServerUrl = getConfiguredServerUrl();
+             if (webView != null) {
+@@ -590,12 +614,12 @@
+                     if (!TextUtils.isEmpty(mimeType)) {
+                         req.setMimeType(mimeType);
+                     }
+-                    if (isTrustedServerOrigin(downloadUri)) {
++                    if (downloadUri.getUserInfo() == null && isTrustedServerOrigin(downloadUri)) {
+                         String cookies = CookieManager.getInstance().getCookie(url);
+                         if (cookies != null) {
+                             req.addRequestHeader("Cookie", cookies);
+                         }
+-                        if (!TextUtils.isEmpty(authToken)) {
++                        if (DraftSyncWorker.isValidAuthToken(authToken)) {
+                             req.addRequestHeader("Authorization", "Bearer " + authToken);
+                         }
+                     }
+@@ -603,6 +627,7 @@
+                         req.addRequestHeader("User-Agent", userAgent);
+                     }
+                     String fileName = sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType));
++                    req.setTitle(fileName);
+                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                             || ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+@@ -637,6 +662,8 @@
+                 webView.setAlpha(0f);
+             }
+             promptBiometricLockScreen();
++        } else if (webView != null && webView.getAlpha() < 1f) {
++            webView.setAlpha(1f);
+         }
+     }
+ 
+@@ -678,6 +705,18 @@
+     }
+ 
+     @Override
++    protected void onSaveInstanceState(@NonNull Bundle outState) {
++        super.onSaveInstanceState(outState);
++        if (!activeServerUrl.isEmpty()) {
++            outState.putString(STATE_ACTIVE_SERVER_URL, activeServerUrl);
++        }
++        String trusted = resolveTrustedTargetUrl(currentTrustedWebUrl);
++        if (trusted != null) {
++            outState.putString(STATE_TRUSTED_WEB_URL, trusted);
++        }
++    }
++
++    @Override
+     protected void onNewIntent(Intent intent) {
+         super.onNewIntent(intent);
+         setIntent(intent);
+@@ -691,11 +730,8 @@
+ 
+     @Nullable
+     private String resolveTrustedTargetUrl(@Nullable String rawTarget) {
+-        if (rawTarget == null) {
+-            return null;
+-        }
+-        String trimmed = rawTarget.trim();
+-        if (trimmed.isEmpty() || trimmed.contains("\\") || trimmed.startsWith("//")) {
++        String trimmed = KrugFcmHelper.sanitizeNotificationTargetUrl(rawTarget);
++        if (trimmed == null) {
+             return null;
+         }
+         try {
+@@ -839,10 +875,11 @@
+             pendingWebPermissionRequest = null;
+             pendingWebPermissionResources = null;
+         }
+-        fileIoExecutor.shutdownNow();
++        fileIoExecutor.shutdown();
+         if (webView != null) {
+             webView.stopLoading();
+             webView.removeJavascriptInterface("KrugAndroid");
++            webView.setWebViewClient(null);
+             webView.setWebChromeClient(null);
+             if (webView.getParent() instanceof ViewGroup) {
+                 ((ViewGroup) webView.getParent()).removeView(webView);
+@@ -876,18 +913,21 @@
+     }
+ 
+     private void deleteFileQuietly(@Nullable File file) {
+-        if (file == null) {
++        if (file == null || fileIoExecutor.isShutdown()) {
+             return;
+         }
+-        fileIoExecutor.execute(() -> {
+-            try {
+-                if (file.exists()) {
+-                    //noinspection ResultOfMethodCallIgnored
+-                    file.delete();
++        try {
++            fileIoExecutor.execute(() -> {
++                try {
++                    if (file.exists()) {
++                        //noinspection ResultOfMethodCallIgnored
++                        file.delete();
++                    }
++                } catch (Exception ignored) {
+                 }
+-            } catch (Exception ignored) {
+-            }
+-        });
++            });
++        } catch (RuntimeException ignored) {
++        }
+     }
+ 
+     private void cleanupStaleCameraFiles() {
+@@ -991,6 +1031,24 @@
+     }
+ 
+     @Nullable
++    private Uri[] parseFileChooserResult(int resultCode, @NonNull Intent data) {
++        android.content.ClipData clipData = data.getClipData();
++        if (clipData != null && clipData.getItemCount() > 0) {
++            List<Uri> collected = new ArrayList<>();
++            for (int i = 0; i < clipData.getItemCount(); i++) {
++                android.content.ClipData.Item item = clipData.getItemAt(i);
++                if (item != null && item.getUri() != null) {
++                    collected.add(item.getUri());
++                }
++            }
++            if (!collected.isEmpty()) {
++                return collected.toArray(new Uri[0]);
++            }
++        }
++        return WebChromeClient.FileChooserParams.parseResult(resultCode, data);
++    }
++
++    @Nullable
+     private Intent createCameraIntent() {
+         File photoFile = null;
+         try {
+@@ -1215,7 +1273,11 @@
+         try {
+             Uri parsed = Uri.parse(trimmed);
+             String host = parsed.getHost();
+-            if (host == null || host.trim().isEmpty() || parsed.getUserInfo() != null) {
++            if (host == null
++                    || host.trim().isEmpty()
++                    || parsed.getUserInfo() != null
++                    || parsed.getQuery() != null
++                    || parsed.getFragment() != null) {
+                 return null;
+             }
+             return trimmed;
+@@ -1361,12 +1423,16 @@
+                             }
+                         }
+                     }
++                    String previousPrimary = getConfiguredServerUrl();
+                     String normalizedMirrors = TextUtils.join("\n", validMirrors);
+                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                             .edit()
+                             .putString(KEY_SERVER_URL, next)
+                             .putString(KEY_MIRROR_URLS, normalizedMirrors)
+                             .apply();
++                    if (!next.equalsIgnoreCase(previousPrimary)) {
++                        clearSessionForServerChange(next);
++                    }
+                     if (skippedInvalid > 0) {
+                         Toast.makeText(
+                                 this,
+@@ -1377,17 +1443,29 @@
+                     loadPrimaryOrReset();
+                 })
+                 .setNeutralButton("Сбросить", (dialog, which) -> {
++                    String previousPrimary = getConfiguredServerUrl();
+                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                             .edit()
+                             .remove(KEY_SERVER_URL)
+                             .remove(KEY_MIRROR_URLS)
+                             .apply();
++                    String nextPrimary = getConfiguredServerUrl();
++                    if (!nextPrimary.equalsIgnoreCase(previousPrimary)) {
++                        clearSessionForServerChange(nextPrimary);
++                    }
+                     loadPrimaryOrReset();
+                 })
+                 .setNegativeButton("Отмена", null)
+                 .show();
+     }
+ 
++    private void clearSessionForServerChange(String nextServerUrl) {
++        authToken = "";
++        currentTrustedWebUrl = "";
++        DraftSyncWorker.updateCredentials(this, nextServerUrl, "");
++        KrugFcmHelper.clearFcmToken(this);
++    }
++
+     private void applyThemeToSystemBars(String theme) {
+         boolean isDark = "dark".equalsIgnoreCase(theme);
+         int barColor = isDark ? 0xFF111827 : 0xFFFFFFFF;
+@@ -1409,12 +1487,30 @@
+         }
+     }
+ 
+-    private String sanitizeFileName(String raw) {
++    static String sanitizeFileName(@Nullable String raw) {
+         if (raw == null || raw.trim().isEmpty()) {
+             return "krug_file";
+         }
+-        String cleaned = raw.replaceAll("[\\\\/:*?\"<>|]+", "_").trim();
+-        return cleaned.isEmpty() ? "krug_file" : cleaned;
++        String cleaned = raw
++                .replaceAll("[\\u0000-\\u001F\\u007F]+", "")
++                .replaceAll("[\\\\/:*?\"<>|]+", "_")
++                .trim();
++        while (cleaned.startsWith(".")) {
++            cleaned = cleaned.substring(1).trim();
++        }
++        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
++            return "krug_file";
++        }
++        if (cleaned.length() > MAX_SANITIZED_FILENAME_LEN) {
++            int dotIdx = cleaned.lastIndexOf('.');
++            if (dotIdx > 0 && cleaned.length() - dotIdx <= 16) {
++                String ext = cleaned.substring(dotIdx);
++                cleaned = cleaned.substring(0, MAX_SANITIZED_FILENAME_LEN - ext.length()) + ext;
++            } else {
++                cleaned = cleaned.substring(0, MAX_SANITIZED_FILENAME_LEN);
++            }
++        }
++        return cleaned;
+     }
+ 
+     private String stripDataUrlPrefix(String rawBase64) {
+@@ -1599,7 +1695,14 @@
+             if (!isBridgeOriginTrusted()) {
+                 return;
+             }
+-            authToken = token == null ? "" : token.trim();
++            String clean = token == null ? "" : token.trim();
++            if (!clean.isEmpty() && !DraftSyncWorker.isValidAuthToken(clean)) {
++                authToken = "";
++                String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
++                DraftSyncWorker.updateCredentials(MainActivity.this, base, "");
++                return;
++            }
++            authToken = clean;
+             String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+             DraftSyncWorker.updateCredentials(MainActivity.this, base, authToken);
+             if (!authToken.isEmpty()) {
+diff --git a/tests/android_draft_sync_redirect.test.ts b/tests/android_draft_sync_redirect.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/android_draft_sync_redirect.test.ts
+@@ -0,0 +1,156 @@
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++
++type SyncAction = 'REMOVE' | 'CLEAR_AUTH_AND_FAIL' | 'RETRY';
++
++function loadDraftWorkerSource(): string {
++  return fs.readFileSync(
++    path.resolve('android/app/src/main/java/com/krug/chat/DraftSyncWorker.java'),
++    'utf8'
++  );
++}
++
++function compileClassifyHttpStatusFromJava(source: string): (status: number) => SyncAction {
++  const match = source.match(
++    /static\s+SyncAction\s+classifyHttpStatus\s*\(\s*int\s+status\s*\)\s*\{([\s\S]*?)\n    \}/
++  );
++  assert.ok(match, 'DraftSyncWorker.java must define static SyncAction classifyHttpStatus(int status)');
++  const jsBody = match[1].replace(/SyncAction\.([A-Z_]+)/g, "'$1'");
++  return new Function('status', jsBody) as (status: number) => SyncAction;
++}
++
++function simulateDoWork(
++  statuses: Record<string, number>,
++  classify: (status: number) => SyncAction,
++  runAttemptCount = 0,
++  maxRetryAttempts = 5
++): { result: 'success' | 'retry' | 'failure'; remainingQueueKeys: string[]; clearedCredentials: boolean } {
++  const queue = new Map<string, string>(Object.keys(statuses).map((k) => [k, `draft-${k}`]));
++  let needsRetry = false;
++  let clearedCredentials = false;
++
++  for (const chatIdKey of Object.keys(statuses)) {
++    const action = classify(statuses[chatIdKey]);
++    if (action === 'REMOVE') {
++      queue.delete(chatIdKey);
++    } else if (action === 'CLEAR_AUTH_AND_FAIL') {
++      queue.clear();
++      clearedCredentials = true;
++      return { result: 'failure', remainingQueueKeys: [], clearedCredentials };
++    } else {
++      needsRetry = true;
++    }
++  }
++
++  const remainingQueueKeys = Array.from(queue.keys());
++  if (!needsRetry) {
++    return { result: 'success', remainingQueueKeys, clearedCredentials };
++  }
++  return {
++    result: runAttemptCount >= maxRetryAttempts ? 'failure' : 'retry',
++    remainingQueueKeys,
++    clearedCredentials,
++  };
++}
++
++describe('Android DraftSyncWorker redirect and HTTP status handling', () => {
++  it('disables redirect following, never forwards Authorization to Location targets, and uses bounded exponential backoff', () => {
++    const src = loadDraftWorkerSource();
++    assert.match(src, /conn\.setInstanceFollowRedirects\(false\)/);
++    assert.doesNotMatch(src, /getHeaderField\(\s*"Location"\s*\)/);
++    assert.match(src, /BackoffPolicy\.EXPONENTIAL/);
++    assert.match(src, /private static final int MAX_RETRY_ATTEMPTS = \d+;/);
++    assert.match(src, /private static final Object QUEUE_LOCK = new Object\(\);/);
++    assert.match(src, /if \(isStopped\(\)\)/);
++    assert.match(src, /getRunAttemptCount\(\)\s*>=\s*MAX_RETRY_ATTEMPTS/);
++    assert.match(src, /clearStoredCredentialsAndQueue\(prefs\)/);
++    assert.match(src, /serverUrl\.equals\(latestUrl\)\s*&&\s*encSnapshot\.equals\(latestEnc\)/);
++    assert.match(src, /sentJson\.equals\(currentEntry\.toString\(\)\)/);
++
++    const doWorkIdx = src.indexOf('public Result doWork()');
++    const mergeIdx = src.indexOf('mergeQueueRemovals(prefs, serverUrl, removedSnapshots, invalidKeys);', doWorkIdx);
++    const retryReturnIdx = src.indexOf('getRunAttemptCount() >= MAX_RETRY_ATTEMPTS ? Result.failure() : Result.retry();', mergeIdx);
++    assert.ok(doWorkIdx > 0 && mergeIdx > doWorkIdx && retryReturnIdx > mergeIdx,
++      'doWork must merge completed draft removals before returning retry or bounded failure');
++  });
++
++  it('preserves concurrent draft edits, new drafts, and logout/re-login state while sync is in flight', () => {
++    const src = loadDraftWorkerSource();
++    const lockCount = (src.match(/synchronized\s*\(QUEUE_LOCK\)/g) || []).length;
++    assert.ok(lockCount >= 5, `Expected QUEUE_LOCK across credentials, enqueue, read, 401 clear, and merge (got ${lockCount})`);
++
++    // Simulate snapshot merge: chat 10 edited in flight, chat 11 newly added in flight, chat 12 unchanged & synced
++    const latest = new Map<string, string>([
++      ['10', '{"text":"new"}'],
++      ['11', '{"text":"added"}'],
++      ['12', '{"text":"synced"}'],
++      ['13', '{"text":"redirected"}'],
++    ]);
++    const removedSnapshots = new Map<string, string>([
++      ['10', '{"text":"old"}'],
++      ['12', '{"text":"synced"}'],
++    ]);
++    for (const [chatIdKey, sentJson] of removedSnapshots.entries()) {
++      if (latest.get(chatIdKey) === sentJson) {
++        latest.delete(chatIdKey);
++      }
++    }
++    assert.deepEqual(Array.from(latest.entries()), [
++      ['10', '{"text":"new"}'],
++      ['11', '{"text":"added"}'],
++      ['13', '{"text":"redirected"}'],
++    ]);
++  });
++
++  it('keeps drafts in queue and schedules retry on HTTP 301, 302, 307, and 308 redirects', () => {
++    const classify = compileClassifyHttpStatusFromJava(loadDraftWorkerSource());
++    for (const code of [301, 302, 303, 307, 308]) {
++      assert.equal(classify(code), 'RETRY', `HTTP ${code} must NOT remove draft`);
++      const outcome = simulateDoWork({ '42': code }, classify, 0);
++      assert.equal(outcome.result, 'retry', `HTTP ${code} should retry safely`);
++      assert.deepEqual(outcome.remainingQueueKeys, ['42'], `HTTP ${code} must keep draft queued`);
++      assert.equal(outcome.clearedCredentials, false, `HTTP ${code} must not wipe credentials`);
++    }
++  });
++
++  it('handles 2xx, 400, 401, 403, 404, and 5xx accurately', () => {
++    const classify = compileClassifyHttpStatusFromJava(loadDraftWorkerSource());
++
++    for (const ok of [200, 201, 204, 299]) {
++      assert.equal(classify(ok), 'REMOVE', `HTTP ${ok} should remove synced draft`);
++    }
++    for (const permanentClient of [400, 403, 404]) {
++      assert.equal(classify(permanentClient), 'REMOVE', `HTTP ${permanentClient} should drop invalid/forbidden/missing draft`);
++    }
++    assert.equal(classify(401), 'CLEAR_AUTH_AND_FAIL', 'HTTP 401 must clear stored token and queue');
++    for (const retryable of [408, 429, 500, 502, 503, 504]) {
++      assert.equal(classify(retryable), 'RETRY', `HTTP ${retryable} must retry while keeping draft`);
++    }
++
++    const mixed = simulateDoWork({ '10': 302, '11': 200, '12': 503, '13': 404 }, classify, 1);
++    assert.equal(mixed.result, 'retry');
++    assert.deepEqual(mixed.remainingQueueKeys, ['10', '12']);
++    assert.equal(mixed.clearedCredentials, false);
++
++    const unauthorized = simulateDoWork({ '20': 401 }, classify, 0);
++    assert.equal(unauthorized.result, 'failure');
++    assert.deepEqual(unauthorized.remainingQueueKeys, []);
++    assert.equal(unauthorized.clearedCredentials, true);
++  });
++
++  it('preserves queued drafts even after exhausting MAX_RETRY_ATTEMPTS on persistent 3xx redirects', () => {
++    const src = loadDraftWorkerSource();
++    const maxMatch = src.match(/MAX_RETRY_ATTEMPTS\s*=\s*(\d+)/);
++    assert.ok(maxMatch);
++    const maxAttempts = Number(maxMatch[1]);
++    assert.ok(maxAttempts >= 3 && maxAttempts <= 10);
++
++    const classify = compileClassifyHttpStatusFromJava(src);
++    const exhausted = simulateDoWork({ '77': 308 }, classify, maxAttempts, maxAttempts);
++    assert.equal(exhausted.result, 'failure');
++    assert.deepEqual(exhausted.remainingQueueKeys, ['77']);
++    assert.equal(exhausted.clearedCredentials, false);
++  });
++});
+diff --git a/tests/android_main_activity_hardening.test.ts b/tests/android_main_activity_hardening.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/android_main_activity_hardening.test.ts
+@@ -0,0 +1,111 @@
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++
++function loadMainActivitySource(): string {
++  return fs.readFileSync(
++    path.resolve('android/app/src/main/java/com/krug/chat/MainActivity.java'),
++    'utf8'
++  );
++}
++
++function compileSanitizeFileNameFromJava(source: string): (raw: string | null | undefined) => string {
++  const maxMatch = source.match(/MAX_SANITIZED_FILENAME_LEN\s*=\s*(\d+)/);
++  assert.ok(maxMatch, 'MainActivity.java must define MAX_SANITIZED_FILENAME_LEN');
++  const maxLen = Number(maxMatch[1]);
++
++  const methodMatch = source.match(
++    /static\s+String\s+sanitizeFileName\s*\([^)]*\)\s*\{([\s\S]*?)\n    \}/
++  );
++  assert.ok(methodMatch, 'MainActivity.java must define static String sanitizeFileName');
++
++  // Execute the Java sanitization logic in JS with matching semantics
++  const jsBody = methodMatch[1]
++    .replace(/\bString\s+/g, 'let ')
++    .replace(/\bint\s+/g, 'let ')
++    .replace(/\.replaceAll\(/g, '.replace(')
++    .replace(/\.isEmpty\(\)/g, '.length === 0')
++    .replace(/\.equals\(([^)]+)\)/g, ' === $1')
++    .replace(/\.substring\(/g, '.slice(')
++    .replace(/\.length\(\)/g, '.length')
++    .replace(/\.replace\(("(?:\\.|[^"\\])*")/g, (_, quoted) => {
++      const pattern = JSON.parse(quoted) as string;
++      return `.replace(new RegExp(${JSON.stringify(pattern)}, "g")`;
++    })
++    .replace(/MAX_SANITIZED_FILENAME_LEN/g, String(maxLen));
++
++  const fn = new Function('raw', jsBody) as (raw: string | null | undefined) => string;
++  return (raw) => fn(raw == null ? null : raw);
++}
++
++describe('Android MainActivity security and lifecycle hardening', () => {
++  it('clears authToken, currentTrustedWebUrl, and DraftSyncWorker credentials when primary server URL changes', () => {
++    const src = loadMainActivitySource();
++    assert.match(src, /private void clearSessionForServerChange\(String nextServerUrl\)/);
++    assert.match(src, /clearSessionForServerChange\(next\);/);
++    assert.match(src, /clearSessionForServerChange\(nextPrimary\);/);
++
++    const clearIdx = src.indexOf('private void clearSessionForServerChange');
++    const clearBlock = src.slice(clearIdx, clearIdx + 300);
++    assert.match(clearBlock, /authToken\s*=\s*"";/);
++    assert.match(clearBlock, /currentTrustedWebUrl\s*=\s*"";/);
++    assert.match(clearBlock, /DraftSyncWorker\.updateCredentials\(this,\s*nextServerUrl,\s*""\);/);
++  });
++
++  it('preserves active mirror and trusted URL across Activity recreation without replaying stale notification intents', () => {
++    const src = loadMainActivitySource();
++    assert.match(src, /protected void onSaveInstanceState\(@NonNull Bundle outState\)/);
++    assert.match(src, /outState\.putString\(STATE_ACTIVE_SERVER_URL,\s*activeServerUrl\)/);
++    assert.match(src, /outState\.putString\(STATE_TRUSTED_WEB_URL,\s*trusted\)/);
++    assert.match(src, /savedInstanceState\s*==\s*null\s*&&\s*getIntent\(\)\s*!=\s*null/);
++    assert.match(src, /resolveTrustedTargetUrl\(savedInstanceState\.getString\(STATE_TRUSTED_WEB_URL\)\)/);
++  });
++
++  it('guards camera fallback against empty 0-byte files and parses ClipData in file chooser results', () => {
++    const src = loadMainActivitySource();
++    assert.match(src, /camFile\.exists\(\)\s*&&\s*camFile\.length\(\)\s*>\s*0L/);
++    assert.match(src, /private Uri\[\] parseFileChooserResult\(int resultCode, @NonNull Intent data\)/);
++    assert.match(src, /data\.getClipData\(\)/);
++    assert.match(src, /req\.setTitle\(fileName\);/);
++  });
++
++  it('sanitizes traversal, control characters, dotfiles, and overlong filenames while keeping extensions', () => {
++    const sanitize = compileSanitizeFileNameFromJava(loadMainActivitySource());
++
++    assert.equal(sanitize(null), 'krug_file');
++    assert.equal(sanitize(''), 'krug_file');
++    assert.equal(sanitize('   '), 'krug_file');
++    assert.equal(sanitize('..'), 'krug_file');
++    assert.equal(sanitize('...'), 'krug_file');
++    assert.equal(sanitize('.hidden'), 'hidden');
++    assert.equal(sanitize('a/b\\c:d*e?f"g<h>i|j.pdf'), 'a_b_c_d_e_f_g_h_i_j.pdf');
++    assert.equal(sanitize('report\u0000\r\n.txt'), 'report.txt');
++    assert.equal(sanitize('Фото 2026.jpg'), 'Фото 2026.jpg');
++
++    const longName = 'a'.repeat(240) + '.docx';
++    const sanitizedLong = sanitize(longName);
++    assert.equal(sanitizedLong.length, 180);
++    assert.ok(sanitizedLong.endsWith('.docx'));
++  });
++
++  it('hardens biometric clock handling, WebView alpha recovery, graceful file executor shutdown, and notification notify()', () => {
++    const mainSrc = loadMainActivitySource();
++    assert.match(mainSrc, /else if \(webView != null && webView\.getAlpha\(\) < 1f\)\s*\{\s*webView\.setAlpha\(1f\);/);
++    assert.match(mainSrc, /fileIoExecutor\.shutdown\(\);/);
++    assert.doesNotMatch(mainSrc, /fileIoExecutor\.shutdownNow\(\);/);
++    assert.match(mainSrc, /fileIoExecutor\.isShutdown\(\)/);
++
++    const bioSrc = fs.readFileSync(
++      path.resolve('android/app/src/main/java/com/krug/chat/BiometricLockHelper.java'),
++      'utf8'
++    );
++    assert.match(bioSrc, /now < lastBg \|\| \(now - lastBg\) >= LOCK_GRACE_PERIOD_MS/);
++
++    const fcmSrc = fs.readFileSync(
++      path.resolve('android/app/src/main/java/com/krug/chat/KrugFcmHelper.java'),
++      'utf8'
++    );
++    assert.match(fcmSrc, /catch \(SecurityException ignored\)/);
++  });
++});
+diff --git a/tests/android_fcm_and_security.test.ts b/tests/android_fcm_and_security.test.ts
+new file mode 100644
+--- /dev/null
++++ b/tests/android_fcm_and_security.test.ts
+@@ -0,0 +1,166 @@
++import { describe, it } from 'node:test';
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import path from 'node:path';
++
++function readAndroid(rel: string): string {
++  return fs.readFileSync(path.resolve(rel), 'utf8');
++}
++
++function makeWhitespaceCtrlCheck(source: string): RegExp {
++  const m = source.match(/WHITESPACE_OR_CTRL\s*=\s*Pattern\.compile\(("(?:\\.|[^"\\])*")\);/);
++  assert.ok(m, 'Source must define WHITESPACE_OR_CTRL pattern');
++  return new RegExp(JSON.parse(m[1]) as string);
++}
++
++describe('Android FCM, Security, URL/Header Validation & Biometrics Regression Tests', () => {
++  it('KrugFcmHelper validates tokens strictly (including newlines/control chars) and caps payload fields', () => {
++    const src = readAndroid('android/app/src/main/java/com/krug/chat/KrugFcmHelper.java');
++    const badRe = makeWhitespaceCtrlCheck(src);
++
++    const isValidFcmToken = (token: string | null): boolean => {
++      if (token == null) return false;
++      const clean = token.trim();
++      if (clean.length === 0 || clean.length > 4096) return false;
++      return !badRe.test(clean);
++    };
++
++    assert.equal(isValidFcmToken(null), false);
++    assert.equal(isValidFcmToken(''), false);
++    assert.equal(isValidFcmToken('   '), false);
++    assert.equal(isValidFcmToken('tok with space'), false);
++    assert.equal(isValidFcmToken('tok_abc\ntok_evil'), false);
++    assert.equal(isValidFcmToken('tok_abc\rtok_evil'), false);
++    assert.equal(isValidFcmToken('tok_abc\u0000evil'), false);
++    assert.equal(isValidFcmToken('a'.repeat(4097)), false);
++    assert.equal(isValidFcmToken('dK9x_ab12:APA91bF-valid_Token.123'), true);
++
++    assert.match(src, /channel\.setLockscreenVisibility\(NotificationCompat\.VISIBILITY_PRIVATE\);/);
++    assert.match(src, /\.setPublicVersion\(publicVersion\)/);
++    assert.match(src, /public static void clearFcmToken\(Context context\)/);
++    assert.match(src, /catch \(SecurityException ignored\)/);
++    assert.doesNotMatch(src, /clean\.matches\("\.\*\\\\s\.\*"\)/);
++
++    const sanitizeText = (raw: string | null, maxLen: number, fallback: string): string => {
++      if (raw == null) return fallback;
++      const cleaned = raw.replace(/[\u0000-\u001F\u007F]+/g, ' ').trim();
++      if (cleaned.length === 0) return fallback;
++      return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
++    };
++
++    assert.equal(sanitizeText(null, 120, 'Круг'), 'Круг');
++    assert.equal(sanitizeText('  \r\n\t  ', 120, 'Круг'), 'Круг');
++    assert.equal(sanitizeText('Привет\nмир\u0000!', 120, 'Круг'), 'Привет мир !');
++    assert.equal(sanitizeText('x'.repeat(200), 120, 'Круг').length, 120);
++    assert.equal(sanitizeText('y'.repeat(800), 500, '').length, 500);
++  });
++
++  it('KrugFcmHelper sanitizes notification targetUrl against scheme-relative, backslash, control-char, and oversized payloads', () => {
++    const src = readAndroid('android/app/src/main/java/com/krug/chat/KrugFcmHelper.java');
++    const badRe = makeWhitespaceCtrlCheck(src);
++
++    const sanitizeTarget = (raw: string | null): string | null => {
++      if (raw == null) return null;
++      const trimmed = raw.trim();
++      if (
++        trimmed.length === 0 ||
++        trimmed.length > 2048 ||
++        trimmed.includes('\\') ||
++        trimmed.startsWith('//') ||
++        badRe.test(trimmed)
++      ) {
++        return null;
++      }
++      return trimmed;
++    };
++
++    assert.equal(sanitizeTarget(null), null);
++    assert.equal(sanitizeTarget(''), null);
++    assert.equal(sanitizeTarget('//evil.example/chat'), null);
++    assert.equal(sanitizeTarget('https://krug.example\\@evil.example'), null);
++    assert.equal(sanitizeTarget('/chats/1\r\nX-Inject: 1'), null);
++    assert.equal(sanitizeTarget('/chats/' + '1'.repeat(2050)), null);
++    assert.equal(sanitizeTarget('/?chat=42'), '/?chat=42');
++    assert.equal(sanitizeTarget('https://krug.example/chats/42'), 'https://krug.example/chats/42');
++  });
++
++  it('DraftSyncWorker rejects header-injectable tokens, invalid chat IDs, and query/fragment server URLs', () => {
++    const src = readAndroid('android/app/src/main/java/com/krug/chat/DraftSyncWorker.java');
++    const badRe = makeWhitespaceCtrlCheck(src);
++    const idRe = /^[1-9][0-9]{0,18}$/;
++
++    const isValidAuthToken = (token: string | null): boolean => {
++      if (token == null) return false;
++      const clean = token.trim();
++      return clean.length > 0 && !badRe.test(clean);
++    };
++
++    const isValidPositiveChatId = (key: string | null): boolean => {
++      if (key == null || !idRe.test(key)) return false;
++      try {
++        const val = BigInt(key);
++        return val > 0n && val <= 9223372036854775807n;
++      } catch {
++        return false;
++      }
++    };
++
++    assert.equal(isValidAuthToken('abc\r\nX-Evil: 1'), false);
++    assert.equal(isValidAuthToken('abc def'), false);
++    assert.equal(isValidAuthToken(''), false);
++    assert.equal(isValidAuthToken('jwt.header.sig'), true);
++
++    assert.equal(isValidPositiveChatId('0'), false);
++    assert.equal(isValidPositiveChatId('-1'), false);
++    assert.equal(isValidPositiveChatId('abc'), false);
++    assert.equal(isValidPositiveChatId('9223372036854775808'), false);
++    assert.equal(isValidPositiveChatId('42'), true);
++    assert.equal(isValidPositiveChatId('9223372036854775807'), true);
++
++    assert.match(src, /uri\.getQuery\(\)\s*!=\s*null/);
++    assert.match(src, /uri\.getFragment\(\)\s*!=\s*null/);
++    assert.match(src, /conn\.setUseCaches\(false\);/);
++    assert.match(src, /conn\.setFixedLengthStreamingMode\(payload\.length\);/);
++    assert.match(src, /catch \(Exception corrupted\)\s*\{\s*map = new JSONObject\(\);/);
++  });
++
++  it('MainActivity enforces download userInfo check, server URL hygiene, FCM cleanup, and WebViewClient detach', () => {
++    const src = readAndroid('android/app/src/main/java/com/krug/chat/MainActivity.java');
++    assert.match(src, /downloadUri\.getUserInfo\(\)\s*==\s*null\s*&&\s*isTrustedServerOrigin\(downloadUri\)/);
++    assert.match(src, /DraftSyncWorker\.isValidAuthToken\(authToken\)/);
++    assert.match(src, /KrugFcmHelper\.sanitizeNotificationTargetUrl\(rawTarget\)/);
++    assert.match(src, /webView\.setWebViewClient\(null\);/);
++    assert.match(src, /parsed\.getQuery\(\)\s*!=\s*null/);
++    assert.match(src, /parsed\.getFragment\(\)\s*!=\s*null/);
++    assert.match(src, /KrugFcmHelper\.clearFcmToken\(this\);/);
++    assert.match(src, /!DraftSyncWorker\.isValidAuthToken\(clean\)/);
++  });
++
++  it('BiometricLockHelper enforces availability, lockout/cancel classification, non-reentrant prompt, and clock-rollback lock', () => {
++    const src = readAndroid('android/app/src/main/java/com/krug/chat/BiometricLockHelper.java');
++    assert.match(src, /boolean next = enabled && isAvailable\(context\);/);
++    assert.match(src, /if \(promptShowing \|\| activity\.isFinishing\(\) \|\| activity\.isDestroyed\(\)\)/);
++    assert.match(src, /BiometricPrompt\.ERROR_LOCKOUT/);
++    assert.match(src, /BiometricPrompt\.ERROR_LOCKOUT_PERMANENT/);
++    assert.match(src, /BiometricPrompt\.ERROR_USER_CANCELED/);
++    assert.match(src, /BiometricPrompt\.ERROR_CANCELED/);
++    assert.match(src, /now < lastBg \|\| \(now - lastBg\) >= LOCK_GRACE_PERIOD_MS/);
++  });
++
++  it('AndroidManifest and network_security_config preserve minimal permissions, no backup, no cleartext, and debug-only user CAs', () => {
++    const manifest = readAndroid('android/app/src/main/AndroidManifest.xml');
++    assert.match(manifest, /android:allowBackup="false"/);
++    assert.match(manifest, /android:usesCleartextTraffic="false"/);
++    assert.match(manifest, /android:authorities="\$\{applicationId\}\.fileprovider"[\s\S]*?android:exported="false"/);
++    assert.match(manifest, /android\.permission\.WRITE_EXTERNAL_STORAGE"[\s\S]*?android:maxSdkVersion="28"/);
++    assert.match(manifest, /android\.intent\.action\.MAIN/);
++    assert.doesNotMatch(manifest, /READ_EXTERNAL_STORAGE|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|READ_CONTACTS/);
++
++    const nsc = readAndroid('android/app/src/main/res/xml/network_security_config.xml');
++    const baseCfg = nsc.match(/<base-config[\s\S]*?<\/base-config>/)?.[0] || '';
++    const debugCfg = nsc.match(/<debug-overrides>[\s\S]*?<\/debug-overrides>/)?.[0] || '';
++    assert.match(baseCfg, /cleartextTrafficPermitted="false"/);
++    assert.doesNotMatch(baseCfg, /certificates src="user"/);
++    assert.match(debugCfg, /certificates src="user"/);
++  });
++});

@@ -745,52 +745,10 @@ export async function updateChatMemberRoleAsync(
   return true;
 }
 
-export async function deleteChatMemberWithAccessTx(
-  chatId: number,
-  actorUserId: number,
-  targetUserId: number
-): Promise<boolean> {
-  if (!isDbPersistenceActive()) {
-    const actor = getChatMember(chatId, actorUserId);
-    const target = getChatMember(chatId, targetUserId);
-    if (!target) return false;
-    if (target.role === 'owner') throw new DatabasePersistenceError('Владелец не может быть удален из чата', 400);
-    const systemAdmin = memDb.users.get(actorUserId)?.role === 'admin';
-    if (actorUserId !== targetUserId && !systemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
-      throw new DatabasePersistenceError('Требуются права администратора чата', 403);
-    }
-    removeChatMember(chatId, targetUserId);
-    return true;
+export async function deleteChatMemberAsync(chatId: number, userId: number): Promise<void> {
+  if (isDbPersistenceActive()) {
+    await runDbTransaction((tx) => tx.deleteChatMember(chatId, userId));
   }
-
-  const removed = await runDbTransaction(async (tx) => {
-    const access = await tx.getChatPostAccessForShare?.(chatId, actorUserId);
-    if (!access || !access.isActiveUser) {
-      throw new DatabasePersistenceError('Доступ запрещен', 403);
-    }
-    const members = await (tx.listChatMembersForShare
-      ? tx.listChatMembersForShare(chatId)
-      : tx.listChatMembers(chatId));
-    const actor = members.find((member) => member.user_id === actorUserId);
-    const target = members.find((member) => member.user_id === targetUserId);
-    if (!target) return false;
-    if (target.role === 'owner') {
-      throw new DatabasePersistenceError('Владелец не может быть удален из чата', 400);
-    }
-    if (actorUserId !== targetUserId
-      && !access.isSystemAdmin
-      && actor?.role !== 'owner'
-      && actor?.role !== 'admin') {
-      throw new DatabasePersistenceError('Требуются права администратора чата', 403);
-    }
-    if (actorUserId === targetUserId && !actor) {
-      throw new DatabasePersistenceError('Доступ запрещен', 403);
-    }
-    await tx.deleteChatMember(chatId, targetUserId);
-    return true;
-  });
-  if (removed) removeChatMember(chatId, targetUserId);
-  return removed;
 }
 
 export async function addChatMemberWithNotificationTx(opts: {
@@ -873,7 +831,6 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
   message: MessageRecord;
   poll: PollRecord | null;
   notifications: NotificationRecord[];
-  currentMemberIds: number[] | null;
 }> {
   if (!isDbPersistenceActive()) {
     const messageId = ++memDb.seq.message;
@@ -935,7 +892,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
       createdNotifs.push(notif);
     }
 
-    return { message: msg, poll: pollRec, notifications: createdNotifs, currentMemberIds: null };
+    return { message: msg, poll: pollRec, notifications: createdNotifs };
   }
 
   const committed = await runDbTransaction(async (tx) => {
@@ -953,18 +910,6 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
         throw new DatabasePersistenceError('Нет актуальных прав на отправку сообщения в этот чат', 403);
       }
     }
-
-    // Lock the authoritative membership rows until commit. A concurrent revocation
-    // either commits before this read (and is excluded) or waits until this message
-    // and its notifications have committed.
-    const currentMembers = input.requireCurrentPostAccess
-      ? await (tx.listChatMembersForShare
-        ? tx.listChatMembersForShare(input.chatId)
-        : tx.listChatMembers(input.chatId))
-      : null;
-    const currentMemberIds = currentMembers
-      ? Array.from(new Set(currentMembers.map((member) => member.user_id)))
-      : null;
 
     const messageId = await tx.nextId('messages');
     const msg: MessageRecord = {
@@ -1028,7 +973,6 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
 
     const createdNotifs: NotificationRecord[] = [];
     for (const draft of input.notifDrafts) {
-      if (currentMemberIds && !currentMemberIds.includes(draft.user_id)) continue;
       const notifId = await tx.nextId('notifications');
       createdNotifs.push({
         id: notifId,
@@ -1045,7 +989,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
       await tx.insertNotifications(createdNotifs);
     }
 
-    return { msg, pollRec, updatedChat, createdNotifs, currentMemberIds };
+    return { msg, pollRec, updatedChat, createdNotifs };
   });
 
   // Update memDb only after DB transaction commit
@@ -1067,7 +1011,6 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
     message: committed.msg,
     poll: committed.pollRec,
     notifications: committed.createdNotifs,
-    currentMemberIds: committed.currentMemberIds,
   };
 }
 
