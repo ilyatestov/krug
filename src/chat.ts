@@ -6,8 +6,10 @@ import {
   createChatWithMembersTx,
   DatabasePersistenceError,
   deleteChatAsync,
+  fetchChatAndMembersFromDb,
   hydrateChatsForUserFromDb,
   isDbPersistenceActive,
+  listUserChatIdsFromDb,
   persistChatAsync,
 } from './db/repository.ts';
 import { deleteFileRecordByAvatarPath } from './files.ts';
@@ -172,17 +174,42 @@ chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response
   const q = req.query.q ? String(req.query.q).toLowerCase() : '';
 
   const cacheKey = `chatslist:${makeKey(userId, page, perPage, archived, sort, q)}`;
-  const cached = cacheGet<unknown>(cacheKey);
-  if (cached) {
-    res.json(cached);
-    return;
+  const authoritativeDb = isDbPersistenceActive();
+  if (!authoritativeDb) {
+    const cached = cacheGet<unknown>(cacheKey);
+    if (cached) {
+      res.json(cached);
+      return;
+    }
   }
 
-  if (isDbPersistenceActive()) {
-    await hydrateChatsForUserFromDb(userId);
+  let userChatIds: number[];
+  if (authoritativeDb) {
+    try {
+      const authoritativeIds = await listUserChatIdsFromDb(userId);
+      if (authoritativeIds !== null) {
+        // Do not trust a cached list or cached membership when PostgreSQL is authoritative.
+        // Hydrate only chats the user currently belongs to according to the database.
+        userChatIds = [];
+        for (const chatId of authoritativeIds) {
+          const loaded = await fetchChatAndMembersFromDb(chatId);
+          if (loaded) userChatIds.push(chatId);
+        }
+      } else {
+        // Preserve the custom/standalone backend path.
+        await hydrateChatsForUserFromDb(userId);
+        userChatIds = getUserChatIds(userId);
+      }
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+  } else {
+    userChatIds = getUserChatIds(userId);
   }
-
-  const userChatIds = getUserChatIds(userId);
   const resolvedEntries: ChatListEntry[] = [];
   for (const cid of userChatIds) {
     const c = db.chats.get(cid);
@@ -260,7 +287,7 @@ chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response
   });
 
   const payload = { items: paged, page, per_page: perPage, total };
-  cacheSet(cacheKey, payload, 60);
+  if (!authoritativeDb) cacheSet(cacheKey, payload, 60);
   res.json(payload);
 });
 
