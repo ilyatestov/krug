@@ -280,6 +280,42 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       'a current member mentioned in the message must still receive a notification');
   });
 
+  it('does not remove an owner when the replica has a stale non-owner role', async () => {
+    assert.ok(recipientId > 0);
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, recipientId]
+    );
+
+    const denied = await fetch(`${baseUrl}/chats/${chatId}/members/${recipientId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const deniedBody = await denied.text();
+    assert.equal(denied.status, 400, deniedBody);
+    const protectedOwner = await pool.query(
+      'SELECT role FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [chatId, recipientId]
+    );
+    assert.equal(protectedOwner.rows[0]?.role, 'owner',
+      'the authoritative owner membership must not be deleted based on a stale local role');
+
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, recipientId]
+    );
+    const removed = await fetch(`${baseUrl}/chats/${chatId}/members/${recipientId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(removed.status, 200, await removed.text());
+    const absent = await pool.query(
+      'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [chatId, recipientId]
+    );
+    assert.equal(absent.rowCount, 0, 'a current non-owner member can still be removed');
+  });
+
   it('returns 503 when the authoritative post-access check cannot read current membership', async () => {
     const body = `post-access-db-failure-${randomUUID()}`;
     lockClient = await pool.connect();
