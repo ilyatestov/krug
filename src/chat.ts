@@ -183,7 +183,7 @@ chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response
     }
   }
 
-  let userChatIds: number[];
+  let userChatIds: Set<number>;
   if (authoritativeDb) {
     try {
       const authoritativeIds = await listUserChatIdsFromDb(userId);
@@ -193,7 +193,7 @@ chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response
         const loadedChats = await Promise.all(
           authoritativeIds.map((chatId) => fetchChatAndMembersFromDb(chatId))
         );
-        userChatIds = authoritativeIds.filter((_, index) => Boolean(loadedChats[index]));
+        userChatIds = new Set(authoritativeIds.filter((_, index) => Boolean(loadedChats[index])));
       } else {
         // Preserve the custom/standalone backend path.
         await hydrateChatsForUserFromDb(userId);
