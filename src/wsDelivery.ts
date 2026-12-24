@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 import { invalidateLocalSessionByHash, invalidateLocalUserSessions } from './auth.ts';
 import { getRedisClient } from './cache.ts';
+import { listChatMemberIdsFromDb } from './db/repository.ts';
 import { getChatMembers } from './store.ts';
 import { getCurrentTraceContext, startSpan } from './telemetry.ts';
 import {
@@ -112,12 +113,17 @@ export function sendToUser(userId: number, payload: unknown): void {
   deliverSerializedFrameToUser(userId, serialized, seq, isTyping);
 }
 
-function deliverChatLocal(chatId: number, payload: unknown, excludeUserId = 0): void {
-  const members = getChatMembers(chatId);
-  for (const member of members) {
-    if (member.user_id !== excludeUserId) {
-      sendToUser(member.user_id, payload);
-    }
+async function deliverChatLocal(chatId: number, payload: unknown, excludeUserId = 0): Promise<void> {
+  let memberIds: number[];
+  try {
+    const databaseMemberIds = await listChatMemberIdsFromDb(chatId);
+    memberIds = databaseMemberIds ?? getChatMembers(chatId).map((member) => member.user_id);
+  } catch {
+    // Realtime delivery must fail closed when authoritative membership cannot be checked.
+    return;
+  }
+  for (const userId of memberIds) {
+    if (userId !== excludeUserId) sendToUser(userId, payload);
   }
 }
 
@@ -267,7 +273,7 @@ export function ensureWsPubSubSubscription(): void {
               reason: msg.reason,
             });
           } else if (msg.chatId) {
-            deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
+            void deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
           }
         }
       } catch {
@@ -295,7 +301,7 @@ export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 
       })
     : null;
   try {
-    deliverChatLocal(chatId, payload, excludeUserId);
+    void deliverChatLocal(chatId, payload, excludeUserId);
     const client = getRedisClient();
     if (client) {
       void client
