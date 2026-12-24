@@ -160,9 +160,21 @@ export function attachWebSocket(server: HttpServer): void {
         (typeof data.event === 'string' && data.event.startsWith('call_'));
       const requestedChatId = Number(data.chat_id);
       let authoritativeChatAccess: boolean | null = null;
+      let authoritativeRecipientId: number | undefined;
       if (chatScopedEvent && Number.isInteger(requestedChatId) && requestedChatId > 0) {
         try {
           authoritativeChatAccess = await isChatMemberOrAdminFromDb(requestedChatId, userId);
+          if (data.event === 'call_signal') {
+            const recipientId = Number((data as CallWsInboundPayload).to_user_id);
+            if (Number.isInteger(recipientId) && recipientId > 0) {
+              const recipientAccess = await isChatMemberOrAdminFromDb(requestedChatId, recipientId);
+              if (recipientAccess === false) {
+                ws.send(JSON.stringify({ event: 'error', detail: 'Получатель не является участником этого чата' }));
+                return;
+              }
+              if (recipientAccess === true) authoritativeRecipientId = recipientId;
+            }
+          }
         } catch {
           ws.send(JSON.stringify({ event: 'error', detail: 'Не удалось проверить доступ к чату' }));
           return;
@@ -280,7 +292,8 @@ export function attachWebSocket(server: HttpServer): void {
             }
           },
           { broadcastChat, sendToUser },
-          authoritativeChatAccess === true || data.event === 'call_leave' ? requestedChatId : undefined
+          authoritativeChatAccess === true || data.event === 'call_leave' ? requestedChatId : undefined,
+          authoritativeRecipientId
         )
       ) {
         return;
