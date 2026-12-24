@@ -636,8 +636,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       item.user_id === successor.userId)?.role, 'owner');
     assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
       item.user_id === owner.userId)?.role, 'admin');
-    assert.ok(ownershipTransfer.json.organization.audit?.some?.((entry: any) =>
-      entry.action === 'org_ownership_transferred') ?? true);
+    const transferAudit = await request('GET', `/orgs/${organizationId}/audit`, { token: successor.token });
+    assert.equal(transferAudit.status, 200, JSON.stringify(transferAudit.json));
+    assert.ok(transferAudit.json.entries.some((entry: any) => entry.action === 'org_ownership_transferred'));
 
     assert.equal((await request('DELETE', `/orgs/${organizationId}`, { token: successor.token })).status, 200);
     assert.equal((await request('GET', `/orgs/${organizationId}`, { token: owner.token })).status, 404);
