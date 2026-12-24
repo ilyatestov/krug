@@ -148,6 +148,19 @@ export async function isChatMemberOrAdminFromDb(chatId: number, userId: number):
   }
 }
 
+export async function isChatMemberFromDb(chatId: number, userId: number): Promise<boolean | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ userId: chatMembers.userId })
+      .from(chatMembers)
+      .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, userId)))
+      .limit(1);
+    return rows.length > 0;
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
 export async function listChatMemberIdsFromDb(chatId: number): Promise<number[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
