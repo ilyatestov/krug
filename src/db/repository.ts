@@ -1388,6 +1388,12 @@ export async function fetchChatAndMembersFromDb(
     if (!loaded) return null;
     for (const u of loaded.memberUsers) mergeUserIntoMemDb(u);
     mergeChatIntoMemDb(loaded.chat);
+    const authoritativeMemberIds = new Set(loaded.members.map((member) => member.user_id));
+    for (const cachedMember of getChatMembers(chatId)) {
+      if (!authoritativeMemberIds.has(cachedMember.user_id)) {
+        removeChatMember(chatId, cachedMember.user_id);
+      }
+    }
     for (const m of loaded.members) {
       if (!isChatMember(chatId, m.user_id)) {
         addChatMember(m);
