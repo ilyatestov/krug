@@ -6,6 +6,7 @@ import {
   areAuthoritativePostgresReadsEnabled,
   DatabasePersistenceError,
   ensureSendersLoadedFromDb,
+  findChatByInviteTokenFromDb,
   fetchChatAndMembersFromDb,
   isDbPersistenceActive,
   listUserChatIdsFromDb,
@@ -37,21 +38,43 @@ import {
 export const inviteRouter = Router();
 export const searchRouter = Router();
 
-inviteRouter.get('/:token', requireUser, (req: AuthenticatedRequest, res: Response) => {
+inviteRouter.get('/:token', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const token = String(req.params.token || '').trim();
   if (!isValidInviteTokenSyntax(token)) {
     res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
     return;
   }
-  const chat = findChatByInviteToken(token);
-  if (!chat || chat.kind === 'direct' || chat.is_archived) {
-    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
-    return;
+  let chat;
+  let memberCount: number;
+  let alreadyMember: boolean;
+  try {
+    const authoritativeInvite = await findChatByInviteTokenFromDb(token, req.userId!);
+    if (authoritativeInvite !== undefined) {
+      if (!authoritativeInvite) {
+        res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+        return;
+      }
+      ({ chat, memberCount, alreadyMember } = authoritativeInvite);
+    } else {
+      chat = findChatByInviteToken(token);
+      if (!chat || chat.kind === 'direct' || chat.is_archived) {
+        res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+        return;
+      }
+      memberCount = getChatMembers(chat.id).length;
+      alreadyMember = isChatMember(chat.id, req.userId!);
+    }
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
   }
   res.json({
     chat: sanitizeChatPublic(chat),
-    member_count: getChatMembers(chat.id).length,
-    already_member: isChatMember(chat.id, req.userId!),
+    member_count: memberCount,
+    already_member: alreadyMember,
   });
 });
 
@@ -62,13 +85,34 @@ inviteRouter.post('/:token/join', requireUser, async (req: AuthenticatedRequest,
     res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
     return;
   }
-  const chat = findChatByInviteToken(token);
-  if (!chat || chat.kind === 'direct' || chat.is_archived) {
-    res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
-    return;
+
+  let chat;
+  let already: boolean;
+  try {
+    const authoritativeInvite = await findChatByInviteTokenFromDb(token, userId);
+    if (authoritativeInvite !== undefined) {
+      if (!authoritativeInvite) {
+        res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+        return;
+      }
+      chat = authoritativeInvite.chat;
+      already = authoritativeInvite.alreadyMember;
+    } else {
+      chat = findChatByInviteToken(token);
+      if (!chat || chat.kind === 'direct' || chat.is_archived) {
+        res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
+        return;
+      }
+      already = isChatMember(chat.id, userId);
+    }
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
   }
 
-  const already = isChatMember(chat.id, userId);
   if (!already) {
     const now = nowIso();
     const member: ChatMemberRecord = {
