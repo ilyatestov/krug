@@ -320,11 +320,16 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.ok(visibleSearch.json.messages.some((item: any) => item.body.includes(searchMarker)));
 
     // Keep a live realtime connection and stale local membership cache while PostgreSQL revokes access.
+    assert.equal((await request('POST', `/chats/${chatId}/members`, {
+      token: owner.token, body: { user_id: outsider.userId },
+    })).status, 200);
     const ownerRealtime = await connectRealtime(owner.token);
     const memberRealtime = await connectRealtime(member.token);
+    const otherMemberRealtime = await connectRealtime(outsider.token);
     ownerRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
     await ownerRealtime.waitFor((event) => event.event === 'call_state' && Number(event.chat_id) === chatId);
     await memberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
+    await otherMemberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
 
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
 
@@ -359,7 +364,7 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       token: owner.token, body: { body: realtimeMarker },
     });
     assert.equal(ownerMessage.status, 200, JSON.stringify(ownerMessage.json));
-    await ownerRealtime.waitFor((event) =>
+    await otherMemberRealtime.waitFor((event) =>
       event.event === 'new_message' && JSON.stringify(event).includes(realtimeMarker)
     );
     await new Promise((resolve) => setTimeout(resolve, 250));
