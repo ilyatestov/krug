@@ -271,7 +271,8 @@ export function handleCallWsEvent(
   data: CallWsInboundPayload,
   sendJson: (payload: unknown) => void,
   transport: CallTransport,
-  authorizedChatId?: number
+  authorizedChatId?: number,
+  authorizedRecipientId?: number
 ): boolean {
   const evt = String(data.event || '');
   if (!evt.startsWith('call_')) return false;
@@ -399,7 +400,8 @@ export function handleCallWsEvent(
       sendJson({ event: 'error', detail: 'Некорректный получатель сигнала' });
       return true;
     }
-    if (!room.participants.has(toUserId) || !canAccessChat(chatId, toUserId)) {
+    if (!room.participants.has(toUserId) ||
+        (authorizedRecipientId !== toUserId && !canAccessChat(chatId, toUserId))) {
       sendJson({ event: 'error', detail: 'Получатель не участвует в этом звонке' });
       return true;
     }
