@@ -5,7 +5,9 @@ import {
   addChatMemberWithNotificationTx,
   DatabasePersistenceError,
   deleteChatMemberAsync,
+  fetchChatAndMembersFromDb,
   fetchUserByIdFromDb,
+  isDbPersistenceActive,
   persistChatMemberAsync,
   isChatMemberFromDb,
   updateChatMemberRoleAsync,
@@ -35,6 +37,13 @@ chatMemberRouter.get('/:chat_id/members', requireUser, async (req: Authenticated
   const chatId = Number(req.params.chat_id);
   const viewerId = req.userId!;
   if (!(await ensureChatMemberAsync(chatId, viewerId, res))) return;
+  if (isDbPersistenceActive()) {
+    const refreshed = await fetchChatAndMembersFromDb(chatId);
+    if (!refreshed) {
+      res.status(503).json({ detail: 'Не удалось получить актуальный состав участников чата' });
+      return;
+    }
+  }
   const viewerIsAdmin = isSystemAdmin(viewerId);
   const members = getChatMembers(chatId).map((m) => {
     const u = db.users.get(m.user_id);
