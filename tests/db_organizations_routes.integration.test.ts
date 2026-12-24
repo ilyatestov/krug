@@ -337,7 +337,43 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       Number((event.participant as Record<string, unknown>)?.user_id) === member.userId
     );
 
+    // Demoting a cached chat admin on another replica must take effect on HTTP admin routes.
+    const promoteMember = await request(
+      'PUT',
+      `/chats/${chatId}/members/${member.userId}/role?role=admin`,
+      { token: owner.token }
+    );
+    assert.equal(promoteMember.status, 200, JSON.stringify(promoteMember.json));
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, member.userId]
+    );
+    const revokedAdminMutation = await request('POST', `/chats/${chatId}/invite`, { token: member.token });
+    assert.equal(revokedAdminMutation.status, 403, JSON.stringify(revokedAdminMutation.json));
+
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
+
+    // HTTP chat routes must not trust a stale positive membership cache after revocation.
+    const revokedHttpRead = await request('GET', `/chats/${chatId}/messages`, { token: member.token });
+    assert.equal(revokedHttpRead.status, 403, JSON.stringify(revokedHttpRead.json));
+
+    // A stale local member snapshot must not let a role update recreate a revoked membership.
+    const revokedRoleUpdate = await request(
+      'PUT',
+      `/chats/${chatId}/members/${member.userId}/role?role=admin`,
+      { token: owner.token }
+    );
+    assert.equal(revokedRoleUpdate.status, 404, JSON.stringify(revokedRoleUpdate.json));
+    const revokedMembership = await pool.query(
+      'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [chatId, member.userId]
+    );
+    assert.equal(revokedMembership.rowCount, 0);
+
+    const refreshedRoster = await request('GET', `/chats/${chatId}/members`, { token: owner.token });
+    assert.equal(refreshedRoster.status, 200, JSON.stringify(refreshedRoster.json));
+    assert.equal(refreshedRoster.json.some((item: any) => item.user_id === member.userId), false);
+
 
     // Active call snapshots and inbound realtime events must use live PostgreSQL membership.
     const revokedActiveCalls = await request('GET', '/calls/active', { token: member.token });

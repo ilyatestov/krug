@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, ne, sql } from 'drizzle-orm';
 import { db as pgDb } from './index.ts';
 import { runDbRead, runDbTransaction } from './repoContext.ts';
 import { ensureHydratedFromDb, markDbHydrated } from './repoHydration.ts';
@@ -19,6 +19,7 @@ import {
 } from './repoTypes.ts';
 import {
   chats,
+  chatMembers,
   files,
   messageEdits,
   messages,
@@ -37,6 +38,7 @@ import {
   addNotification,
   addPoll,
   db as memDb,
+  getChatMember,
   getChatMembers,
   isChatMember,
   markNotificationReadInStore,
@@ -88,6 +90,8 @@ export {
   listFilesFromDb,
   hasActiveUserAvatarFileFromDb,
   getWikiTaskFromDb,
+  isChatAdminFromDb,
+  isChatMemberFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
   listChatIdsReferencingFileFromDb,
@@ -707,6 +711,37 @@ export async function persistChatMemberAsync(member: ChatMemberRecord): Promise<
   if (isDbPersistenceActive()) {
     await runDbTransaction((tx) => tx.upsertChatMember(member));
   }
+}
+
+export async function updateChatMemberRoleAsync(
+  chatId: number,
+  userId: number,
+  role: 'admin' | 'member'
+): Promise<boolean | null> {
+  if (!isDbPersistenceActive()) return null;
+  if (areAuthoritativePostgresReadsEnabled()) {
+    try {
+      const updated = await pgDb.update(chatMembers)
+        .set({ role })
+        .where(and(
+          eq(chatMembers.chatId, chatId),
+          eq(chatMembers.userId, userId),
+          ne(chatMembers.role, 'owner')
+        ))
+        .returning({ userId: chatMembers.userId });
+      if (updated.length === 0) return false;
+      const cachedMember = getChatMember(chatId, userId);
+      if (cachedMember) cachedMember.role = role;
+      return true;
+    } catch (error) {
+      throw new DatabasePersistenceError('Не удалось обновить роль участника чата', 503, { cause: error });
+    }
+  }
+  const member = getChatMember(chatId, userId);
+  if (!member || member.role === 'owner') return false;
+  await persistChatMemberAsync({ ...member, role });
+  member.role = role;
+  return true;
 }
 
 export async function deleteChatMemberAsync(chatId: number, userId: number): Promise<void> {
@@ -1353,6 +1388,12 @@ export async function fetchChatAndMembersFromDb(
     if (!loaded) return null;
     for (const u of loaded.memberUsers) mergeUserIntoMemDb(u);
     mergeChatIntoMemDb(loaded.chat);
+    const authoritativeMemberIds = new Set(loaded.members.map((member) => member.user_id));
+    for (const cachedMember of getChatMembers(chatId)) {
+      if (!authoritativeMemberIds.has(cachedMember.user_id)) {
+        removeChatMember(chatId, cachedMember.user_id);
+      }
+    }
     for (const m of loaded.members) {
       if (!isChatMember(chatId, m.user_id)) {
         addChatMember(m);

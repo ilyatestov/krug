@@ -12,6 +12,8 @@ import {
   fetchUserByIdFromDb,
   hydrateChatsForUserFromDb,
   isDbPersistenceActive,
+  isChatAdminFromDb,
+  isChatMemberOrAdminFromDb,
   persistChatAsync,
   persistMessageUpdateAsync,
   type NotificationDraftInput,
@@ -76,6 +78,24 @@ export function ensureChatMember(chatId: number, userId: number, res: Response):
 }
 
 export async function ensureChatMemberAsync(chatId: number, userId: number, res: Response): Promise<boolean> {
+  if (areAuthoritativePostgresReadsEnabled()) {
+    try {
+      const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+      if (databaseAccess === false) {
+        res.status(403).json({ detail: 'Доступ запрещен' });
+        return false;
+      }
+      if (databaseAccess === true) {
+        if (!isChatMember(chatId, userId) && !isSystemAdmin(userId)) {
+          await fetchChatAndMembersFromDb(chatId);
+        }
+        return true;
+      }
+    } catch {
+      res.status(503).json({ detail: 'Не удалось проверить доступ к чату' });
+      return false;
+    }
+  }
   if (isChatMember(chatId, userId) || isSystemAdmin(userId)) {
     return true;
   }
@@ -99,6 +119,25 @@ export function ensureChatAdmin(chatId: number, userId: number, res: Response): 
 }
 
 export async function ensureChatAdminAsync(chatId: number, userId: number, res: Response): Promise<boolean> {
+  if (areAuthoritativePostgresReadsEnabled()) {
+    try {
+      const databaseAccess = await isChatAdminFromDb(chatId, userId);
+      if (databaseAccess === false) {
+        res.status(403).json({ detail: 'Требуются права администратора чата' });
+        return false;
+      }
+      if (databaseAccess === true) {
+        const localRole = getChatRole(chatId, userId);
+        if (localRole !== 'owner' && localRole !== 'admin' && !isSystemAdmin(userId)) {
+          await fetchChatAndMembersFromDb(chatId);
+        }
+        return true;
+      }
+    } catch {
+      res.status(503).json({ detail: 'Не удалось проверить права администратора чата' });
+      return false;
+    }
+  }
   if (isDbPersistenceActive() && !db.chats.has(chatId)) {
     await fetchChatAndMembersFromDb(chatId);
   }

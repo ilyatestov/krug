@@ -51,7 +51,7 @@
 - [ ] Расширить негативные тесты на остальные связанные API, включая media, search, exports, revisions и cross-workspace IDOR.
 - [x] Реализовать отдельную транзакционную операцию передачи владения организацией; бывший владелец становится admin, новый — owner, изменения и audit фиксируются атомарно (PR #95).
 
-**Статус:** durable persistence и API организаций готовы; передача владения реализована (PR #95) и покрыта repository- и HTTP route tests (PR #96). Cross-domain ACL audit продолжается: основные негативные сценарии для workspace, Wiki, chat messages, files, media и search присутствуют. Дополнительно выявлена проблема realtime fan-out/inbound authorization при устаревшем межрепликовом chat membership cache; исправление и PostgreSQL regression tests готовятся в PR #97. Полный аудит остальных связанных endpoints ещё не завершён.
+**Статус:** durable persistence и API организаций готовы; передача владения реализована (PR #95) и покрыта repository- и HTTP route tests (PR #96). Cross-domain ACL audit продолжается: основные негативные сценарии для workspace, Wiki, chat messages, files, media и search присутствуют. Проблема realtime fan-out/inbound authorization при устаревшем межрепликовом chat membership cache исправлена и покрыта PostgreSQL regression tests (PR #97, merged). В следующем проходе выявлен ещё один stale-cache риск в HTTP chat ACL и операциях изменения участников; исправление и regression tests готовятся в отдельном PR. Полный аудит остальных связанных endpoints ещё не завершён.
 
 ## Этап 4. Опциональные AI-возможности (strictly opt-in)
 

@@ -5,8 +5,12 @@ import {
   addChatMemberWithNotificationTx,
   DatabasePersistenceError,
   deleteChatMemberAsync,
+  fetchChatAndMembersFromDb,
   fetchUserByIdFromDb,
+  isDbPersistenceActive,
   persistChatMemberAsync,
+  isChatMemberFromDb,
+  updateChatMemberRoleAsync,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
 import {
@@ -33,6 +37,13 @@ chatMemberRouter.get('/:chat_id/members', requireUser, async (req: Authenticated
   const chatId = Number(req.params.chat_id);
   const viewerId = req.userId!;
   if (!(await ensureChatMemberAsync(chatId, viewerId, res))) return;
+  if (isDbPersistenceActive()) {
+    const refreshed = await fetchChatAndMembersFromDb(chatId);
+    if (!refreshed) {
+      res.status(503).json({ detail: 'Не удалось получить актуальный состав участников чата' });
+      return;
+    }
+  }
   const viewerIsAdmin = isSystemAdmin(viewerId);
   const members = getChatMembers(chatId).map((m) => {
     const u = db.users.get(m.user_id);
@@ -63,7 +74,17 @@ chatMemberRouter.post('/:chat_id/members', requireUser, async (req: Authenticate
     res.status(404).json({ detail: 'Пользователь не найден' });
     return;
   }
-  if (!isChatMember(chatId, targetUserId)) {
+  let alreadyMember: boolean;
+  try {
+    alreadyMember = (await isChatMemberFromDb(chatId, targetUserId)) ?? isChatMember(chatId, targetUserId);
+  } catch (err) {
+    if (err instanceof DatabasePersistenceError) {
+      res.status(err.statusCode).json({ detail: err.message });
+      return;
+    }
+    throw err;
+  }
+  if (!alreadyMember) {
     const now = nowIso();
     const m: ChatMemberRecord = {
       chat_id: chatId,
@@ -107,14 +128,9 @@ chatMemberRouter.put('/:chat_id/members/:target_user_id/role', requireUser, asyn
     res.status(400).json({ detail: 'Роль: admin или member' });
     return;
   }
-  const member = getChatMember(chatId, targetUserId);
-  if (!member || member.role === 'owner') {
-    res.status(404).json({ detail: 'Участник не найден' });
-    return;
-  }
-  const candidate: ChatMemberRecord = { ...member, role };
+  let updatedFromDatabase: boolean | null;
   try {
-    await persistChatMemberAsync(candidate);
+    updatedFromDatabase = await updateChatMemberRoleAsync(chatId, targetUserId, role as 'admin' | 'member');
   } catch (err) {
     if (err instanceof DatabasePersistenceError) {
       res.status(err.statusCode).json({ detail: err.message });
@@ -122,7 +138,28 @@ chatMemberRouter.put('/:chat_id/members/:target_user_id/role', requireUser, asyn
     }
     throw err;
   }
-  member.role = role;
+  if (updatedFromDatabase === false) {
+    res.status(404).json({ detail: 'Участник не найден' });
+    return;
+  }
+  if (updatedFromDatabase === null) {
+    const member = getChatMember(chatId, targetUserId);
+    if (!member || member.role === 'owner') {
+      res.status(404).json({ detail: 'Участник не найден' });
+      return;
+    }
+    const candidate: ChatMemberRecord = { ...member, role: role as 'admin' | 'member' };
+    try {
+      await persistChatMemberAsync(candidate);
+    } catch (err) {
+      if (err instanceof DatabasePersistenceError) {
+        res.status(err.statusCode).json({ detail: err.message });
+        return;
+      }
+      throw err;
+    }
+    member.role = role as 'admin' | 'member';
+  }
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   logAction(req.userId!, 'member_role_changed', `chat_id=${chatId} user=${targetUserId} role=${role}`, getClientIp(req));
