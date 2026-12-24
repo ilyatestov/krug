@@ -831,6 +831,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
   message: MessageRecord;
   poll: PollRecord | null;
   notifications: NotificationRecord[];
+  currentMemberIds: number[] | null;
 }> {
   if (!isDbPersistenceActive()) {
     const messageId = ++memDb.seq.message;
@@ -892,7 +893,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
       createdNotifs.push(notif);
     }
 
-    return { message: msg, poll: pollRec, notifications: createdNotifs };
+    return { message: msg, poll: pollRec, notifications: createdNotifs, currentMemberIds: null };
   }
 
   const committed = await runDbTransaction(async (tx) => {
@@ -910,6 +911,18 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
         throw new DatabasePersistenceError('Нет актуальных прав на отправку сообщения в этот чат', 403);
       }
     }
+
+    // Lock the authoritative membership rows until commit. A concurrent revocation
+    // either commits before this read (and is excluded) or waits until this message
+    // and its notifications have committed.
+    const currentMembers = input.requireCurrentPostAccess
+      ? await (tx.listChatMembersForShare
+        ? tx.listChatMembersForShare(input.chatId)
+        : tx.listChatMembers(input.chatId))
+      : null;
+    const currentMemberIds = currentMembers
+      ? Array.from(new Set(currentMembers.map((member) => member.user_id)))
+      : null;
 
     const messageId = await tx.nextId('messages');
     const msg: MessageRecord = {
@@ -973,6 +986,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
 
     const createdNotifs: NotificationRecord[] = [];
     for (const draft of input.notifDrafts) {
+      if (currentMemberIds && !currentMemberIds.includes(draft.user_id)) continue;
       const notifId = await tx.nextId('notifications');
       createdNotifs.push({
         id: notifId,
@@ -989,7 +1003,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
       await tx.insertNotifications(createdNotifs);
     }
 
-    return { msg, pollRec, updatedChat, createdNotifs };
+    return { msg, pollRec, updatedChat, createdNotifs, currentMemberIds };
   });
 
   // Update memDb only after DB transaction commit
@@ -1011,6 +1025,7 @@ export async function createMessageTx(input: CreateMessageTxInput): Promise<{
     message: committed.msg,
     poll: committed.pollRec,
     notifications: committed.createdNotifs,
+    currentMemberIds: committed.currentMemberIds,
   };
 }
 
