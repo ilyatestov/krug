@@ -339,6 +339,20 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
 
+    // A stale local member snapshot must not let a role update recreate a revoked membership.
+    const revokedRoleUpdate = await request(
+      'PUT',
+      `/chats/${chatId}/members/${member.userId}/role?role=admin`,
+      { token: owner.token }
+    );
+    assert.equal(revokedRoleUpdate.status, 404, JSON.stringify(revokedRoleUpdate.json));
+    const revokedMembership = await pool.query(
+      'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [chatId, member.userId]
+    );
+    assert.equal(revokedMembership.rowCount, 0);
+
+
     // Active call snapshots and inbound realtime events must use live PostgreSQL membership.
     const revokedActiveCalls = await request('GET', '/calls/active', { token: member.token });
     assert.equal(revokedActiveCalls.status, 200, JSON.stringify(revokedActiveCalls.json));
