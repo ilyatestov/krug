@@ -303,6 +303,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(memberChatAvatar.status, 200, JSON.stringify(memberChatAvatar.json));
     fileIdsToCleanup.push(memberChatAvatar.json.id);
 
+    assert.equal((await request('POST', `/chats/${chatId}/members`, {
+      token: owner.token, body: { user_id: outsider.userId },
+    })).status, 200);
+
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
@@ -320,9 +324,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.ok(visibleSearch.json.messages.some((item: any) => item.body.includes(searchMarker)));
 
     // Keep a live realtime connection and stale local membership cache while PostgreSQL revokes access.
-    assert.equal((await request('POST', `/chats/${chatId}/members`, {
-      token: owner.token, body: { user_id: outsider.userId },
-    })).status, 200);
     const ownerRealtime = await connectRealtime(owner.token);
     const memberRealtime = await connectRealtime(member.token);
     const otherMemberRealtime = await connectRealtime(outsider.token);
