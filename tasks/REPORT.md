@@ -21,8 +21,8 @@
 - В standalone режиме без PostgreSQL сохраняется прежний in-memory fallback.
 - Проверки прав выполняются по актуальным user/org membership данным внутри транзакций; workspace linking дополнительно требует workspace membership (кроме системного администратора).
 - Членство в организации не заменяет workspace/chat ACL и само по себе не даёт доступ к сообщениям, файлам или Wiki.
-- Начат cross-domain ACL audit: добавляются PostgreSQL regression tests, подтверждающие, что org membership не даёт workspace/Wiki access, а workspace membership не даёт доступ к сообщениям и файлам связанного чата. Полный аудит media/search/export/revision endpoints ещё впереди.
-- Передача владения реализована отдельной транзакционной операцией: только текущий владелец может передать права существующему активному участнику; прежний владелец становится администратором, новый — владельцем, событие аудита записывается атомарно (PR #95). Repository-level тесты проходят; HTTP route regression coverage добавляется отдельно.
+- Cross-domain ACL audit продолжается: PostgreSQL regression tests проверяют изоляцию workspace/Wiki, chat messages, files, media, search, exports и revisions. В realtime-пути найден отдельный межрепликовый риск: WebSocket inbound-события и chat fan-out могли опираться на устаревший локальный список участников после отзыва членства. Исправление authoritative PostgreSQL membership checks и regression tests готовится в PR #97.
+- Передача владения реализована отдельной транзакционной операцией: только текущий владелец может передать права существующему активному участнику; прежний владелец становится администратором, новый — владельцем, событие аудита записывается атомарно (PR #95). Repository-level и HTTP route tests проходят (PR #96).
 
 См. [план hardening организаций](../KRUG_ROADMAP.md#этап-31-долговечность-и-api-организаций--persistence-завершён) и [AI data handling contract](../docs/AI_DATA_HANDLING.md).
 

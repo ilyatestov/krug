@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Response } from 'express';
 import { requireUser, type AuthenticatedRequest } from './auth.ts';
 import { ensureChatMemberAsync, isSystemAdmin } from './chatService.ts';
+import { isChatMemberOrAdminFromDb } from './db/repository.ts';
 import { db, isChatMember, nowIso } from './store.ts';
 
 export interface CallTransport {
@@ -269,13 +270,15 @@ export function handleCallWsEvent(
   userId: number,
   data: CallWsInboundPayload,
   sendJson: (payload: unknown) => void,
-  transport: CallTransport
+  transport: CallTransport,
+  authorizedChatId?: number,
+  authorizedRecipientId?: number
 ): boolean {
   const evt = String(data.event || '');
   if (!evt.startsWith('call_')) return false;
 
   const chatId = Number(data.chat_id);
-  if (!canAccessChat(chatId, userId)) {
+  if (authorizedChatId !== chatId && !canAccessChat(chatId, userId)) {
     sendJson({ event: 'error', detail: 'Доступ к звонку в этом чате запрещен' });
     return true;
   }
@@ -397,7 +400,8 @@ export function handleCallWsEvent(
       sendJson({ event: 'error', detail: 'Некорректный получатель сигнала' });
       return true;
     }
-    if (!room.participants.has(toUserId) || !canAccessChat(chatId, toUserId)) {
+    if (!room.participants.has(toUserId) ||
+        (authorizedRecipientId !== toUserId && !canAccessChat(chatId, toUserId))) {
       sendJson({ event: 'error', detail: 'Получатель не участвует в этом звонке' });
       return true;
     }
@@ -453,13 +457,18 @@ callsRouter.get('/calls/config', requireUser, (req: AuthenticatedRequest, res: R
   res.json(buildEffectiveCallConfig(req.userId!));
 });
 
-callsRouter.get('/calls/active', requireUser, (req: AuthenticatedRequest, res: Response) => {
+callsRouter.get('/calls/active', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const userId = req.userId!;
   const calls = [];
-  for (const [chatId, room] of activeCallRooms.entries()) {
-    if (isChatMember(chatId, userId) || isSystemAdmin(userId)) {
-      calls.push(serializeCallRoom(room, chatId));
+  try {
+    for (const [chatId, room] of activeCallRooms.entries()) {
+      const databaseAccess = await isChatMemberOrAdminFromDb(chatId, userId);
+      const allowed = databaseAccess ?? (isChatMember(chatId, userId) || isSystemAdmin(userId));
+      if (allowed) calls.push(serializeCallRoom(room, chatId));
     }
+  } catch {
+    res.status(503).json({ detail: 'Не удалось проверить доступ к активным звонкам' });
+    return;
   }
   res.json({ calls });
 });

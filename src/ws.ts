@@ -9,7 +9,7 @@ import {
 } from './auth.ts';
 import { schedulePersistenceFlush } from './backup.ts';
 import { handleCallWsEvent, removeUserFromAllCalls, type CallWsInboundPayload } from './calls.ts';
-import { syncChatMember, syncMessage } from './db/repository.ts';
+import { isChatMemberOrAdminFromDb, syncChatMember, syncMessage } from './db/repository.ts';
 import { db, getChatMember, isChatMember, nowIso } from './store.ts';
 import { withSpanSync } from './telemetry.ts';
 import {
@@ -135,11 +135,12 @@ export function attachWebSocket(server: HttpServer): void {
     const clientInstanceId = url.searchParams.get('instance_id') || undefined;
 
     const earlyMessages: Array<Buffer | ArrayBuffer | Buffer[]> = [];
+    let inboundQueue: Promise<void> = Promise.resolve();
     let resolvedUserId: number | null = !hasTicket && isSafeSessionToken(token) ? validateSession(token) : null;
     let resolvedTokenHash = !hasTicket && token ? tokenHash(token) : '';
     let initialized = false;
 
-    const handleInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
+    const handleInboundMessage = async (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
       let data: {
         event?: string;
         chat_id?: number;
@@ -155,6 +156,35 @@ export function attachWebSocket(server: HttpServer): void {
         return;
       }
 
+      const chatScopedEvent = data.event === 'typing' || data.event === 'read' ||
+        (typeof data.event === 'string' && data.event.startsWith('call_'));
+      const requestedChatId = Number(data.chat_id);
+      let authoritativeChatAccess: boolean | null = null;
+      let authoritativeRecipientId: number | undefined;
+      if (chatScopedEvent && Number.isInteger(requestedChatId) && requestedChatId > 0) {
+        try {
+          authoritativeChatAccess = await isChatMemberOrAdminFromDb(requestedChatId, userId);
+          if (data.event === 'call_signal') {
+            const recipientId = Number((data as CallWsInboundPayload).to_user_id);
+            if (Number.isInteger(recipientId) && recipientId > 0) {
+              const recipientAccess = await isChatMemberOrAdminFromDb(requestedChatId, recipientId);
+              if (recipientAccess === false) {
+                ws.send(JSON.stringify({ event: 'error', detail: 'Получатель не является участником этого чата' }));
+                return;
+              }
+              if (recipientAccess === true) authoritativeRecipientId = recipientId;
+            }
+          }
+        } catch {
+          ws.send(JSON.stringify({ event: 'error', detail: 'Не удалось проверить доступ к чату' }));
+          return;
+        }
+        if (authoritativeChatAccess === false && data.event !== 'call_leave') {
+          ws.send(JSON.stringify({ event: 'error', detail: 'Доступ к чату запрещен' }));
+          return;
+        }
+      }
+
       const eventName = typeof data.event === 'string' && /^[a-z0-9_:-]{1,40}$/i.test(data.event) ? data.event : 'unknown';
       withSpanSync(
         `ws.inbound:${eventName}`,
@@ -166,6 +196,7 @@ export function attachWebSocket(server: HttpServer): void {
         },
         () => {
           const isMemberOrAdmin = (chatId: number) =>
+            (authoritativeChatAccess === true && requestedChatId === chatId) ||
             db.users.get(userId)?.role === 'admin' || isChatMember(chatId, userId);
 
           if (data.event === 'ping') {
@@ -260,7 +291,9 @@ export function attachWebSocket(server: HttpServer): void {
               ws.send(JSON.stringify(payload));
             }
           },
-          { broadcastChat, sendToUser }
+          { broadcastChat, sendToUser },
+          authoritativeChatAccess === true || data.event === 'call_leave' ? requestedChatId : undefined,
+          authoritativeRecipientId
         )
       ) {
         return;
@@ -269,6 +302,14 @@ export function attachWebSocket(server: HttpServer): void {
           }
         }
       );
+    };
+
+    const enqueueInboundMessage = (raw: Buffer | ArrayBuffer | Buffer[], userId: number) => {
+      inboundQueue = inboundQueue.then(() => handleInboundMessage(raw, userId)).catch(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ event: 'error', detail: 'Не удалось обработать событие realtime' }));
+        }
+      });
     };
 
     const activateConnection = (userId: number, sessionTokenHash: string) => {
@@ -308,7 +349,7 @@ export function attachWebSocket(server: HttpServer): void {
       while (earlyMessages.length > 0) {
         const buffered = earlyMessages.shift();
         if (buffered !== undefined) {
-          handleInboundMessage(buffered, userId);
+          enqueueInboundMessage(buffered, userId);
         }
       }
     };
@@ -324,7 +365,7 @@ export function attachWebSocket(server: HttpServer): void {
         earlyMessages.push(raw);
         return;
       }
-      handleInboundMessage(raw, resolvedUserId);
+      enqueueInboundMessage(raw, resolvedUserId);
     });
 
     ws.on('close', () => {

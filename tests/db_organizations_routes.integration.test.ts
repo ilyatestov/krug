@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import http from 'node:http';
+import { WebSocket } from 'ws';
 
 let server: http.Server;
 let baseUrl = '';
+let wsUrl = '';
+const realtimeSockets: WebSocket[] = [];
 let pool: (typeof import('../src/db/index.ts'))['pool'];
 let resetOrganizationsForTests: () => void;
 let organizationIdToCleanup = 0;
@@ -54,6 +57,41 @@ async function registerUser(username: string): Promise<{ token: string; userId: 
   };
 }
 
+async function connectRealtime(token: string) {
+  const ticket = await request('POST', '/auth/realtime-ticket', { token });
+  assert.equal(ticket.status, 200, JSON.stringify(ticket.json));
+  const ws = new WebSocket(`${wsUrl}?ticket=${encodeURIComponent(ticket.json.ticket)}`);
+  realtimeSockets.push(ws);
+  const events: Array<Record<string, unknown>> = [];
+  await new Promise<void>((resolve, reject) => {
+    ws.on('message', (raw) => {
+      const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+      events.push(parsed);
+      if (parsed.event === 'connected') resolve();
+    });
+    ws.on('error', reject);
+  });
+  const waitFor = (predicate: (event: Record<string, unknown>) => boolean, afterIndex = 0, timeoutMs = 3000) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const existing = events.slice(afterIndex).find(predicate);
+      if (existing) {
+        resolve(existing);
+        return;
+      }
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for realtime event')), timeoutMs);
+      const onMessage = (raw: Buffer) => {
+        const parsed = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (predicate(parsed)) {
+          clearTimeout(timer);
+          ws.off('message', onMessage);
+          resolve(parsed);
+        }
+      };
+      ws.on('message', onMessage);
+    });
+  return { ws, events, waitFor };
+}
+
 describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () => {
   before(async () => {
     process.env.KRUG_ENABLE_DB_TESTS = '1';
@@ -65,10 +103,15 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
     const app = serverModule.createApp();
     server = http.createServer(app);
+    const { attachWebSocket } = await import('../src/ws.ts');
+    attachWebSocket(server);
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', () => {
         const address = server.address();
-        if (address && typeof address === 'object') baseUrl = `http://127.0.0.1:${address.port}`;
+        if (address && typeof address === 'object') {
+          baseUrl = `http://127.0.0.1:${address.port}`;
+          wsUrl = `ws://127.0.0.1:${address.port}/ws`;
+        }
         resolve();
       });
     });
@@ -76,6 +119,9 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
   after(async () => {
     resetOrganizationsForTests();
+    for (const socket of realtimeSockets) {
+      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) socket.close();
+    }
     await new Promise<void>((resolve) => server.close(() => resolve()));
     if (organizationIdToCleanup) await pool.query('DELETE FROM public.organizations WHERE id = $1', [organizationIdToCleanup]);
     if (workspaceIdToCleanup) await pool.query('DELETE FROM public.workspaces WHERE id = $1', [workspaceIdToCleanup]);
@@ -257,6 +303,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(memberChatAvatar.status, 200, JSON.stringify(memberChatAvatar.json));
     fileIdsToCleanup.push(memberChatAvatar.json.id);
 
+    assert.equal((await request('POST', `/chats/${chatId}/members`, {
+      token: owner.token, body: { user_id: outsider.userId },
+    })).status, 200);
+
     const searchMarker = 'cross-replica-search-secret-4821';
     const searchableMessage = await request('POST', `/chats/${chatId}/messages`, {
       token: owner.token, body: { body: searchMarker },
@@ -273,7 +323,78 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(visibleSearch.status, 200, JSON.stringify(visibleSearch.json));
     assert.ok(visibleSearch.json.messages.some((item: any) => item.body.includes(searchMarker)));
 
+    // Keep a live realtime connection and stale local membership cache while PostgreSQL revokes access.
+    const ownerRealtime = await connectRealtime(owner.token);
+    const memberRealtime = await connectRealtime(member.token);
+    const otherMemberRealtime = await connectRealtime(outsider.token);
+    ownerRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
+    await ownerRealtime.waitFor((event) => event.event === 'call_state' && Number(event.chat_id) === chatId);
+    await memberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
+    await otherMemberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
+    memberRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
+    await ownerRealtime.waitFor((event) =>
+      event.event === 'call_participant_joined' &&
+      Number((event.participant as Record<string, unknown>)?.user_id) === member.userId
+    );
+
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
+
+    // Active call snapshots and inbound realtime events must use live PostgreSQL membership.
+    const revokedActiveCalls = await request('GET', '/calls/active', { token: member.token });
+    assert.equal(revokedActiveCalls.status, 200, JSON.stringify(revokedActiveCalls.json));
+    assert.equal(revokedActiveCalls.json.calls.length, 0);
+
+    let memberEventStart = memberRealtime.events.length;
+    memberRealtime.ws.send(JSON.stringify({ event: 'typing', chat_id: chatId }));
+    const revokedTyping = await memberRealtime.waitFor((event) => event.event === 'error', memberEventStart);
+    assert.ok(String(revokedTyping.detail).includes('Доступ'));
+
+    memberEventStart = memberRealtime.events.length;
+    memberRealtime.ws.send(JSON.stringify({
+      event: 'read', chat_id: chatId, message_ids: [searchableMessage.json.id],
+    }));
+    const revokedRead = await memberRealtime.waitFor((event) => event.event === 'error', memberEventStart);
+    assert.ok(String(revokedRead.detail).includes('Доступ'));
+    const readState = await pool.query('SELECT read_at FROM public.messages WHERE id = $1', [searchableMessage.json.id]);
+    assert.equal(readState.rows[0]?.read_at, null);
+
+    memberEventStart = memberRealtime.events.length;
+    memberRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
+    const revokedCallJoin = await memberRealtime.waitFor((event) => event.event === 'error', memberEventStart);
+    assert.ok(String(revokedCallJoin.detail).includes('Доступ'));
+
+    const ownerEventStart = ownerRealtime.events.length;
+    const memberEventsBeforeSignal = memberRealtime.events.length;
+    ownerRealtime.ws.send(JSON.stringify({
+      event: 'call_signal', chat_id: chatId, to_user_id: member.userId,
+      signal_type: 'offer', payload: { type: 'offer', sdp: 'v=0\\r\\n' },
+    }));
+    const revokedSignalTarget = await ownerRealtime.waitFor((event) => event.event === 'error', ownerEventStart);
+    assert.ok(String(revokedSignalTarget.detail).includes('Получатель'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(memberRealtime.events.slice(memberEventsBeforeSignal).some((event) =>
+      event.event === 'call_signal'
+    ), false);
+
+    // Chat broadcasts must exclude revoked users even while their process-local membership cache is stale.
+    const realtimeMarker = 'revoked-realtime-recipient-4822';
+    const memberEventsBeforeBroadcast = memberRealtime.events.length;
+    const ownerMessage = await request('POST', `/chats/${chatId}/messages`, {
+      token: owner.token, body: { body: realtimeMarker },
+    });
+    assert.equal(ownerMessage.status, 200, JSON.stringify(ownerMessage.json));
+    // Message persistence refreshes the local chat snapshot; restore the DB-only avatar reference afterwards.
+    await pool.query('UPDATE public.chats SET avatar_path = $1 WHERE id = $2', [
+      `/files/${memberChatAvatar.json.id}`, chatId,
+    ]);
+    await otherMemberRealtime.waitFor((event) =>
+      event.event === 'new_message' && JSON.stringify(event).includes(realtimeMarker)
+    );
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(memberRealtime.events.slice(memberEventsBeforeBroadcast).some((event) =>
+      event.event === 'new_message' && JSON.stringify(event).includes(realtimeMarker)
+    ), false);
+
     const revokedSearch = await request('GET', `/search?q=${encodeURIComponent(searchMarker)}`, { token: member.token });
     assert.equal(revokedSearch.status, 200, JSON.stringify(revokedSearch.json));
     assert.equal(revokedSearch.json.messages.some((item: any) => item.body.includes(searchMarker)), false);

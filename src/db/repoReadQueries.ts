@@ -148,6 +148,19 @@ export async function isChatMemberOrAdminFromDb(chatId: number, userId: number):
   }
 }
 
+export async function listChatMemberIdsFromDb(chatId: number): Promise<number[] | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const rows = await pgDb.select({ userId: chatMembers.userId })
+      .from(chatMembers)
+      .innerJoin(users, eq(users.id, chatMembers.userId))
+      .where(and(eq(chatMembers.chatId, chatId), eq(users.isActive, 1)));
+    return Array.from(new Set(rows.map((row) => row.userId)));
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось получить актуальный состав участников чата', 503, { cause: error });
+  }
+}
+
 export async function getWikiTaskFromDb(
   taskId: number
 ): Promise<{ id: number; chat_id: number; title: string; is_done: boolean } | null | undefined> {

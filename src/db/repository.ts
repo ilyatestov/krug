@@ -91,6 +91,7 @@ export {
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
   listChatIdsReferencingFileFromDb,
+  listChatMemberIdsFromDb,
   listUserChatIdsFromDb,
   listChatIdsWithAvatarFileFromDb,
   loadPushSubscriptionsFromDb,
