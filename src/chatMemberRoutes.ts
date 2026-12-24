@@ -4,7 +4,7 @@ import { schedulePersistenceFlush } from './backup.ts';
 import {
   addChatMemberWithNotificationTx,
   DatabasePersistenceError,
-  deleteChatMemberAsync,
+  deleteChatMemberWithAccessTx,
   fetchChatAndMembersFromDb,
   fetchUserByIdFromDb,
   isDbPersistenceActive,
@@ -175,12 +175,20 @@ chatMemberRouter.delete('/:chat_id/members/:target_user_id', requireUser, async 
   } else {
     if (!(await ensureChatMemberAsync(chatId, userId, res))) return;
   }
-  if (getChatRole(chatId, targetUserId) === 'owner') {
-    res.status(400).json({ detail: 'Владелец не может быть удален из чата' });
-    return;
-  }
   try {
-    await deleteChatMemberAsync(chatId, targetUserId);
+    if (isDbPersistenceActive()) {
+      const removed = await deleteChatMemberWithAccessTx(chatId, userId, targetUserId);
+      if (!removed) {
+        res.status(404).json({ detail: 'Участник не найден' });
+        return;
+      }
+    } else {
+      if (getChatRole(chatId, targetUserId) === 'owner') {
+        res.status(400).json({ detail: 'Владелец не может быть удален из чата' });
+        return;
+      }
+      removeChatMember(chatId, targetUserId);
+    }
   } catch (err) {
     if (err instanceof DatabasePersistenceError) {
       res.status(err.statusCode).json({ detail: err.message });
@@ -188,7 +196,6 @@ chatMemberRouter.delete('/:chat_id/members/:target_user_id', requireUser, async 
     }
     throw err;
   }
-  removeChatMember(chatId, targetUserId);
   invalidateChatCache(chatId);
   schedulePersistenceFlush();
   logAction(userId, 'member_removed', `chat_id=${chatId} user=${targetUserId}`, getClientIp(req));
