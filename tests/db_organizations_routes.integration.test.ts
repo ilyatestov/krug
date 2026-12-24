@@ -339,6 +339,10 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
 
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
 
+    // HTTP chat routes must not trust a stale positive membership cache after revocation.
+    const revokedHttpRead = await request('GET', `/chats/${chatId}/messages`, { token: member.token });
+    assert.equal(revokedHttpRead.status, 403, JSON.stringify(revokedHttpRead.json));
+
     // A stale local member snapshot must not let a role update recreate a revoked membership.
     const revokedRoleUpdate = await request(
       'PUT',
