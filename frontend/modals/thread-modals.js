@@ -1,5 +1,6 @@
 import { renderSafeMarkdownHtml } from '../format.js';
 import { setButtonIcon } from '../icons.js';
+import { wireInlineConfirm } from '../ui.js';
 import { createAvatarElement } from './avatars.js';
 
 export function formatThreadReplyCount(count) {
@@ -55,6 +56,7 @@ export async function openThreadModal({
 
       const header = document.createElement('div');
       header.className = 'thread-card-header';
+      header.style.flexWrap = 'wrap';
 
       const senderLabel = msg.sender_username || `Пользователь #${msg.sender_id}`;
       const avBtn = document.createElement('button');
@@ -91,20 +93,25 @@ export async function openThreadModal({
         delBtn.setAttribute('aria-label', 'Удалить ответ');
         delBtn.title = 'Удалить ответ';
         setButtonIcon(delBtn, 'trash', '', 13);
-        delBtn.addEventListener('click', async () => {
-          delBtn.disabled = true;
-          try {
-            await api(`/chats/${chatId}/messages/${msg.id}`, { method: 'DELETE' });
-            card.remove();
-            const remaining = listWrap.querySelectorAll('.thread-reply-card').length;
-            updateCount(remaining);
-            if (remaining === 0) showEmptyState();
-            if (typeof onThreadUpdated === 'function') onThreadUpdated(rootId, remaining, null);
-          } catch (err) {
-            showToast(err?.message || 'Не удалось удалить ответ');
-            delBtn.disabled = false;
-          }
-        });
+        wireInlineConfirm(
+          delBtn,
+          null,
+          'Удалить?',
+          async () => {
+            try {
+              await api(`/chats/${chatId}/messages/${msg.id}`, { method: 'DELETE' });
+              card.remove();
+              const remaining = listWrap.querySelectorAll('.thread-reply-card').length;
+              updateCount(remaining);
+              if (remaining === 0) showEmptyState();
+              if (typeof onThreadUpdated === 'function') onThreadUpdated(rootId, remaining, null);
+            } catch (err) {
+              showToast(err?.message || 'Не удалось удалить ответ');
+              return false;
+            }
+          },
+          { onReset: (b) => setButtonIcon(b, 'trash', '', 13) }
+        );
         header.appendChild(delBtn);
       }
 

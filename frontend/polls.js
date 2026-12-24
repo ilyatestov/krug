@@ -1,3 +1,5 @@
+import { wireInlineConfirm } from './ui.js';
+
 export function createPollCardRenderer({
   api,
   getCurrentChatId,
@@ -35,6 +37,7 @@ export function createPollCardRenderer({
       btn.type = 'button';
       btn.className = `poll-option-btn${selected ? ' selected' : ''}`;
       btn.disabled = Boolean(poll.is_closed);
+      btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
 
       const progress = document.createElement('span');
       progress.className = 'poll-progress';
@@ -53,7 +56,8 @@ export function createPollCardRenderer({
       btn.append(progress, row);
       btn.addEventListener('click', async () => {
         const currentChatId = getCurrentChatId();
-        if (poll.is_closed || !currentChatId) return;
+        if (poll.is_closed || !currentChatId || btn.disabled) return;
+        btn.disabled = true;
         const nextIds = poll.allows_multiple
           ? mySet.has(opt.id)
             ? Array.from(mySet).filter((id) => id !== opt.id)
@@ -69,8 +73,11 @@ export function createPollCardRenderer({
           if (res && res.poll) {
             m.poll = res.poll;
             card.replaceWith(buildPollCardElement(m));
+          } else {
+            btn.disabled = false;
           }
         } catch (err) {
+          btn.disabled = false;
           showToast(err?.message || 'Не удалось проголосовать');
         }
       });
@@ -98,10 +105,9 @@ export function createPollCardRenderer({
       const closeBtn = document.createElement('button');
       closeBtn.type = 'button';
       closeBtn.className = 'secondary sm poll-close-btn';
-      closeBtn.textContent = 'Завершить опрос';
-      closeBtn.addEventListener('click', async () => {
+      wireInlineConfirm(closeBtn, 'Завершить опрос', 'Точно завершить?', async () => {
         const currentChatId = getCurrentChatId();
-        if (!currentChatId) return;
+        if (!currentChatId) return false;
         try {
           const res = await api(`/chats/${currentChatId}/polls/${poll.id}/close`, {
             method: 'POST',
@@ -109,9 +115,12 @@ export function createPollCardRenderer({
           if (res && res.poll) {
             m.poll = res.poll;
             card.replaceWith(buildPollCardElement(m));
+          } else {
+            return false;
           }
         } catch (err) {
           showToast(err?.message || 'Не удалось завершить опрос');
+          return false;
         }
       });
       footer.appendChild(closeBtn);

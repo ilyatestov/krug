@@ -16,10 +16,14 @@ import androidx.core.content.ContextCompat;
 public final class BiometricLockHelper {
     private static final String PREFS_NAME = "krug_prefs";
     private static final String KEY_BIOMETRIC_ENABLED = "biometric_lock_enabled";
+    private static final String KEY_LAST_BACKGROUNDED_MS = "biometric_last_bg_ms";
+    private static final String KEY_LOCKED = "biometric_locked";
     private static final long LOCK_GRACE_PERIOD_MS = 15_000L;
 
-    private long lastBackgroundedAtMs = 0L;
-    private boolean locked = false;
+    public interface ErrorCallback {
+        void onError(int errorCode, @NonNull CharSequence errString);
+    }
+
     private boolean promptShowing = false;
 
     public static boolean isAvailable(Context context) {
@@ -41,27 +45,36 @@ public final class BiometricLockHelper {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_BIOMETRIC_ENABLED, next)
+                .putBoolean(KEY_LOCKED, false)
+                .putLong(KEY_LAST_BACKGROUNDED_MS, 0L)
                 .apply();
         return next;
     }
 
     public void onAppStopped(Context context) {
         if (isEnabled(context)) {
-            lastBackgroundedAtMs = System.currentTimeMillis();
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_LAST_BACKGROUNDED_MS, System.currentTimeMillis())
+                    .apply();
         }
     }
 
     public boolean shouldPromptOnStart(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (!isEnabled(context) || !isAvailable(context)) {
-            locked = false;
+            prefs.edit()
+                    .putBoolean(KEY_LOCKED, false)
+                    .putLong(KEY_LAST_BACKGROUNDED_MS, 0L)
+                    .apply();
             return false;
         }
-        if (locked) {
+        if (prefs.getBoolean(KEY_LOCKED, false)) {
             return true;
         }
-        if (lastBackgroundedAtMs > 0L
-                && (System.currentTimeMillis() - lastBackgroundedAtMs) >= LOCK_GRACE_PERIOD_MS) {
-            locked = true;
+        long lastBg = prefs.getLong(KEY_LAST_BACKGROUNDED_MS, 0L);
+        if (lastBg > 0L && (System.currentTimeMillis() - lastBg) >= LOCK_GRACE_PERIOD_MS) {
+            prefs.edit().putBoolean(KEY_LOCKED, true).apply();
             return true;
         }
         return false;
@@ -72,7 +85,15 @@ public final class BiometricLockHelper {
             @NonNull Runnable onSuccess,
             @NonNull Runnable onCancel
     ) {
-        if (promptShowing) {
+        promptUnlock(activity, onSuccess, (errorCode, errString) -> onCancel.run());
+    }
+
+    public void promptUnlock(
+            @NonNull AppCompatActivity activity,
+            @NonNull Runnable onSuccess,
+            @NonNull ErrorCallback onError
+    ) {
+        if (promptShowing || activity.isFinishing() || activity.isDestroyed()) {
             return;
         }
         promptShowing = true;
@@ -83,15 +104,18 @@ public final class BiometricLockHelper {
                     @Override
                     public void onAuthenticationSucceeded(@NonNull BiometricPrompt.AuthenticationResult result) {
                         promptShowing = false;
-                        locked = false;
-                        lastBackgroundedAtMs = 0L;
+                        activity.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean(KEY_LOCKED, false)
+                                .putLong(KEY_LAST_BACKGROUNDED_MS, 0L)
+                                .apply();
                         onSuccess.run();
                     }
 
                     @Override
                     public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
                         promptShowing = false;
-                        onCancel.run();
+                        onError.onError(errorCode, errString);
                     }
 
                     @Override
@@ -110,6 +134,22 @@ public final class BiometricLockHelper {
                 )
                 .build();
 
-        prompt.authenticate(info);
+        try {
+            prompt.authenticate(info);
+        } catch (Exception e) {
+            promptShowing = false;
+            onError.onError(BiometricPrompt.ERROR_HW_UNAVAILABLE, "Не удалось запустить биометрию");
+        }
+    }
+
+    public static boolean isLockoutError(int errorCode) {
+        return errorCode == BiometricPrompt.ERROR_LOCKOUT
+                || errorCode == BiometricPrompt.ERROR_LOCKOUT_PERMANENT;
+    }
+
+    public static boolean isUserCancelError(int errorCode) {
+        return errorCode == BiometricPrompt.ERROR_USER_CANCELED
+                || errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON
+                || errorCode == BiometricPrompt.ERROR_CANCELED;
     }
 }

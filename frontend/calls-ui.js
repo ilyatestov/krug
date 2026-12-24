@@ -44,14 +44,25 @@ export function renderIncomingCallBanner({
   acceptBtn.className = 'sm';
   acceptBtn.id = 'callAcceptBtn';
   setButtonIcon(acceptBtn, 'phone', 'Принять', 15);
-  acceptBtn.addEventListener('click', () => onAccept(incoming));
 
   const declineBtn = document.createElement('button');
   declineBtn.type = 'button';
   declineBtn.className = 'danger sm';
   declineBtn.id = 'callDeclineBtn';
   setButtonIcon(declineBtn, 'phoneOff', 'Отклонить', 15);
-  declineBtn.addEventListener('click', () => onDecline(incoming));
+
+  acceptBtn.addEventListener('click', () => {
+    if (acceptBtn.disabled) return;
+    acceptBtn.disabled = true;
+    declineBtn.disabled = true;
+    onAccept(incoming);
+  });
+  declineBtn.addEventListener('click', () => {
+    if (declineBtn.disabled) return;
+    acceptBtn.disabled = true;
+    declineBtn.disabled = true;
+    onDecline(incoming);
+  });
 
   actions.append(acceptBtn, declineBtn);
   incomingBanner.append(text, actions);
@@ -102,6 +113,7 @@ export function renderCallOverlayView({
   timer.textContent = formatCallDuration((Date.now() - startedMs) / 1000);
   const qualityEl = document.createElement('span');
   qualityEl.id = 'callQualityText';
+  qualityEl.setAttribute('aria-live', 'polite');
   qualityEl.textContent = isReconnecting
     ? ' · Переподключение…'
     : callQuality && callQuality.label
@@ -112,6 +124,7 @@ export function renderCallOverlayView({
 
   const status = document.createElement('span');
   status.className = 'call-status-badge';
+  status.setAttribute('role', 'status');
   status.textContent = isReconnecting
     ? 'Переподключение'
     : localScreenEnabled
@@ -183,22 +196,25 @@ export function renderCallOverlayView({
   const controls = document.createElement('div');
   controls.className = 'call-controls';
 
-  const makeCtrl = (id, cls, icon, label, handler) => {
+  const makeCtrl = (id, cls, icon, label, handler, pressed = undefined) => {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.id = id;
     btn.className = cls;
     btn.setAttribute('aria-label', label);
     btn.title = label;
+    if (typeof pressed === 'boolean') {
+      btn.setAttribute('aria-pressed', String(pressed));
+    }
     setButtonIcon(btn, icon, '', 18);
     btn.addEventListener('click', handler);
     return btn;
   };
 
   controls.append(
-    makeCtrl('callMicBtn', localAudioEnabled ? 'secondary' : 'danger', localAudioEnabled ? 'mic' : 'micOff', localAudioEnabled ? 'Выключить микрофон' : 'Включить микрофон', onToggleAudio),
-    makeCtrl('callCamBtn', 'secondary', localVideoEnabled ? 'video' : 'videoOff', localVideoEnabled ? 'Выключить камеру' : 'Включить камеру', onToggleVideo),
-    makeCtrl('callScreenBtn', localScreenEnabled ? 'active' : 'secondary', 'monitor', localScreenEnabled ? 'Остановить показ экрана' : 'Поделиться экраном', onToggleScreen),
+    makeCtrl('callMicBtn', localAudioEnabled ? 'secondary' : 'danger', localAudioEnabled ? 'mic' : 'micOff', localAudioEnabled ? 'Выключить микрофон' : 'Включить микрофон', onToggleAudio, localAudioEnabled),
+    makeCtrl('callCamBtn', localVideoEnabled ? 'active' : 'secondary', localVideoEnabled ? 'video' : 'videoOff', localVideoEnabled ? 'Выключить камеру' : 'Включить камеру', onToggleVideo, localVideoEnabled),
+    makeCtrl('callScreenBtn', localScreenEnabled ? 'active' : 'secondary', 'monitor', localScreenEnabled ? 'Остановить показ экрана' : 'Поделиться экраном', onToggleScreen, localScreenEnabled),
     makeCtrl('callHangupBtn', 'danger', 'phoneOff', 'Завершить звонок', onHangup)
   );
 

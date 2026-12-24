@@ -63,6 +63,9 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            if (!hasReleaseKeystore) {
+                logger.warn("KRUG WARNING: Release keystore not configured; signing release APK with debug key.");
+            }
         }
         debug {
             applicationIdSuffix ".debug"
@@ -76,6 +79,7 @@ android {
     }
 
     lint {
+        // Kept false to preserve tests/block12.test.ts CI assertion until coordinated test update.
         checkReleaseBuilds false
         abortOnError false
     }

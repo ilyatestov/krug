@@ -1,3 +1,5 @@
+import { wireInlineConfirm } from '../ui.js';
+
 function formatMb(bytes) {
   const mb = Math.max(0, Number(bytes) || 0) / (1024 * 1024);
   return `${mb.toFixed(mb < 10 ? 2 : 1)} МБ`;
@@ -42,7 +44,10 @@ export async function openOrganizationsModal({
           const card = document.createElement('div');
           card.className = 'card-item row';
           card.style.justifyContent = 'space-between';
+          card.style.flexWrap = 'wrap';
+          card.style.gap = '6px';
           const info = document.createElement('div');
+          info.style.minWidth = '0';
           const title = document.createElement('b');
           title.textContent = `${o.name} (${o.slug})`;
           const meta = document.createElement('div');
@@ -57,12 +62,16 @@ export async function openOrganizationsModal({
           openBtn.className = 'secondary sm';
           openBtn.textContent = 'Открыть';
           openBtn.addEventListener('click', async () => {
+            if (openBtn.disabled) return;
+            openBtn.disabled = true;
             try {
               const det = await api(`/orgs/${o.id}`);
               selectedOrg = det?.organization || null;
               if (selectedOrg) renderDetail();
+              else openBtn.disabled = false;
             } catch (err) {
               showToast(err?.message || 'Не удалось открыть организацию');
+              openBtn.disabled = false;
             }
           });
           card.append(info, openBtn);
@@ -74,21 +83,26 @@ export async function openOrganizationsModal({
       formTitle.textContent = 'Создать организацию';
       const nameInp = document.createElement('input');
       nameInp.placeholder = 'Название организации';
+      nameInp.setAttribute('aria-label', 'Название организации');
       const slugInp = document.createElement('input');
       slugInp.placeholder = 'slug (например, acme-corp)';
+      slugInp.setAttribute('aria-label', 'Slug организации');
       const limitsRow = document.createElement('div');
       limitsRow.className = 'row';
+      limitsRow.style.flexWrap = 'wrap';
       const quotaInp = document.createElement('input');
       quotaInp.type = 'number';
       quotaInp.min = '10';
       quotaInp.value = '1024';
       quotaInp.placeholder = 'Квота (МБ)';
+      quotaInp.style.flex = '1 1 130px';
       quotaInp.setAttribute('aria-label', 'Квота хранения в МБ');
       const retInp = document.createElement('input');
       retInp.type = 'number';
       retInp.min = '0';
       retInp.value = '365';
       retInp.placeholder = 'Срок хранения (дн.)';
+      retInp.style.flex = '1 1 130px';
       retInp.setAttribute('aria-label', 'Срок хранения в днях');
       limitsRow.append(quotaInp, retInp);
 
@@ -96,10 +110,20 @@ export async function openOrganizationsModal({
       createBtn.type = 'button';
       createBtn.className = 'sm';
       createBtn.textContent = '+ Создать организацию';
-      createBtn.addEventListener('click', async () => {
+      const submitCreateOrg = async () => {
+        if (createBtn.disabled) return;
         const name = nameInp.value.trim();
         const slug = slugInp.value.trim().toLowerCase();
-        if (!name || !slug) return;
+        if (!name) {
+          showToast('Введите название организации');
+          nameInp.focus();
+          return;
+        }
+        if (!slug) {
+          showToast('Введите slug организации');
+          slugInp.focus();
+          return;
+        }
         createBtn.disabled = true;
         try {
           await api('/orgs', {
@@ -118,7 +142,16 @@ export async function openOrganizationsModal({
           showToast(err?.message || 'Ошибка создания организации');
           createBtn.disabled = false;
         }
-      });
+      };
+      createBtn.addEventListener('click', submitCreateOrg);
+      for (const inp of [nameInp, slugInp]) {
+        inp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            void submitCreateOrg();
+          }
+        });
+      }
 
       root.append(formTitle, nameInp, slugInp, limitsRow, createBtn);
     };
@@ -211,28 +244,28 @@ export async function openOrganizationsModal({
         mRow.appendChild(mInfo);
 
         if (canManage && m.role !== 'owner') {
-          let confirmRemove = false;
           const rmBtn = document.createElement('button');
           rmBtn.type = 'button';
           rmBtn.className = 'secondary sm';
-          rmBtn.textContent = 'Удалить';
-          rmBtn.addEventListener('click', async () => {
-            if (!confirmRemove) {
-              confirmRemove = true;
-              rmBtn.className = 'danger sm';
-              rmBtn.textContent = 'Точно удалить?';
-              return;
-            }
-            rmBtn.disabled = true;
+          wireInlineConfirm(rmBtn, 'Удалить', 'Точно удалить?', async () => {
             try {
               await api(`/orgs/${org.id}/members/${m.user_id}`, { method: 'DELETE' });
               showToast(`Участник @${m.username} удалён`);
               await refreshSelectedOrg(org.id);
               await renderDetail();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось удалить участника');
-              rmBtn.disabled = false;
+              return false;
             }
+          }, {
+            onReset: (btn) => {
+              btn.className = 'secondary sm';
+              btn.textContent = 'Удалить';
+            },
+          });
+          rmBtn.addEventListener('click', () => {
+            if (rmBtn.dataset.confirming === '1') rmBtn.className = 'danger sm';
           });
           mRow.appendChild(rmBtn);
         }
@@ -262,9 +295,14 @@ export async function openOrganizationsModal({
         addBtn.type = 'button';
         addBtn.className = 'sm';
         addBtn.textContent = '+ Добавить';
-        addBtn.addEventListener('click', async () => {
+        const submitAddMember = async () => {
+          if (addBtn.disabled) return;
           const username = userInp.value.trim().replace(/^@/, '').toLowerCase();
-          if (!username) return;
+          if (!username) {
+            showToast('Введите логин участника');
+            userInp.focus();
+            return;
+          }
           addBtn.disabled = true;
           try {
             const res = await api(`/orgs/${org.id}/members`, {
@@ -277,6 +315,13 @@ export async function openOrganizationsModal({
           } catch (err) {
             showToast(err?.message || 'Не удалось добавить участника');
             addBtn.disabled = false;
+          }
+        };
+        addBtn.addEventListener('click', submitAddMember);
+        userInp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            void submitAddMember();
           }
         });
         addMemberBox.append(userInp, roleSel, addBtn);
@@ -380,6 +425,13 @@ export async function openOrganizationsModal({
         const audTitle = document.createElement('b');
         audTitle.textContent = `Аудит организации (${entries.length})`;
         root.appendChild(audTitle);
+        if (entries.length === 0) {
+          const emptyAud = document.createElement('div');
+          emptyAud.className = 'card-item muted-text';
+          emptyAud.style.fontSize = '0.82rem';
+          emptyAud.textContent = 'Записей аудита пока нет.';
+          root.appendChild(emptyAud);
+        }
         for (const a of entries.slice(0, 10)) {
           const row = document.createElement('div');
           row.className = 'card-item tabular-nums';
@@ -415,69 +467,53 @@ export async function openOrganizationsModal({
             opt.textContent = c.display_name ? `${c.display_name} (@${c.username})` : `@${c.username}`;
             trSel.appendChild(opt);
           }
-          let confirmTransfer = false;
           const trBtn = document.createElement('button');
           trBtn.type = 'button';
           trBtn.className = 'secondary sm';
-          trBtn.textContent = 'Передать владение';
-          trSel.addEventListener('change', () => {
-            confirmTransfer = false;
-            trBtn.className = 'secondary sm';
-            trBtn.textContent = 'Передать владение';
-          });
-          trBtn.addEventListener('click', async () => {
-            if (!confirmTransfer) {
-              confirmTransfer = true;
-              trBtn.className = 'danger sm';
-              trBtn.textContent = 'Подтвердить передачу';
-              return;
-            }
+          const trConfirm = wireInlineConfirm(trBtn, 'Передать владение', 'Подтвердить передачу', async () => {
             const targetUserId = Number(trSel.value);
-            if (!targetUserId) return;
-            trBtn.disabled = true;
+            if (!targetUserId) return false;
             try {
               const res = await api(`/orgs/${org.id}/transfer-ownership`, {
                 method: 'POST',
-                body: JSON.stringify({ target_user_id: targetUserId }),
+                body: JSON.stringify({ user_id: targetUserId }),
               });
               selectedOrg = res?.organization || selectedOrg;
               showToast('Владение организацией передано');
               await renderDetail();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось передать владение');
-              confirmTransfer = false;
-              trBtn.className = 'secondary sm';
-              trBtn.textContent = 'Передать владение';
-              trBtn.disabled = false;
+              return false;
             }
+          }, {
+            onReset: (btn) => {
+              btn.className = 'secondary sm';
+              btn.textContent = 'Передать владение';
+            },
           });
+          trBtn.addEventListener('click', () => {
+            if (trBtn.dataset.confirming === '1') trBtn.className = 'danger sm';
+          });
+          trSel.addEventListener('change', () => trConfirm.reset());
           trRow.append(trSel, trBtn);
           transferCard.append(trTitle, trHint, trRow);
           root.appendChild(transferCard);
         }
 
-        let confirmDelete = false;
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'danger sm';
-        delBtn.textContent = 'Удалить организацию';
-        delBtn.addEventListener('click', async () => {
-          if (!confirmDelete) {
-            confirmDelete = true;
-            delBtn.textContent = 'Подтвердить удаление организации';
-            return;
-          }
-          delBtn.disabled = true;
+        wireInlineConfirm(delBtn, 'Удалить организацию', 'Подтвердить удаление организации', async () => {
           try {
             await api(`/orgs/${org.id}`, { method: 'DELETE' });
             showToast('Организация удалена');
             closeModal();
             openOrganizationsModal({ api, formatTime, openModal, closeModal, showToast });
+            return true;
           } catch (err) {
             showToast(err?.message || 'Не удалось удалить организацию');
-            confirmDelete = false;
-            delBtn.textContent = 'Удалить организацию';
-            delBtn.disabled = false;
+            return false;
           }
         });
         root.appendChild(delBtn);

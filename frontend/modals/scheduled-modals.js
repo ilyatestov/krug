@@ -1,3 +1,5 @@
+import { wireInlineConfirm } from '../ui.js';
+
 function toLocalDatetimeValue(date) {
   const pad = (n) => String(n).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -56,6 +58,7 @@ export async function openScheduledMessagesModal({
     textArea.id = 'scheduledBodyInput';
     textArea.rows = 3;
     textArea.placeholder = 'Текст сообщения…';
+    textArea.setAttribute('aria-label', 'Текст отложенного сообщения');
     textArea.value = typeof getDraftText === 'function' ? getDraftText() : '';
 
     const presetsRow = document.createElement('div');
@@ -150,6 +153,8 @@ export async function openScheduledMessagesModal({
 
         const actionsRow = document.createElement('div');
         actionsRow.className = 'row';
+        actionsRow.style.flexWrap = 'wrap';
+        actionsRow.style.gap = '6px';
 
         const sendNowBtn = document.createElement('button');
         sendNowBtn.type = 'button';
@@ -174,9 +179,7 @@ export async function openScheduledMessagesModal({
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'danger sm';
-        delBtn.textContent = 'Отменить';
-        delBtn.addEventListener('click', async () => {
-          delBtn.disabled = true;
+        wireInlineConfirm(delBtn, 'Отменить', 'Точно отменить?', async () => {
           try {
             await api(`/chats/${currentChatId}/scheduled/${item.id}`, { method: 'DELETE' });
             card.remove();
@@ -191,7 +194,7 @@ export async function openScheduledMessagesModal({
             showToast('Отложенное сообщение отменено');
           } catch (err) {
             showToast(err?.message || 'Не удалось отменить сообщение');
-            delBtn.disabled = false;
+            return false;
           }
         });
 

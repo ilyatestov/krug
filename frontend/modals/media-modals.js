@@ -106,6 +106,8 @@ export async function openSharedMediaModal({
           const top = document.createElement('div');
           top.className = 'row tabular-nums';
           top.style.justifyContent = 'space-between';
+          top.style.flexWrap = 'wrap';
+          top.style.gap = '6px';
           const meta = document.createElement('span');
           meta.className = 'muted-text';
           meta.textContent = `${item.sender_username || 'Участник'} · ${formatTime(item.created_at)}`;
@@ -132,6 +134,8 @@ export async function openSharedMediaModal({
             const info = document.createElement('div');
             info.className = 'row';
             info.style.justifyContent = 'space-between';
+            info.style.flexWrap = 'wrap';
+            info.style.gap = '6px';
             const lbl = document.createElement('span');
             lbl.textContent = `Голосовое (${formatVoiceDuration(item.voice_duration_sec || 0)})`;
             const dl = document.createElement('button');
@@ -306,6 +310,8 @@ export async function openWorkspaceMediaModal({
         const top = document.createElement('div');
         top.className = 'row tabular-nums';
         top.style.justifyContent = 'space-between';
+        top.style.flexWrap = 'wrap';
+        top.style.gap = '6px';
         const meta = document.createElement('span');
         meta.className = 'muted-text';
         meta.textContent = `${item.chat_title} · ${item.sender_username || 'Участник'} · ${formatTime(item.created_at)}`;
@@ -389,7 +395,10 @@ export function openPinnedMessagesModal({
   const items = Array.isArray(pinnedMessages) ? [...pinnedMessages] : [];
   openModal(`Закрепленные сообщения (${items.length})`, (body) => {
     if (items.length === 0) {
-      body.textContent = 'Нет закрепленных сообщений';
+      const empty = document.createElement('div');
+      empty.className = 'card-item muted-text';
+      empty.textContent = 'Нет закрепленных сообщений';
+      body.appendChild(empty);
       return;
     }
     const stack = document.createElement('div');
@@ -401,6 +410,8 @@ export function openPinnedMessagesModal({
       const head = document.createElement('div');
       head.className = 'row tabular-nums';
       head.style.justifyContent = 'space-between';
+      head.style.flexWrap = 'wrap';
+      head.style.gap = '6px';
       const who = document.createElement('span');
       who.className = 'muted-text';
       who.textContent = `${p.sender_username || 'Участник'} · ${formatTime(p.created_at)}`;
@@ -481,6 +492,8 @@ export async function openReadersModal({
         const card = document.createElement('div');
         card.className = 'card-item row';
         card.style.justifyContent = 'space-between';
+        card.style.flexWrap = 'wrap';
+        card.style.gap = '6px';
 
         const left = document.createElement('button');
         left.type = 'button';

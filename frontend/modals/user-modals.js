@@ -7,17 +7,11 @@ import {
   setSidebarCollapsedPreference,
   setTextScalePreference,
 } from '../format.js';
+import { wireInlineConfirm } from '../ui.js';
 import { applyAvatarElement, createAvatarElement } from './avatars.js';
 
 export async function openUserProfileModal({
-  userId,
-  currentUser,
-  api,
-  fetchAvatarUrl,
-  openModal,
-  closeModal,
-  showToast,
-  onOpenDirectChat,
+  userId, currentUser, api, fetchAvatarUrl, openModal, closeModal, showToast, onOpenDirectChat,
 }) {
   if (!userId) return;
   try {
@@ -114,17 +108,18 @@ export async function openUserProfileModal({
   }
 }
 
-export async function openNotificationsModal({
-  loadNotifications,
-  api,
-  openModal,
-  closeModal,
-  showToast,
-}) {
+function mkEmptyCard(text) {
+  const el = document.createElement('div');
+  el.className = 'card-item muted-text';
+  el.textContent = text;
+  return el;
+}
+
+export async function openNotificationsModal({ loadNotifications, api, openModal, closeModal, showToast }) {
   const items = await loadNotifications();
   openModal('Уведомления', (body) => {
     if (items.length === 0) {
-      body.textContent = 'Нет уведомлений';
+      body.appendChild(mkEmptyCard('Нет уведомлений'));
       return;
     }
     const list = document.createElement('div');
@@ -140,11 +135,13 @@ export async function openNotificationsModal({
     markBtn.style.marginTop = '0.7rem';
     markBtn.textContent = 'Прочитать все';
     markBtn.addEventListener('click', async () => {
+      markBtn.disabled = true;
       try {
         await api('/users/me/notifications/read', { method: 'POST' });
         await loadNotifications();
         closeModal();
       } catch (err) {
+        markBtn.disabled = false;
         showToast(err?.message || 'Не удалось обновить уведомления');
       }
     });
@@ -152,22 +149,17 @@ export async function openNotificationsModal({
   });
 }
 
+function mkTextInput(placeholder, value = '') {
+  const el = document.createElement('input');
+  el.placeholder = placeholder;
+  el.setAttribute('aria-label', placeholder);
+  if (value) el.value = value;
+  return el;
+}
+
 export async function openProfileModal({
-  currentUser,
-  setCurrentUser,
-  api,
-  fetchAvatarUrl,
-  openModal,
-  closeModal,
-  showToast,
-  enableWebPush,
-  initSession,
-  hasAndroidSettings,
-  onAndroidSettings,
-  onCompactChange,
-  onTextScaleChange,
-  onSidebarCollapsedChange,
-  onProfileUpdated,
+  currentUser, setCurrentUser, api, fetchAvatarUrl, openModal, closeModal, showToast, enableWebPush,
+  initSession, hasAndroidSettings, onAndroidSettings, onCompactChange, onTextScaleChange, onSidebarCollapsedChange, onProfileUpdated,
 }) {
   try {
     const [me, sessData] = await Promise.all([api('/auth/me'), api('/auth/sessions')]);
@@ -201,8 +193,24 @@ export async function openProfileModal({
       const delAvBtn = document.createElement('button');
       delAvBtn.type = 'button';
       delAvBtn.className = 'danger sm';
-      delAvBtn.textContent = 'Удалить';
       delAvBtn.classList.toggle('hidden', !me.avatar_path);
+
+      const delAvConfirm = wireInlineConfirm(delAvBtn, 'Удалить', 'Точно удалить?', async () => {
+        try {
+          await api('/users/me/avatar', { method: 'DELETE' });
+          me.avatar_path = null;
+          if (currentUser) setCurrentUser({ ...currentUser, avatar_path: null });
+          applyAvatarElement(avEl, null, me.display_name || me.username, me.id, fetchAvatarUrl);
+          delAvBtn.classList.add('hidden');
+          delAvBtn.disabled = false;
+          delAvConfirm.reset();
+          showToast('Аватарка профиля удалена');
+          if (typeof onProfileUpdated === 'function') onProfileUpdated();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось удалить аватарку');
+          return false;
+        }
+      });
 
       avFileInp.addEventListener('change', async () => {
         const file = avFileInp.files && avFileInp.files[0];
@@ -214,10 +222,10 @@ export async function openProfileModal({
           fd.append('avatar', file);
           const res = await api('/users/me/avatar', { method: 'POST', body: fd });
           me.avatar_path = res.avatar_path;
-          if (currentUser) {
-            setCurrentUser({ ...currentUser, avatar_path: res.avatar_path });
-          }
+          if (currentUser) setCurrentUser({ ...currentUser, avatar_path: res.avatar_path });
           applyAvatarElement(avEl, res.avatar_path, me.display_name || me.username, me.id, fetchAvatarUrl);
+          delAvConfirm.reset();
+          delAvBtn.disabled = false;
           delAvBtn.classList.remove('hidden');
           showToast('Аватарка профиля обновлена');
           if (typeof onProfileUpdated === 'function') onProfileUpdated();
@@ -228,38 +236,13 @@ export async function openProfileModal({
         }
       });
 
-      delAvBtn.addEventListener('click', async () => {
-        delAvBtn.disabled = true;
-        try {
-          await api('/users/me/avatar', { method: 'DELETE' });
-          me.avatar_path = null;
-          if (currentUser) {
-            setCurrentUser({ ...currentUser, avatar_path: null });
-          }
-          applyAvatarElement(avEl, null, me.display_name || me.username, me.id, fetchAvatarUrl);
-          delAvBtn.classList.add('hidden');
-          showToast('Аватарка профиля удалена');
-          if (typeof onProfileUpdated === 'function') onProfileUpdated();
-        } catch (err) {
-          showToast(err?.message || 'Не удалось удалить аватарку');
-        } finally {
-          delAvBtn.disabled = false;
-        }
-      });
-
       avBtns.append(uploadAvBtn, delAvBtn, avFileInp);
       avRight.append(info, avBtns);
       headerRow.append(avEl, avRight);
 
-      const nameInp = document.createElement('input');
-      nameInp.placeholder = 'Отображаемое имя';
-      nameInp.value = me.display_name || '';
-      const bioInp = document.createElement('input');
-      bioInp.placeholder = 'О себе';
-      bioInp.value = me.bio || '';
-      const emailInp = document.createElement('input');
-      emailInp.placeholder = 'Email';
-      emailInp.value = me.email || '';
+      const nameInp = mkTextInput('Отображаемое имя', me.display_name || '');
+      const bioInp = mkTextInput('О себе', me.bio || '');
+      const emailInp = mkTextInput('Email', me.email || '');
 
       const makeCheckboxRow = (checked, text) => {
         const chk = document.createElement('input');
@@ -335,6 +318,7 @@ export async function openProfileModal({
       saveBtn.type = 'button';
       saveBtn.textContent = 'Сохранить профиль и настройки';
       saveBtn.addEventListener('click', async () => {
+        saveBtn.disabled = true;
         try {
           const updatedProfile = await api('/users/me/profile', {
             method: 'PUT',
@@ -368,6 +352,7 @@ export async function openProfileModal({
           showToast('Настройки сохранены');
           closeModal();
         } catch (err) {
+          saveBtn.disabled = false;
           showToast(err?.message || 'Не удалось сохранить профиль');
         }
       });
@@ -377,6 +362,7 @@ export async function openProfileModal({
       tfaBtn.className = 'secondary';
       tfaBtn.textContent = me.two_factor_enabled ? 'Отключить 2FA' : 'Настроить 2FA';
       tfaBtn.addEventListener('click', async () => {
+        tfaBtn.disabled = true;
         try {
           if (me.two_factor_enabled) {
             openModal('Отключение 2FA', (b2) => {
@@ -387,21 +373,27 @@ export async function openProfileModal({
               hint.textContent = 'Введите текущий 6-значный код 2FA или пароль аккаунта:';
               const inp = document.createElement('input');
               inp.placeholder = 'Код 2FA (6 цифр) или пароль';
+              inp.setAttribute('aria-label', 'Код 2FA или пароль');
               const disBtn = document.createElement('button');
               disBtn.type = 'button';
               disBtn.className = 'danger';
               disBtn.textContent = 'Подтвердить отключение';
-              disBtn.addEventListener('click', async () => {
+              const submitDisable = async () => {
+                const val = inp.value.trim();
+                if (!val) { inp.focus(); return; }
+                disBtn.disabled = true;
                 try {
-                  const val = inp.value.trim();
                   const payload = /^\d{6}$/.test(val) ? { code: val } : { password: val };
                   await api('/auth/2fa/disable', { method: 'POST', body: JSON.stringify(payload) });
                   showToast('2FA отключена');
                   closeModal();
                 } catch (err) {
+                  disBtn.disabled = false;
                   showToast(err?.message || 'Не удалось отключить 2FA');
                 }
-              });
+              };
+              disBtn.addEventListener('click', submitDisable);
+              inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void submitDisable(); } });
               s2.append(hint, inp, disBtn);
               b2.appendChild(s2);
             });
@@ -415,50 +407,61 @@ export async function openProfileModal({
               sec.textContent = `Секрет TOTP: ${setup.secret}`;
               const codeInp = document.createElement('input');
               codeInp.placeholder = 'Введите 6-значный код подтверждения';
+              codeInp.setAttribute('aria-label', 'Код подтверждения 2FA');
               const enBtn = document.createElement('button');
               enBtn.type = 'button';
               enBtn.textContent = 'Подтвердить 2FA';
-              enBtn.addEventListener('click', async () => {
+              const submitEnable = async () => {
+                const code = codeInp.value.trim();
+                if (!code) { codeInp.focus(); return; }
+                enBtn.disabled = true;
                 try {
-                  await api('/auth/2fa/enable', {
-                    method: 'POST',
-                    body: JSON.stringify({ code: codeInp.value.trim() }),
-                  });
+                  await api('/auth/2fa/enable', { method: 'POST', body: JSON.stringify({ code }) });
                   showToast('2FA включена');
                   closeModal();
                 } catch (err) {
+                  enBtn.disabled = false;
                   showToast(err?.message || 'Неверный код 2FA');
                 }
-              });
+              };
+              enBtn.addEventListener('click', submitEnable);
+              codeInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); void submitEnable(); } });
               s2.append(sec, codeInp, enBtn);
               b2.appendChild(s2);
             });
           }
         } catch (err) {
           showToast(err?.message || 'Не удалось настроить 2FA');
+        } finally {
+          tfaBtn.disabled = false;
         }
       });
 
       const pushRow = document.createElement('div');
       pushRow.className = 'row';
+      Object.assign(pushRow.style, { flexWrap: 'wrap', gap: '6px' });
       const pushEnBtn = document.createElement('button');
       pushEnBtn.type = 'button';
       pushEnBtn.className = 'secondary sm';
       pushEnBtn.textContent = 'Включить Web Push';
       pushEnBtn.addEventListener('click', () => {
-        enableWebPush().catch((err) => showToast(err && err.message ? err.message : 'Ошибка Web Push'));
+        pushEnBtn.disabled = true;
+        enableWebPush()
+          .catch((err) => showToast(err?.message || 'Ошибка Web Push'))
+          .finally(() => { pushEnBtn.disabled = false; });
       });
       const pushTestBtn = document.createElement('button');
       pushTestBtn.type = 'button';
       pushTestBtn.className = 'secondary sm';
       pushTestBtn.textContent = 'Тест Push';
       pushTestBtn.addEventListener('click', async () => {
+        pushTestBtn.disabled = true;
         try {
           const res = await api('/users/me/push-test', { method: 'POST' });
           showToast(`Подписок: ${res.subscriptions}, отправлено: ${res.delivered}`);
         } catch (err) {
           showToast(err?.message || 'Не удалось отправить тест Push');
-        }
+        } finally { pushTestBtn.disabled = false; }
       });
       pushRow.append(pushEnBtn, pushTestBtn);
 
@@ -470,43 +473,57 @@ export async function openProfileModal({
         claimBtn.className = 'secondary';
         claimBtn.textContent = 'Стать администратором (первый запуск)';
         claimBtn.addEventListener('click', async () => {
+          claimBtn.disabled = true;
           try {
             await api('/auth/claim-admin', { method: 'POST', body: JSON.stringify({}) });
             showToast('Вы получили права администратора');
             closeModal();
             initSession();
           } catch (err) {
+            claimBtn.disabled = false;
             showToast(err?.message || 'Не удалось получить права администратора');
           }
         });
         stack.appendChild(claimBtn);
       }
 
+      const sessions = sessData.sessions || [];
+      let sessCount = sessions.length;
       const sessTitle = document.createElement('b');
       sessTitle.style.marginTop = '0.4rem';
-      sessTitle.textContent = `Активные сессии (${(sessData.sessions || []).length})`;
-      stack.appendChild(sessTitle);
-      for (const s of (sessData.sessions || []).slice(0, 5)) {
+      sessTitle.textContent = `Активные сессии (${sessCount})`;
+      const sessWrap = document.createElement('div');
+      sessWrap.className = 'stack';
+      const renderSessEmpty = () => {
+        if (sessWrap.children.length === 0) sessWrap.appendChild(mkEmptyCard('Нет активных сессий'));
+      };
+      if (sessions.length === 0) renderSessEmpty();
+      for (const s of sessions.slice(0, 5)) {
         const card = document.createElement('div');
         card.className = 'card-item row tabular-nums';
-        card.style.justifyContent = 'space-between';
+        Object.assign(card.style, { justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' });
         const span = document.createElement('span');
         span.textContent = `#${s.id} · ${s.ip_address || 'local'}`;
         const rev = document.createElement('button');
         rev.type = 'button';
         rev.className = 'danger sm';
-        rev.textContent = 'Завершить';
-        rev.addEventListener('click', async () => {
+        wireInlineConfirm(rev, 'Завершить', 'Точно завершить?', async () => {
           try {
             await api(`/auth/sessions/${s.id}`, { method: 'DELETE' });
             card.remove();
+            sessCount = Math.max(0, sessCount - 1);
+            sessTitle.textContent = `Активные сессии (${sessCount})`;
+            if (sessWrap.children.length === 0) renderSessEmpty();
+            showToast('Сессия завершена');
           } catch (err) {
             showToast(err?.message || 'Не удалось завершить сессию');
+            return false;
           }
         });
         card.append(span, rev);
-        stack.appendChild(card);
+        sessWrap.appendChild(card);
       }
+      stack.append(sessTitle, sessWrap);
 
       if (hasAndroidSettings) {
         const srvBtn = document.createElement('button');

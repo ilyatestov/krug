@@ -13,7 +13,7 @@ export function openQuickSwitcherModal({
   onJumpToMessage,
   onOpenDirectChat,
 }) {
-  openModal('Поиск и быстрый переход', (body) => {
+  openModal('Поиск и быстрый переход', (body, onCleanup) => {
     const stack = document.createElement('div');
     stack.className = 'stack';
 
@@ -34,6 +34,11 @@ export function openQuickSwitcherModal({
     let debounceTimer = null;
     let searchSeq = 0;
     let closed = false;
+
+    onCleanup(() => {
+      closed = true;
+      clearTimeout(debounceTimer);
+    });
 
     const syncActiveButtons = () => {
       if (actionButtons.length === 0) return;

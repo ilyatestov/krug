@@ -315,3 +315,48 @@ export function openMediaPreviewModal({ file, blob, blobUrl, previewKind, openMo
     body.appendChild(wrap);
   });
 }
+
+export function wireInlineConfirm(btn, idleText, confirmText, onConfirm, options = {}) {
+  let confirming = false;
+  let timer = null;
+  const onReset = typeof options.onReset === 'function' ? options.onReset : null;
+  const reset = () => {
+    confirming = false;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (onReset) onReset(btn);
+    else if (idleText !== null && idleText !== undefined) btn.textContent = idleText;
+    delete btn.dataset.confirming;
+  };
+  if (idleText !== null && idleText !== undefined) btn.textContent = idleText;
+  btn.addEventListener('click', async (e) => {
+    if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+    if (btn.disabled) return;
+    if (!confirming) {
+      confirming = true;
+      btn.dataset.confirming = '1';
+      btn.textContent = confirmText;
+      timer = setTimeout(reset, 4000);
+      return;
+    }
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    btn.disabled = true;
+    try {
+      const ok = await onConfirm();
+      if (ok === false) {
+        btn.disabled = false;
+        reset();
+      }
+    } catch {
+      btn.disabled = false;
+      reset();
+    }
+  });
+  return { reset };
+}
+

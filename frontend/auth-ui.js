@@ -34,6 +34,7 @@ export function createAuthController({
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     setButtonIcon(dom.themeBtn, isDark ? 'sun' : 'moon', '', 16);
     dom.themeBtn.title = isDark ? 'Переключить на светлую тему' : 'Переключить на темную тему';
+    dom.themeBtn.setAttribute('aria-pressed', String(isDark));
     onSyncTheme(isDark ? 'dark' : 'light');
   }
 
@@ -175,7 +176,10 @@ export function createAuthController({
     }
   }
 
+  let authBusy = false;
+
   async function handleAuth(isRegister) {
+    if (authBusy) return;
     dom.authErr.style.color = '';
     dom.authErr.textContent = '';
     const username = dom.uInput.value.trim();
@@ -183,8 +187,13 @@ export function createAuthController({
     const totpCode = dom.totpInput.value.trim();
     if (!username || !password) {
       dom.authErr.textContent = 'Введите имя пользователя и пароль';
+      (!username ? dom.uInput : dom.pInput)?.focus();
       return;
     }
+    authBusy = true;
+    if (dom.loginBtn) dom.loginBtn.disabled = true;
+    if (dom.regBtn) dom.regBtn.disabled = true;
+    if (dom.googleLoginBtn) dom.googleLoginBtn.disabled = true;
     try {
       if (isRegister) {
         await api('/auth/register', {
@@ -212,6 +221,11 @@ export function createAuthController({
         dom.totpInput.focus();
       }
       dom.authErr.textContent = err.message;
+    } finally {
+      authBusy = false;
+      if (dom.loginBtn) dom.loginBtn.disabled = false;
+      if (dom.regBtn) dom.regBtn.disabled = false;
+      if (dom.googleLoginBtn) dom.googleLoginBtn.disabled = false;
     }
   }
 
@@ -234,7 +248,12 @@ export function createAuthController({
   }
 
   async function handleGoogleLogin() {
+    if (authBusy) return;
     dom.authErr.textContent = '';
+    authBusy = true;
+    if (dom.loginBtn) dom.loginBtn.disabled = true;
+    if (dom.regBtn) dom.regBtn.disabled = true;
+    if (dom.googleLoginBtn) dom.googleLoginBtn.disabled = true;
     try {
       const { auth, GoogleAuthProvider, signInWithPopup } = await getFirebaseClientAuth();
       const provider = new GoogleAuthProvider();
@@ -250,6 +269,11 @@ export function createAuthController({
     } catch (err) {
       firebaseClientAuthPromise = null;
       dom.authErr.textContent = err && err.message ? err.message : 'Не удалось войти через Google';
+    } finally {
+      authBusy = false;
+      if (dom.loginBtn) dom.loginBtn.disabled = false;
+      if (dom.regBtn) dom.regBtn.disabled = false;
+      if (dom.googleLoginBtn) dom.googleLoginBtn.disabled = false;
     }
   }
 
@@ -319,22 +343,31 @@ export function createAuthController({
     if (dom.togglePassBtn) {
       dom.togglePassBtn.addEventListener('click', () => {
         const showing = dom.pInput.type === 'text';
+        const nextLabel = showing ? 'Показать пароль' : 'Скрыть пароль';
         dom.pInput.type = showing ? 'password' : 'text';
         setButtonIcon(dom.togglePassBtn, showing ? 'eye' : 'eyeOff', '', 16);
-        dom.togglePassBtn.setAttribute('aria-label', showing ? 'Показать пароль' : 'Скрыть пароль');
+        dom.togglePassBtn.setAttribute('aria-label', nextLabel);
+        dom.togglePassBtn.setAttribute('aria-pressed', String(!showing));
+        dom.togglePassBtn.title = nextLabel;
       });
     }
-    dom.pInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        handleAuth(false);
-      }
-    });
+    for (const authInp of [dom.uInput, dom.pInput, dom.totpInput].filter(Boolean)) {
+      authInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void handleAuth(false);
+        }
+      });
+    }
     dom.logoutBtn.addEventListener('click', async () => {
+      if (dom.logoutBtn.disabled) return;
+      dom.logoutBtn.disabled = true;
       realtime.disconnect();
       try {
         await api('/auth/logout', { method: 'POST' });
-      } catch {}
+      } catch {} finally {
+        dom.logoutBtn.disabled = false;
+      }
       clearSession();
     });
     dom.themeBtn.addEventListener('click', async () => {

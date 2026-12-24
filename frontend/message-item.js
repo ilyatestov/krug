@@ -6,6 +6,7 @@ import {
   renderSafeMarkdownHtml,
 } from './format.js';
 import { setButtonIcon } from './icons.js';
+import { wireInlineConfirm } from './ui.js';
 import {
   createAvatarElement,
   formatThreadReplyCount,
@@ -358,6 +359,8 @@ export function createMessageItemBuilder({
         const eb = document.createElement('button');
         eb.type = 'button';
         eb.textContent = emoji;
+        eb.setAttribute('aria-label', `Реакция ${emoji}`);
+        eb.title = emoji;
         eb.addEventListener('click', () => {
           pop.remove();
           toggleReaction(m.id, emoji);
@@ -401,20 +404,22 @@ export function createMessageItemBuilder({
           ? [state.currentChatInfo.pinned_message_id]
           : [];
       const isPinned = currentPinnedIds.includes(m.id);
-      msgActions.appendChild(
-        mkIconAction('pin', isPinned ? 'Открепить сообщение' : 'Закрепить сообщение', async () => {
-          try {
-            const res = await api(`/chats/${state.currentChatId}/pin`, {
-              method: 'POST',
-              body: JSON.stringify({ message_id: m.id, action: isPinned ? 'unpin' : 'pin' }),
-            });
-            actions.applyPinnedState(res);
-            showToast(isPinned ? 'Сообщение откреплено' : 'Сообщение закреплено');
-          } catch (err) {
-            showToast(err?.message || 'Не удалось изменить закрепление');
-          }
-        })
-      );
+      const pinBtn = mkIconAction('pin', isPinned ? 'Открепить сообщение' : 'Закрепить сообщение', async () => {
+        pinBtn.disabled = true;
+        try {
+          const res = await api(`/chats/${state.currentChatId}/pin`, {
+            method: 'POST',
+            body: JSON.stringify({ message_id: m.id, action: isPinned ? 'unpin' : 'pin' }),
+          });
+          actions.applyPinnedState(res);
+          showToast(isPinned ? 'Сообщение откреплено' : 'Сообщение закреплено');
+        } catch (err) {
+          showToast(err?.message || 'Не удалось изменить закрепление');
+        } finally {
+          pinBtn.disabled = false;
+        }
+      });
+      msgActions.appendChild(pinBtn);
     }
 
     msgActions.appendChild(
@@ -440,11 +445,18 @@ export function createMessageItemBuilder({
           const inp = document.createElement('textarea');
           inp.rows = 4;
           inp.value = m.body;
+          inp.setAttribute('aria-label', 'Текст сообщения');
           const save = document.createElement('button');
           save.type = 'button';
           save.style.marginTop = '0.7rem';
           save.textContent = 'Сохранить';
-          save.addEventListener('click', async () => {
+          const submitEdit = async () => {
+            if (!inp.value.trim()) {
+              showToast('Введите текст сообщения');
+              inp.focus();
+              return;
+            }
+            save.disabled = true;
             try {
               await api(`/chats/${state.currentChatId}/messages/${m.id}`, {
                 method: 'PUT',
@@ -453,7 +465,15 @@ export function createMessageItemBuilder({
               closeModal();
               actions.loadMessages(state.currentChatId);
             } catch (err) {
+              save.disabled = false;
               showToast(err?.message || 'Не удалось сохранить изменения');
+            }
+          };
+          save.addEventListener('click', submitEdit);
+          inp.addEventListener('keydown', (e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              e.preventDefault();
+              void submitEdit();
             }
           });
           body.append(inp, save);
@@ -470,7 +490,10 @@ export function createMessageItemBuilder({
             const res = await api(`/chats/${state.currentChatId}/messages/${m.id}/history`);
             openModal('История изменений', (body) => {
               if (!res.history || res.history.length === 0) {
-                body.textContent = 'Нет истории';
+                const empty = document.createElement('div');
+                empty.className = 'card-item muted-text';
+                empty.textContent = 'Нет истории';
+                body.appendChild(empty);
                 return;
               }
               const stack = document.createElement('div');
@@ -495,16 +518,23 @@ export function createMessageItemBuilder({
       (state.currentChatInfo && ['owner', 'admin'].includes(state.currentChatInfo.my_role)) ||
       (state.currentUser && state.currentUser.role === 'admin');
     if (canDelete) {
-      msgActions.appendChild(
-        mkIconAction('trash', 'Удалить сообщение', async () => {
+      const delMsgBtn = mkIconAction('trash', 'Удалить сообщение', () => {});
+      wireInlineConfirm(
+        delMsgBtn,
+        null,
+        'Удалить?',
+        async () => {
           try {
             await api(`/chats/${state.currentChatId}/messages/${m.id}`, { method: 'DELETE' });
             actions.loadMessages(state.currentChatId);
           } catch (err) {
             showToast(err?.message || 'Не удалось удалить сообщение');
+            return false;
           }
-        })
+        },
+        { onReset: (b) => setButtonIcon(b, 'trash', '', 13) }
       );
+      msgActions.appendChild(delMsgBtn);
     }
 
     div.appendChild(msgActions);

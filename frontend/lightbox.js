@@ -10,6 +10,7 @@ export function createLightboxController({
   showToast,
 }) {
   let lastFocusedEl = null;
+  let slideRequestSeq = 0;
 
   function renderLightboxSlide() {
     if (!dom.lightboxOverlay || state.lightboxSlides.length === 0) return;
@@ -18,31 +19,50 @@ export function createLightboxController({
       state.lightboxIndex = state.lightboxSlides.length - 1;
     }
     const slide = state.lightboxSlides[state.lightboxIndex];
+    const captionText = slide.caption || slide.file?.filename || '';
     if (dom.lightboxCounter) {
       dom.lightboxCounter.textContent = `${state.lightboxIndex + 1} / ${state.lightboxSlides.length}`;
     }
     if (dom.lightboxCaption) {
-      dom.lightboxCaption.textContent = slide.caption || slide.file?.filename || '';
+      dom.lightboxCaption.textContent = captionText;
     }
     if (dom.lightboxPrevBtn) dom.lightboxPrevBtn.classList.toggle('hidden', state.lightboxSlides.length <= 1);
     if (dom.lightboxNextBtn) dom.lightboxNextBtn.classList.toggle('hidden', state.lightboxSlides.length <= 1);
     if (dom.lightboxJumpBtn) dom.lightboxJumpBtn.classList.toggle('hidden', !slide.messageId);
     if (dom.lightboxImg && slide.file) {
+      const reqId = ++slideRequestSeq;
+      dom.lightboxImg.alt = captionText || 'Изображение';
       const cached = state.thumbUrlCache.get(slide.file.id);
       if (cached) {
+        dom.lightboxImg.setAttribute('aria-busy', 'false');
         dom.lightboxImg.src = cached;
       } else {
+        dom.lightboxImg.setAttribute('aria-busy', 'true');
         dom.lightboxImg.removeAttribute('src');
         media
           .fetchFileBlob(slide.file, true)
           .then((blob) => {
             const url = URL.createObjectURL(blob);
             state.thumbUrlCache.set(slide.file.id, url);
-            if (state.lightboxSlides[state.lightboxIndex]?.file?.id === slide.file.id) {
+            if (
+              reqId === slideRequestSeq &&
+              state.lightboxSlides[state.lightboxIndex]?.file?.id === slide.file.id
+            ) {
               dom.lightboxImg.src = url;
+              dom.lightboxImg.setAttribute('aria-busy', 'false');
             }
           })
-          .catch(() => {});
+          .catch(() => {
+            if (
+              reqId === slideRequestSeq &&
+              state.lightboxSlides[state.lightboxIndex]?.file?.id === slide.file.id
+            ) {
+              dom.lightboxImg.setAttribute('aria-busy', 'false');
+              if (typeof showToast === 'function') {
+                showToast('Не удалось загрузить изображение');
+              }
+            }
+          });
       }
     }
   }
@@ -62,8 +82,12 @@ export function createLightboxController({
   }
 
   function closeLightbox() {
+    slideRequestSeq += 1;
     if (dom.lightboxOverlay) dom.lightboxOverlay.classList.add('hidden');
-    if (dom.lightboxImg) dom.lightboxImg.removeAttribute('src');
+    if (dom.lightboxImg) {
+      dom.lightboxImg.setAttribute('aria-busy', 'false');
+      dom.lightboxImg.removeAttribute('src');
+    }
     state.lightboxSlides = [];
     state.lightboxIndex = 0;
     const toRestore = lastFocusedEl;
@@ -143,12 +167,15 @@ export function createLightboxController({
     if (dom.lightboxDownloadBtn) {
       dom.lightboxDownloadBtn.addEventListener('click', async () => {
         const slide = state.lightboxSlides[state.lightboxIndex];
-        if (!slide?.file) return;
+        if (!slide?.file || dom.lightboxDownloadBtn.disabled) return;
+        dom.lightboxDownloadBtn.disabled = true;
         try {
           const blob = await media.fetchFileBlob(slide.file, false);
           triggerFileSave(slide.file, blob);
         } catch (err) {
           showToast(err?.message || 'Не удалось скачать файл');
+        } finally {
+          dom.lightboxDownloadBtn.disabled = false;
         }
       });
     }

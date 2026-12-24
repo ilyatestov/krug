@@ -1,3 +1,5 @@
+import { wireInlineConfirm } from '../ui.js';
+
 function buildHierarchyList(pages) {
   const byParent = new Map();
   const idSet = new Set(pages.map((p) => p.id));
@@ -79,26 +81,39 @@ export async function openWorkspaceWikiModal({
       const topRow = document.createElement('div');
       topRow.className = 'row';
       topRow.style.flexWrap = 'wrap';
+      topRow.style.gap = '0.4rem';
       const searchInput = document.createElement('input');
       searchInput.type = 'search';
       searchInput.placeholder = 'Поиск по страницам Wiki…';
       searchInput.value = searchQuery;
-      searchInput.style.flex = '1';
+      searchInput.style.flex = '1 1 180px';
+      searchInput.style.minWidth = '0';
       searchInput.setAttribute('aria-label', 'Поиск по Wiki');
 
-      const searchBtn = document.createElement('button');
-      searchBtn.type = 'button';
-      searchBtn.className = 'secondary sm';
-      searchBtn.textContent = 'Найти';
-      searchBtn.addEventListener('click', async () => {
+      const runSearch = async () => {
         searchQuery = searchInput.value;
+        searchBtn.disabled = true;
         try {
           await loadPages();
           renderList();
         } catch (err) {
           showToast(err?.message || 'Ошибка поиска');
+          searchBtn.disabled = false;
+        }
+      };
+
+      searchInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          void runSearch();
         }
       });
+
+      const searchBtn = document.createElement('button');
+      searchBtn.type = 'button';
+      searchBtn.className = 'secondary sm';
+      searchBtn.textContent = 'Найти';
+      searchBtn.addEventListener('click', runSearch);
 
       const newBtn = document.createElement('button');
       newBtn.type = 'button';
@@ -147,12 +162,16 @@ export async function openWorkspaceWikiModal({
         card.appendChild(left);
 
         card.addEventListener('click', async () => {
+          if (card.disabled) return;
+          card.disabled = true;
           try {
             const detail = await api(`/workspaces/${workspaceId}/wiki/${page.id}`);
             activePage = detail?.page || null;
             if (activePage) renderView(activePage);
+            else card.disabled = false;
           } catch (err) {
             showToast(err?.message || 'Не удалось открыть страницу');
+            card.disabled = false;
           }
         });
         root.appendChild(card);
@@ -200,15 +219,16 @@ export async function openWorkspaceWikiModal({
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'danger sm';
-      delBtn.textContent = 'Удалить';
-      delBtn.addEventListener('click', async () => {
+      wireInlineConfirm(delBtn, 'Удалить', 'Точно удалить?', async () => {
         try {
           await api(`/workspaces/${workspaceId}/wiki/${page.id}`, { method: 'DELETE' });
           showToast('Страница удалена');
           await loadPages();
           renderList();
+          return true;
         } catch (err) {
           showToast(err?.message || 'Не удалось удалить страницу');
+          return false;
         }
       });
       bar.append(backBtn, editBtn, histBtn, expMd, expJson, delBtn);
@@ -264,16 +284,25 @@ export async function openWorkspaceWikiModal({
 
       try {
         const res = await api(`/workspaces/${workspaceId}/wiki/${page.id}/revisions`);
-        const revs = res?.revisions || [];
+        const revs = Array.isArray(res?.revisions) ? res.revisions : [];
+        if (revs.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'card-item muted-text';
+          empty.textContent = 'История изменений пока пуста.';
+          root.appendChild(empty);
+          return;
+        }
         for (const r of revs) {
           const row = document.createElement('div');
           row.className = 'card-item row';
           row.style.justifyContent = 'space-between';
+          row.style.flexWrap = 'wrap';
+          row.style.gap = '6px';
           const info = document.createElement('div');
           const head = document.createElement('b');
           head.textContent = `v${r.version} · ${r.title}`;
           const meta = document.createElement('div');
-          meta.className = 'muted-text';
+          meta.className = 'muted-text tabular-nums';
           meta.style.fontSize = '0.76rem';
           meta.textContent = `${r.editor_name || ''} · ${formatTime(r.created_at)}`;
           info.append(head, meta);
@@ -283,8 +312,7 @@ export async function openWorkspaceWikiModal({
             const restoreBtn = document.createElement('button');
             restoreBtn.type = 'button';
             restoreBtn.className = 'secondary sm';
-            restoreBtn.textContent = 'Восстановить';
-            restoreBtn.addEventListener('click', async () => {
+            wireInlineConfirm(restoreBtn, 'Восстановить', 'Точно восстановить?', async () => {
               try {
                 const restored = await api(`/workspaces/${workspaceId}/wiki/${page.id}/revisions/${r.id}/restore`, {
                   method: 'POST',
@@ -292,8 +320,10 @@ export async function openWorkspaceWikiModal({
                 activePage = restored?.page || page;
                 showToast(`Восстановлено из версии v${r.version}`);
                 renderView(activePage);
+                return true;
               } catch (err) {
                 showToast(err?.message || 'Не удалось восстановить версию');
+                return false;
               }
             });
             row.appendChild(restoreBtn);
@@ -307,13 +337,28 @@ export async function openWorkspaceWikiModal({
 
     const renderEditor = (page) => {
       root.innerHTML = '';
+      const makeLabel = (text, htmlFor) => {
+        const lbl = document.createElement('label');
+        lbl.textContent = text;
+        if (htmlFor) lbl.htmlFor = htmlFor;
+        lbl.style.margin = '0.2rem 0 0';
+        return lbl;
+      };
+
+      const titleId = `wikiTitle-${workspaceId}`;
+      const parentId = `wikiParent-${workspaceId}`;
+      const contentId = `wikiContent-${workspaceId}`;
+      const chatsId = `wikiChats-${workspaceId}`;
+
       const titleInput = document.createElement('input');
+      titleInput.id = titleId;
       titleInput.placeholder = 'Заголовок страницы';
       titleInput.maxLength = 120;
       titleInput.value = page?.title || '';
       titleInput.setAttribute('aria-label', 'Заголовок страницы Wiki');
 
       const parentSelect = document.createElement('select');
+      parentSelect.id = parentId;
       parentSelect.setAttribute('aria-label', 'Родительский раздел');
       const rootOpt = document.createElement('option');
       rootOpt.value = '';
@@ -329,13 +374,26 @@ export async function openWorkspaceWikiModal({
       }
 
       const contentInput = document.createElement('textarea');
+      contentInput.id = contentId;
       contentInput.rows = 8;
+      contentInput.maxLength = 50000;
       contentInput.placeholder = 'Текст заметки (поддерживается Markdown)…';
       contentInput.value = page?.content || '';
       contentInput.setAttribute('aria-label', 'Содержимое страницы Wiki');
 
+      const contentCounter = document.createElement('div');
+      contentCounter.className = 'muted-text tabular-nums';
+      contentCounter.style.fontSize = '0.74rem';
+      contentCounter.style.textAlign = 'right';
+      const syncCounter = () => {
+        contentCounter.textContent = `${contentInput.value.length} / 50000`;
+      };
+      syncCounter();
+      contentInput.addEventListener('input', syncCounter);
+
       const chatIdsSet = new Set(page?.linked_chat_ids || []);
       const chatSelect = document.createElement('select');
+      chatSelect.id = chatsId;
       chatSelect.multiple = true;
       chatSelect.size = Math.min(4, Math.max(2, (state?.chats || []).length));
       chatSelect.setAttribute('aria-label', 'Связанные чаты');
@@ -360,10 +418,12 @@ export async function openWorkspaceWikiModal({
       cancelBtn.textContent = 'Отмена';
       cancelBtn.addEventListener('click', () => (page ? renderView(page) : renderList()));
 
-      saveBtn.addEventListener('click', async () => {
+      const submitWiki = async () => {
+        if (saveBtn.disabled) return;
         const title = titleInput.value.trim();
         if (!title) {
           showToast('Укажите заголовок');
+          titleInput.focus();
           return;
         }
         const linkedChatIds = Array.from(chatSelect.selectedOptions).map((o) => Number(o.value));
@@ -387,10 +447,34 @@ export async function openWorkspaceWikiModal({
           showToast(err?.message || 'Ошибка сохранения');
           saveBtn.disabled = false;
         }
+      };
+      saveBtn.addEventListener('click', submitWiki);
+      titleInput.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void submitWiki();
+        }
+      });
+      contentInput.addEventListener('keydown', (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          void submitWiki();
+        }
       });
 
       actions.append(saveBtn, cancelBtn);
-      root.append(titleInput, parentSelect, contentInput, chatSelect, actions);
+      root.append(
+        makeLabel('Заголовок страницы', titleId),
+        titleInput,
+        makeLabel('Родительский раздел', parentId),
+        parentSelect,
+        makeLabel('Содержимое (Markdown)', contentId),
+        contentInput,
+        contentCounter,
+        makeLabel('Связанные чаты (необязательно)', chatsId),
+        chatSelect,
+        actions
+      );
     };
 
     renderList();

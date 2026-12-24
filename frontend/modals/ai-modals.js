@@ -77,8 +77,10 @@ export async function openAiToolsModal({
       consentCard.className = 'card-item row';
       consentCard.style.justifyContent = 'space-between';
       const consentLabel = document.createElement('label');
+      consentLabel.htmlFor = 'aiUserConsentToggle';
       consentLabel.textContent = 'Личное согласие на обработку моих запросов AI';
       const consentCb = document.createElement('input');
+      consentCb.id = 'aiUserConsentToggle';
       consentCb.type = 'checkbox';
       consentCb.checked = Boolean(status.user_opt_in);
       consentCb.addEventListener('change', async () => {
@@ -112,22 +114,27 @@ export async function openAiToolsModal({
         parentInp.type = 'number';
         parentInp.min = '1';
         parentInp.placeholder = 'ID сообщения (для треда)';
-        parentInp.style.flex = '1';
+        parentInp.style.flex = '1 1 160px';
+        parentInp.setAttribute('aria-label', 'ID сообщения для сводки треда');
         const dailyBtn = document.createElement('button');
         dailyBtn.type = 'button';
         dailyBtn.className = 'secondary sm';
         dailyBtn.textContent = 'Сводка за день';
-        dailyBtn.disabled = !(canUseBase && policy.summaries_enabled);
+        const canSummarize = Boolean(canUseBase && policy.summaries_enabled);
+        dailyBtn.disabled = !canSummarize;
         const threadBtn = document.createElement('button');
         threadBtn.type = 'button';
         threadBtn.className = 'secondary sm';
         threadBtn.textContent = 'Сводка треда';
-        threadBtn.disabled = !(canUseBase && policy.summaries_enabled);
+        threadBtn.disabled = !canSummarize;
         const sumOut = document.createElement('div');
         sumOut.className = 'muted-text';
         sumOut.style.whiteSpace = 'pre-wrap';
 
         const runSummary = async (mode) => {
+          if (dailyBtn.disabled || threadBtn.disabled) return;
+          dailyBtn.disabled = true;
+          threadBtn.disabled = true;
           sumOut.textContent = 'Готовлю сводку…';
           try {
             const payload =
@@ -139,6 +146,9 @@ export async function openAiToolsModal({
             sumOut.textContent = `${res.summary}\n\n(Проанализировано сообщений: ${res.message_count})`;
           } catch (err) {
             sumOut.textContent = err?.message || 'Не удалось создать сводку';
+          } finally {
+            dailyBtn.disabled = !canSummarize;
+            threadBtn.disabled = !canSummarize;
           }
         };
 
@@ -155,23 +165,29 @@ export async function openAiToolsModal({
       searchTitle.textContent = 'Семантический поиск (доступные чаты и Wiki)';
       const searchRow = document.createElement('div');
       searchRow.className = 'row';
+      searchRow.style.flexWrap = 'wrap';
       const searchInp = document.createElement('input');
       searchInp.placeholder = 'Опишите, что нужно найти по смыслу…';
-      searchInp.style.flex = '1';
+      searchInp.style.flex = '1 1 180px';
+      searchInp.setAttribute('aria-label', 'Запрос для семантического поиска');
       const searchBtn = document.createElement('button');
       searchBtn.type = 'button';
       searchBtn.className = 'secondary sm';
       searchBtn.textContent = 'Найти';
-      searchBtn.disabled = !(canUseBase && policy.semantic_search_enabled);
+      const canSearch = Boolean(canUseBase && policy.semantic_search_enabled);
+      searchBtn.disabled = !canSearch;
       const searchOut = document.createElement('div');
       searchOut.className = 'stack';
 
-      searchBtn.addEventListener('click', async () => {
+      const runSemanticSearch = async () => {
+        if (searchBtn.disabled) return;
         const q = searchInp.value.trim();
         if (q.length < 2) {
           showToast('Введите запрос от 2 символов');
+          searchInp.focus();
           return;
         }
+        searchBtn.disabled = true;
         searchOut.innerHTML = '';
         const loading = document.createElement('div');
         loading.className = 'muted-text';
@@ -209,6 +225,15 @@ export async function openAiToolsModal({
           errEl.className = 'muted-text';
           errEl.textContent = err?.message || 'Ошибка семантического поиска';
           searchOut.appendChild(errEl);
+        } finally {
+          searchBtn.disabled = !canSearch;
+        }
+      };
+      searchBtn.addEventListener('click', runSemanticSearch);
+      searchInp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void runSemanticSearch();
         }
       });
 
@@ -227,7 +252,8 @@ export async function openAiToolsModal({
       msgIdInp.type = 'number';
       msgIdInp.min = '1';
       msgIdInp.placeholder = 'ID сообщения';
-      msgIdInp.style.flex = '1';
+      msgIdInp.style.flex = '1 1 130px';
+      msgIdInp.setAttribute('aria-label', 'ID сообщения для расшифровки или перевода');
       const langSel = document.createElement('select');
       langSel.setAttribute('aria-label', 'Язык перевода');
       for (const l of langs.length ? langs : [{ code: 'ru', label: 'русский' }, { code: 'en', label: 'английский' }]) {
@@ -236,41 +262,51 @@ export async function openAiToolsModal({
         opt.textContent = l.label;
         langSel.appendChild(opt);
       }
+      const canTranscribe = Boolean(canUseBase && policy.transcription_enabled);
+      const canTranslate = Boolean(canUseBase && policy.translation_enabled);
       const trnBtn = document.createElement('button');
       trnBtn.type = 'button';
       trnBtn.className = 'secondary sm';
       trnBtn.textContent = 'Расшифровать голос';
-      trnBtn.disabled = !(canUseBase && policy.transcription_enabled);
+      trnBtn.disabled = !canTranscribe;
       const trBtn = document.createElement('button');
       trBtn.type = 'button';
       trBtn.className = 'secondary sm';
       trBtn.textContent = 'Перевести';
-      trBtn.disabled = !(canUseBase && policy.translation_enabled);
+      trBtn.disabled = !canTranslate;
       const msgOut = document.createElement('div');
       msgOut.className = 'muted-text';
       msgOut.style.whiteSpace = 'pre-wrap';
 
       trnBtn.addEventListener('click', async () => {
+        if (trnBtn.disabled) return;
         const id = Number(msgIdInp.value || 0);
         if (!id) {
           showToast('Укажите ID голосового сообщения');
+          msgIdInp.focus();
           return;
         }
+        trnBtn.disabled = true;
         msgOut.textContent = 'Расшифровываю аудио…';
         try {
           const res = await api(`/ai/messages/${id}/transcribe`, { method: 'POST' });
           msgOut.textContent = res.transcript || '';
         } catch (err) {
           msgOut.textContent = err?.message || 'Не удалось расшифровать сообщение';
+        } finally {
+          trnBtn.disabled = !canTranscribe;
         }
       });
 
       trBtn.addEventListener('click', async () => {
+        if (trBtn.disabled) return;
         const id = Number(msgIdInp.value || 0);
         if (!id) {
           showToast('Укажите ID сообщения для перевода');
+          msgIdInp.focus();
           return;
         }
+        trBtn.disabled = true;
         msgOut.textContent = 'Перевожу сообщение…';
         try {
           const res = await api(`/ai/messages/${id}/translate`, {
@@ -280,6 +316,8 @@ export async function openAiToolsModal({
           msgOut.textContent = res.translation || '';
         } catch (err) {
           msgOut.textContent = err?.message || 'Не удалось перевести сообщение';
+        } finally {
+          trBtn.disabled = !canTranslate;
         }
       });
 

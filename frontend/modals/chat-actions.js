@@ -44,21 +44,30 @@ export function openForwardMessageModal({
         btn.type = 'button';
         btn.className = 'secondary';
         btn.style.justifyContent = 'space-between';
+        btn.style.gap = '0.5rem';
         const left = document.createElement('span');
         left.className = 'row';
+        left.style.minWidth = '0';
+        left.style.flex = '1';
         left.append(createAvatarElement(c.title || `#${c.id}`, c.id, true, avPath, fetchAvatarUrl));
         const label = document.createElement('span');
         label.textContent = c.title || `Чат #${c.id}`;
+        label.style.minWidth = '0';
+        label.style.overflow = 'hidden';
+        label.style.textOverflow = 'ellipsis';
+        label.style.whiteSpace = 'nowrap';
         left.appendChild(label);
         btn.appendChild(left);
         if (isSavedTarget(item)) {
           const hint = document.createElement('span');
           hint.className = 'muted-text';
+          hint.style.flexShrink = '0';
           hint.textContent = 'Заметки';
           btn.appendChild(hint);
         } else if (c.kind === 'channel') {
           const hint = document.createElement('span');
           hint.className = 'muted-text';
+          hint.style.flexShrink = '0';
           hint.textContent = 'Канал';
           btn.appendChild(hint);
         }
@@ -186,8 +195,10 @@ export function openCreatePollModal({
     stack.className = 'stack';
 
     const qLabel = document.createElement('label');
+    qLabel.htmlFor = 'pollQuestionInput';
     qLabel.textContent = 'Вопрос';
     const qInput = document.createElement('input');
+    qInput.id = 'pollQuestionInput';
     qInput.placeholder = 'Например: Во сколько созвонимся сегодня?';
     qInput.maxLength = 240;
 
@@ -199,9 +210,11 @@ export function openCreatePollModal({
     const optionInputs = [];
     const syncRemoveButtons = () => {
       const rows = optsWrap.querySelectorAll('.poll-modal-opt-row');
-      rows.forEach((row) => {
+      rows.forEach((row, idx) => {
         const rm = row.querySelector('.poll-modal-opt-rm');
         if (rm) rm.disabled = optionInputs.length <= 2;
+        const inp = row.querySelector('input');
+        if (inp) inp.setAttribute('aria-label', `Вариант ответа ${idx + 1}`);
       });
     };
 
@@ -210,8 +223,21 @@ export function openCreatePollModal({
       const row = document.createElement('div');
       row.className = 'row poll-modal-opt-row';
       const inp = document.createElement('input');
-      inp.placeholder = placeholderText || `Вариант ${optionInputs.length + 1}`;
+      const num = optionInputs.length + 1;
+      inp.placeholder = placeholderText || `Вариант ${num}`;
+      inp.setAttribute('aria-label', `Вариант ответа ${num}`);
       inp.maxLength = 120;
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const idx = optionInputs.indexOf(inp);
+          if (idx >= 0 && idx < optionInputs.length - 1) {
+            optionInputs[idx + 1]?.focus();
+          } else {
+            createBtn.click();
+          }
+        }
+      });
       const rmBtn = document.createElement('button');
       rmBtn.type = 'button';
       rmBtn.className = 'secondary sm poll-modal-opt-rm';
@@ -295,6 +321,13 @@ export function openCreatePollModal({
       }
     });
 
+    qInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        optionInputs[0]?.focus();
+      }
+    });
+
     stack.append(qLabel, qInput, optsLabel, optsWrap, addOptBtn, multiLbl, errBox, createBtn);
     body.appendChild(stack);
     qInput.focus();
@@ -339,8 +372,10 @@ export function openAttachmentCaptionModal({
     stack.appendChild(fileCard);
 
     const capLbl = document.createElement('label');
+    capLbl.htmlFor = 'attachmentCaptionInput';
     capLbl.textContent = 'Подпись к файлу (необязательно)';
     const capInp = document.createElement('textarea');
+    capInp.id = 'attachmentCaptionInput';
     capInp.rows = 2;
     capInp.maxLength = 2000;
     capInp.placeholder = 'Добавьте комментарий или оставьте пустым…';

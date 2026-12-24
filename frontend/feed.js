@@ -10,6 +10,7 @@ import {
 import { createIcon } from './icons.js';
 import { createMessageWindowRenderer } from './message-window.js';
 import { openForwardMessageModal } from './modals.js';
+import { wireInlineConfirm } from './ui.js';
 
 export function createFeedController({
   state,
@@ -22,6 +23,8 @@ export function createFeedController({
   closeModal,
   showToast,
 }) {
+  let selectionDeleteConfirm = null;
+
   function isNearBottom() {
     if (!dom.messagesEl) return true;
     return dom.messagesEl.scrollHeight - dom.messagesEl.scrollTop - dom.messagesEl.clientHeight < 140;
@@ -126,6 +129,7 @@ export function createFeedController({
   function syncSelectionUi() {
     if (dom.selectModeBtn) {
       dom.selectModeBtn.classList.toggle('active', state.selectionMode);
+      dom.selectModeBtn.setAttribute('aria-pressed', state.selectionMode ? 'true' : 'false');
     }
     if (!dom.selectionBar) return;
     dom.selectionBar.classList.toggle('hidden', !state.selectionMode);
@@ -134,7 +138,12 @@ export function createFeedController({
     }
     const hasSelection = state.selectedMsgIds.size > 0;
     if (dom.selectionForwardBtn) dom.selectionForwardBtn.disabled = !hasSelection;
-    if (dom.selectionDeleteBtn) dom.selectionDeleteBtn.disabled = !hasSelection;
+    if (dom.selectionDeleteBtn) {
+      dom.selectionDeleteBtn.disabled = !hasSelection;
+      if (selectionDeleteConfirm && (!state.selectionMode || !hasSelection)) {
+        selectionDeleteConfirm.reset();
+      }
+    }
   }
 
   function setSelectionMode(enabled) {
@@ -194,10 +203,24 @@ export function createFeedController({
       }
     } catch (err) {
       dom.messagesEl.innerHTML = '';
-      const e = document.createElement('div');
-      e.className = 'muted-text';
-      e.textContent = err.message;
-      dom.messagesEl.appendChild(e);
+      const wrap = document.createElement('div');
+      wrap.className = 'messages-empty';
+      const title = document.createElement('div');
+      title.className = 'empty-title';
+      title.textContent = 'Не удалось загрузить сообщения';
+      const sub = document.createElement('div');
+      sub.className = 'empty-sub';
+      sub.textContent = err?.message || 'Проверьте соединение с сервером';
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'secondary sm';
+      retryBtn.textContent = 'Повторить';
+      retryBtn.addEventListener('click', () => {
+        retryBtn.disabled = true;
+        void loadMessages(chatId);
+      });
+      wrap.append(title, sub, retryBtn);
+      dom.messagesEl.appendChild(wrap);
     }
   }
 
@@ -423,24 +446,28 @@ export function createFeedController({
       });
     }
     if (dom.selectionDeleteBtn) {
-      dom.selectionDeleteBtn.addEventListener('click', async () => {
-        const ids = Array.from(state.selectedMsgIds);
-        if (!state.currentChatId || ids.length === 0) return;
-        dom.selectionDeleteBtn.disabled = true;
-        try {
-          const res = await api(`/chats/${state.currentChatId}/messages/bulk-delete`, {
-            method: 'POST',
-            body: JSON.stringify({ message_ids: ids }),
-          });
-          setSelectionMode(false);
-          showToast(`Удалено сообщений: ${res.deleted || 0}`);
-          loadMessages(state.currentChatId);
-          actions.loadChats();
-        } catch (err) {
-          dom.selectionDeleteBtn.disabled = false;
-          showToast(err?.message || 'Не удалось удалить выбранные сообщения');
+      selectionDeleteConfirm = wireInlineConfirm(
+        dom.selectionDeleteBtn,
+        'Удалить',
+        'Точно удалить?',
+        async () => {
+          const ids = Array.from(state.selectedMsgIds);
+          if (!state.currentChatId || ids.length === 0) return false;
+          try {
+            const res = await api(`/chats/${state.currentChatId}/messages/bulk-delete`, {
+              method: 'POST',
+              body: JSON.stringify({ message_ids: ids }),
+            });
+            setSelectionMode(false);
+            showToast(`Удалено сообщений: ${res.deleted || 0}`);
+            loadMessages(state.currentChatId);
+            actions.loadChats();
+          } catch (err) {
+            showToast(err?.message || 'Не удалось удалить выбранные сообщения');
+            return false;
+          }
         }
-      });
+      );
     }
   }
 

@@ -6,3 +6,4 @@
 -keep class com.krug.chat.DraftSyncWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-dontwarn com.google.firebase.**

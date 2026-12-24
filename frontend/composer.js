@@ -47,6 +47,7 @@ export function createComposerController({
     if (dom.emojiPicker) dom.emojiPicker.classList.add('hidden');
     if (dom.emojiBtn) {
       dom.emojiBtn.classList.remove('active');
+      dom.emojiBtn.setAttribute('aria-expanded', 'false');
       if (restoreFocus && typeof dom.emojiBtn.focus === 'function') dom.emojiBtn.focus();
     }
   }
@@ -274,6 +275,7 @@ export function createComposerController({
         const isHidden = dom.emojiPicker.classList.contains('hidden');
         dom.emojiPicker.classList.toggle('hidden', !isHidden);
         dom.emojiBtn.classList.toggle('active', isHidden);
+        dom.emojiBtn.setAttribute('aria-expanded', String(isHidden));
         if (isHidden) dom.emojiPicker.querySelector('.emoji-picker-btn')?.focus();
       });
       dom.emojiPicker.addEventListener('keydown', (e) => {
@@ -498,52 +500,29 @@ export function createComposerController({
       });
     }
 
+    const setVoiceUi = (rec) => {
+      if (dom.voiceRecordBar) dom.voiceRecordBar.classList.toggle('hidden', !rec);
+      if (!dom.voiceBtn) return;
+      dom.voiceBtn.classList.toggle('recording', rec);
+      dom.voiceBtn.setAttribute('aria-pressed', String(rec));
+      dom.voiceBtn.setAttribute('aria-label', rec ? 'Остановить запись голосового' : 'Записать голосовое сообщение');
+      setButtonIcon(dom.voiceBtn, rec ? 'stop' : 'mic', '', 18);
+    };
     const voiceRecorder = createVoiceRecorder({
-      onTick: (sec) => {
-        if (dom.voiceRecordTimer) dom.voiceRecordTimer.textContent = formatVoiceDuration(sec);
-        sendTypingSignal('recording_voice');
-      },
-      onFinish: (file, durationSec) => {
-        if (dom.voiceRecordBar) dom.voiceRecordBar.classList.add('hidden');
-        if (dom.voiceBtn) {
-          dom.voiceBtn.classList.remove('recording');
-          setButtonIcon(dom.voiceBtn, 'mic', '', 18);
-        }
-        void uploadAndSendFile(file, { msgType: 'voice', voiceDurationSec: durationSec });
-      },
-      onCancel: () => {
-        if (dom.voiceRecordBar) dom.voiceRecordBar.classList.add('hidden');
-        if (dom.voiceBtn) {
-          dom.voiceBtn.classList.remove('recording');
-          setButtonIcon(dom.voiceBtn, 'mic', '', 18);
-        }
-      },
-      onError: (err) => {
-        if (dom.voiceRecordBar) dom.voiceRecordBar.classList.add('hidden');
-        if (dom.voiceBtn) {
-          dom.voiceBtn.classList.remove('recording');
-          setButtonIcon(dom.voiceBtn, 'mic', '', 18);
-        }
-        showToast(err?.message || 'Ошибка записи голосового сообщения');
-      },
+      onTick: (sec) => { if (dom.voiceRecordTimer) dom.voiceRecordTimer.textContent = formatVoiceDuration(sec); sendTypingSignal('recording_voice'); },
+      onFinish: (file, durationSec) => { setVoiceUi(false); void uploadAndSendFile(file, { msgType: 'voice', voiceDurationSec: durationSec }); },
+      onCancel: () => setVoiceUi(false),
+      onError: (err) => { setVoiceUi(false); showToast(err?.message || 'Ошибка записи голосового сообщения'); },
     });
 
     if (dom.voiceBtn) {
       dom.voiceBtn.addEventListener('click', async () => {
         if (!state.currentChatId || !canWriteInCurrentChat()) return;
-        if (voiceRecorder.isRecording()) {
-          voiceRecorder.stop();
-          return;
-        }
-        if (!isVoiceRecordingSupported()) {
-          showToast('Браузер не поддерживает запись голосовых сообщений');
-          return;
-        }
+        if (voiceRecorder.isRecording()) { voiceRecorder.stop(); return; }
+        if (!isVoiceRecordingSupported()) { showToast('Браузер не поддерживает запись голосовых сообщений'); return; }
         try {
           await voiceRecorder.start();
-          if (dom.voiceRecordBar) dom.voiceRecordBar.classList.remove('hidden');
-          dom.voiceBtn.classList.add('recording');
-          setButtonIcon(dom.voiceBtn, 'stop', '', 18);
+          setVoiceUi(true);
           sendTypingSignal('recording_voice');
         } catch (err) {
           showToast(err?.message || 'Не удалось начать запись голосового сообщения');

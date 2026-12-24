@@ -320,6 +320,8 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
     if (loading) return;
     try {
       loading = true;
+      playBtn.disabled = true;
+      playBtn.setAttribute('aria-busy', 'true');
       const el = await ensureAudio();
       el.playbackRate = VOICE_SPEEDS[speedIdx];
       if (!el.paused) {
@@ -342,18 +344,28 @@ export function buildVoicePlayerElement({ file, durationSec, fetchFileBlob, thum
       }
     } finally {
       loading = false;
+      playBtn.disabled = false;
+      playBtn.removeAttribute('aria-busy');
     }
   });
 
   seekInput.addEventListener('input', async () => {
     updateBars(Number(seekInput.value) || 0);
+    if (loading) return;
     try {
+      loading = true;
       const el = await ensureAudio();
       if (Number.isFinite(el.duration) && el.duration > 0) {
         el.currentTime = (Number(seekInput.value) / 100) * el.duration;
         syncUi();
       }
-    } catch {}
+    } catch (err) {
+      if (typeof showToast === 'function') {
+        showToast(err?.message || 'Не удалось загрузить голосовое сообщение');
+      }
+    } finally {
+      loading = false;
+    }
   });
 
   return wrap;

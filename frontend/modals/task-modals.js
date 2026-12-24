@@ -1,4 +1,5 @@
 import { setButtonIcon } from '../icons.js';
+import { wireInlineConfirm } from '../ui.js';
 
 export function formatTaskProgress(done, total) {
   const t = Math.max(0, Number(total) || 0);
@@ -199,17 +200,22 @@ export async function openChatTasksModal({
           delBtn.setAttribute('aria-label', 'Удалить задачу');
           delBtn.title = 'Удалить задачу';
           setButtonIcon(delBtn, 'trash', '', 13);
-          delBtn.addEventListener('click', async () => {
-            delBtn.disabled = true;
-            try {
-              await api(`/chats/${chatId}/tasks/${task.id}`, { method: 'DELETE' });
-              tasks = tasks.filter((item) => item.id !== task.id);
-              renderList();
-            } catch (err) {
-              delBtn.disabled = false;
-              showToast(err?.message || 'Не удалось удалить задачу');
-            }
-          });
+          wireInlineConfirm(
+            delBtn,
+            null,
+            'Удалить?',
+            async () => {
+              try {
+                await api(`/chats/${chatId}/tasks/${task.id}`, { method: 'DELETE' });
+                tasks = tasks.filter((item) => item.id !== task.id);
+                renderList();
+              } catch (err) {
+                showToast(err?.message || 'Не удалось удалить задачу');
+                return false;
+              }
+            },
+            { onReset: (b) => setButtonIcon(b, 'trash', '', 13) }
+          );
           row.appendChild(delBtn);
         }
 
@@ -220,7 +226,11 @@ export async function openChatTasksModal({
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const title = titleInput.value.trim();
-      if (!title) return;
+      if (!title) {
+        showToast('Введите название задачи');
+        titleInput.focus();
+        return;
+      }
       addBtn.disabled = true;
       try {
         const res = await api(`/chats/${chatId}/tasks`, {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krug-shell-v33';
+const CACHE_NAME = 'krug-shell-v40';
 const MEDIA_CACHE_NAME = 'krug-media-v1';
 const MAX_MEDIA_CACHE_ENTRIES = 60;
 const MAX_MEDIA_CACHE_BYTES = 5 * 1024 * 1024;

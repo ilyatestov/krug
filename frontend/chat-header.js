@@ -410,7 +410,8 @@ export function createChatController({
     }
     if (dom.muteChatBtn) {
       dom.muteChatBtn.addEventListener('click', async () => {
-        if (!state.currentChatId) return;
+        if (!state.currentChatId || dom.muteChatBtn.disabled) return;
+        dom.muteChatBtn.disabled = true;
         try {
           const res = await api(`/chats/${state.currentChatId}/mute`, {
             method: 'POST',
@@ -422,6 +423,8 @@ export function createChatController({
           showToast(res.muted ? 'Уведомления чата отключены' : 'Уведомления чата включены');
         } catch (err) {
           showToast(err.message);
+        } finally {
+          dom.muteChatBtn.disabled = false;
         }
       });
     }
@@ -452,8 +455,9 @@ export function createChatController({
       });
     }
     dom.unpinBtn.addEventListener('click', async () => {
-      if (!state.currentChatId) return;
+      if (!state.currentChatId || dom.unpinBtn.disabled) return;
       const activePinned = state.pinnedList[state.activePinnedIdx] || state.pinnedList[0];
+      dom.unpinBtn.disabled = true;
       try {
         const res = await api(`/chats/${state.currentChatId}/pin`, {
           method: 'POST',
@@ -467,6 +471,8 @@ export function createChatController({
         showToast('Сообщение откреплено');
       } catch (err) {
         showToast(err.message);
+      } finally {
+        dom.unpinBtn.disabled = false;
       }
     });
     bindChatSearchEvents({ state, dom, api, actions, showToast });

@@ -13,6 +13,7 @@ import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
+import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.net.http.SslError;
@@ -25,16 +26,19 @@ import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Base64InputStream;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -47,6 +51,7 @@ import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
@@ -59,12 +64,11 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
 
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -80,6 +84,7 @@ public class MainActivity extends AppCompatActivity {
     private static final String PREFS_NAME = "krug_prefs";
     private static final String KEY_SERVER_URL = "server_url";
     private static final String KEY_MIRROR_URLS = "mirror_urls";
+    private static final String KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested";
     private static final long MAX_BASE64_SAVE_BYTES = 32L * 1024L * 1024L;
 
     private final ExecutorService fileIoExecutor = Executors.newSingleThreadExecutor();
@@ -93,6 +98,8 @@ public class MainActivity extends AppCompatActivity {
     private WebChromeClient.FileChooserParams pendingChooserParams;
     @Nullable
     private Uri pendingCameraUri;
+    @Nullable
+    private File pendingCameraFile;
     @Nullable
     private PermissionRequest pendingWebPermissionRequest;
     @Nullable
@@ -108,28 +115,39 @@ public class MainActivity extends AppCompatActivity {
     private volatile String authToken = "";
     private volatile String currentTrustedWebUrl = "";
     private volatile boolean showingInternalErrorPage = false;
-    private String activeServerUrl = "";
+    private volatile String activeServerUrl = "";
+    private boolean networkCallbackRegistered = false;
+    @Nullable
+    private ConnectivityManager.NetworkCallback networkCallback;
     private final Set<String> failedMirrorsInCycle = new HashSet<>();
 
     private final ActivityResultLauncher<Intent> filePickerLauncher =
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                File camFile = pendingCameraFile;
+                Uri camUri = pendingCameraUri;
+                pendingCameraFile = null;
+                pendingCameraUri = null;
                 if (pendingFileCallback == null) {
-                    pendingCameraUri = null;
+                    deleteFileQuietly(camFile);
                     return;
                 }
                 Uri[] uris = null;
+                boolean usedCameraUri = false;
                 if (result.getResultCode() == Activity.RESULT_OK) {
                     Intent data = result.getData();
                     if (data != null) {
                         uris = WebChromeClient.FileChooserParams.parseResult(result.getResultCode(), data);
                     }
-                    if ((uris == null || uris.length == 0) && pendingCameraUri != null) {
-                        uris = new Uri[]{pendingCameraUri};
+                    if ((uris == null || uris.length == 0) && camUri != null) {
+                        uris = new Uri[]{camUri};
+                        usedCameraUri = true;
                     }
+                }
+                if (!usedCameraUri && camFile != null) {
+                    deleteFileQuietly(camFile);
                 }
                 pendingFileCallback.onReceiveValue(uris);
                 pendingFileCallback = null;
-                pendingCameraUri = null;
             });
 
     private final ActivityResultLauncher<String> cameraPermissionLauncher =
@@ -151,28 +169,32 @@ public class MainActivity extends AppCompatActivity {
                 if (req == null) {
                     return;
                 }
-                boolean granted = true;
+                List<String> grantedResources = new ArrayList<>();
                 if (resources != null) {
                     for (String res : resources) {
                         if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
-                                && !Boolean.TRUE.equals(result.get(Manifest.permission.RECORD_AUDIO))
-                                && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                                        != PackageManager.PERMISSION_GRANTED) {
-                            granted = false;
-                        }
-                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
-                                && !Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA))
-                                && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                                        != PackageManager.PERMISSION_GRANTED) {
-                            granted = false;
+                                && (Boolean.TRUE.equals(result.get(Manifest.permission.RECORD_AUDIO))
+                                        || ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                                                == PackageManager.PERMISSION_GRANTED)) {
+                            grantedResources.add(res);
+                        } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                                && (Boolean.TRUE.equals(result.get(Manifest.permission.CAMERA))
+                                        || ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                                                == PackageManager.PERMISSION_GRANTED)) {
+                            grantedResources.add(res);
                         }
                     }
                 }
-                if (granted && resources != null && resources.length > 0) {
-                    req.grant(resources);
+                if (!grantedResources.isEmpty()) {
+                    req.grant(grantedResources.toArray(new String[0]));
                 } else {
                     req.deny();
                 }
+            });
+
+    private final ActivityResultLauncher<String> notificationPermissionLauncher =
+            registerForActivityResult(new ActivityResultContracts.RequestPermission(), granted -> {
+                // Notification permission result is checked dynamically in KrugFcmHelper.
             });
 
     private final ActivityResultLauncher<String> storagePermissionLauncher =
@@ -199,11 +221,6 @@ public class MainActivity extends AppCompatActivity {
         rootContainer = new FrameLayout(this);
         swipeRefreshLayout = new SwipeRefreshLayout(this);
         swipeRefreshLayout.setColorSchemeColors(0xFF2563EB);
-        webView = new WebView(this);
-        swipeRefreshLayout.addView(webView, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-        ));
         rootContainer.addView(swipeRefreshLayout, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -212,7 +229,6 @@ public class MainActivity extends AppCompatActivity {
 
         boolean initialDark = (getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        applyThemeToSystemBars(initialDark ? "dark" : "light");
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer, (view, windowInsets) -> {
             Insets safeInsets = windowInsets.getInsets(
@@ -226,27 +242,116 @@ public class MainActivity extends AppCompatActivity {
         ViewCompat.requestApplyInsets(rootContainer);
 
         swipeRefreshLayout.setOnRefreshListener(() -> {
-            if (webView != null) {
-                String currentUrl = webView.getUrl();
-                if (currentUrl == null || currentUrl.startsWith("about:") || currentUrl.startsWith("data:")) {
-                    loadPrimaryOrReset();
-                } else {
-                    webView.reload();
-                }
+            if (webView == null) {
+                swipeRefreshLayout.setRefreshing(false);
+                return;
             }
+            String currentUrl = webView.getUrl();
+            if (currentUrl == null || currentUrl.startsWith("about:") || currentUrl.startsWith("data:")) {
+                loadPrimaryOrReset();
+                return;
+            }
+            webView.evaluateJavascript(
+                    "(function(){var c=document.getElementById('callOverlay');return (c&&!c.classList.contains('hidden'))?'call':'ok';})();",
+                    value -> {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        if ("\"call\"".equals(value)) {
+                            swipeRefreshLayout.setRefreshing(false);
+                            Toast.makeText(
+                                    MainActivity.this,
+                                    "Во время звонка обновление отключено",
+                                    Toast.LENGTH_SHORT
+                            ).show();
+                            return;
+                        }
+                        if (webView != null) {
+                            webView.reload();
+                        }
+                    }
+            );
         });
         swipeRefreshLayout.setOnChildScrollUpCallback((parent, child) ->
-                !innerScrollAtTop || webView.getScrollY() > 0
+                !innerScrollAtTop || (webView != null && webView.getScrollY() > 0)
         );
+
+        KrugFcmHelper.ensureNotificationChannel(this);
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG);
+        applyRecentsPrivacyFlag();
+        cleanupStaleCameraFiles();
+        initWebView(initialDark ? "dark" : "light");
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (webView == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                    return;
+                }
+                webView.evaluateJavascript(
+                        "(function(){"
+                                + "var lb=document.getElementById('lightboxOverlay');"
+                                + "if(lb&&!lb.classList.contains('hidden')){document.getElementById('lightboxCloseBtn')?.click();return 'handled';}"
+                                + "var ep=document.getElementById('emojiPicker');"
+                                + "if(ep&&!ep.classList.contains('hidden')){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return 'handled';}"
+                                + "var m=document.getElementById('modalBackdrop');"
+                                + "if(m&&window.getComputedStyle(m).display!=='none'){document.getElementById('modalCloseBtn')?.click();return 'handled';}"
+                                + "var sb=document.getElementById('searchBar');"
+                                + "if(sb&&sb.style.display==='flex'){sb.style.display='none';return 'handled';}"
+                                + "var sel=document.getElementById('selectionBar');"
+                                + "if(sel&&!sel.classList.contains('hidden')){document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return 'handled';}"
+                                + "var a=document.getElementById('app');"
+                                + "if(a&&a.classList.contains('chat-open')){document.getElementById('mobileBackBtn')?.click();return 'handled';}"
+                                + "return 'pass';"
+                                + "})();",
+                        value -> {
+                            if ("\"handled\"".equals(value) || isFinishing() || isDestroyed()) {
+                                return;
+                            }
+                            if (webView != null && webView.canGoBack()) {
+                                webView.goBack();
+                            } else {
+                                setEnabled(false);
+                                getOnBackPressedDispatcher().onBackPressed();
+                                setEnabled(true);
+                            }
+                        }
+                );
+            }
+        });
+
+        String initialTarget = getIntent() != null
+                ? resolveTrustedTargetUrl(getIntent().getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL))
+                : null;
+        if (initialTarget != null) {
+            failedMirrorsInCycle.clear();
+            activeServerUrl = getConfiguredServerUrl();
+            if (webView != null) {
+                webView.loadUrl(initialTarget);
+            }
+        } else {
+            loadPrimaryOrReset();
+        }
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
+    private void initWebView(String themeMode) {
+        webView = new WebView(this);
+        swipeRefreshLayout.addView(webView, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+        ));
+        applyThemeToSystemBars(themeMode);
 
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
-        cookieManager.setAcceptThirdPartyCookies(webView, true);
+        cookieManager.setAcceptThirdPartyCookies(webView, false);
 
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true);
@@ -256,7 +361,6 @@ public class MainActivity extends AppCompatActivity {
         settings.setLoadWithOverviewMode(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setUserAgentString(settings.getUserAgentString() + " KrugAndroid/" + BuildConfig.VERSION_NAME);
-        KrugFcmHelper.ensureNotificationChannel(this);
         updateWebViewCacheMode();
 
         webView.addJavascriptInterface(new KrugAndroidBridge(), "KrugAndroid");
@@ -316,6 +420,15 @@ public class MainActivity extends AppCompatActivity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request != null && request.isForMainFrame()) {
                     swipeRefreshLayout.setRefreshing(false);
+                    if (!isDeviceOnline() && !currentTrustedWebUrl.isEmpty()) {
+                        updateWebViewCacheMode();
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Нет подключения к сети",
+                                Toast.LENGTH_SHORT
+                        ).show();
+                        return;
+                    }
                     String failedUrl = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
                     failedMirrorsInCycle.add(failedUrl);
                     String nextMirror = findNextUntriedMirror();
@@ -329,6 +442,34 @@ public class MainActivity extends AppCompatActivity {
                         view.loadUrl(nextMirror);
                         return;
                     }
+                    showConnectionErrorPage(failedUrl);
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                if (request == null || !request.isForMainFrame() || errorResponse == null) {
+                    return;
+                }
+                int statusCode = errorResponse.getStatusCode();
+                if (statusCode < 500 || !isTrustedServerOrigin(request.getUrl())) {
+                    return;
+                }
+                swipeRefreshLayout.setRefreshing(false);
+                String failedUrl = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+                failedMirrorsInCycle.add(failedUrl);
+                String nextMirror = findNextUntriedMirror();
+                if (nextMirror != null) {
+                    activeServerUrl = nextMirror;
+                    Toast.makeText(
+                            MainActivity.this,
+                            "Сервер недоступен (" + statusCode + "), переключение на зеркало",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                    view.loadUrl(nextMirror);
+                    return;
+                }
+                if (currentTrustedWebUrl.isEmpty()) {
                     showConnectionErrorPage(failedUrl);
                 }
             }
@@ -351,6 +492,9 @@ public class MainActivity extends AppCompatActivity {
                     ).show();
                     return;
                 }
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 String reason = describeSslError(error);
                 new AlertDialog.Builder(MainActivity.this)
                         .setTitle("Ошибка SSL-сертификата")
@@ -360,6 +504,37 @@ public class MainActivity extends AppCompatActivity {
                         .setNeutralButton("Повторить", (d, w) -> loadPrimaryOrReset())
                         .setNegativeButton("Закрыть", (d, w) -> showConnectionErrorPage(url))
                         .show();
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (isFinishing() || isDestroyed()) {
+                    return true;
+                }
+                float prevAlpha = view.getAlpha();
+                String restoreUrl = !currentTrustedWebUrl.isEmpty()
+                        ? currentTrustedWebUrl
+                        : (activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl);
+                if (view == webView) {
+                    webView = null;
+                }
+                try {
+                    if (view.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) view.getParent()).removeView(view);
+                    }
+                    view.removeAllViews();
+                    view.destroy();
+                } catch (Exception ignored) {
+                }
+                Toast.makeText(MainActivity.this, "WebView перезапущен после сбоя", Toast.LENGTH_SHORT).show();
+                boolean isDark = (getResources().getConfiguration().uiMode
+                        & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                initWebView(isDark ? "dark" : "light");
+                if (webView != null) {
+                    webView.setAlpha(prevAlpha);
+                    webView.loadUrl(restoreUrl);
+                }
+                return true;
             }
         });
 
@@ -372,8 +547,10 @@ public class MainActivity extends AppCompatActivity {
                     pendingFileCallback.onReceiveValue(null);
                     pendingFileCallback = null;
                 }
-                pendingFileCallback = filePathCallback;
+                deleteFileQuietly(pendingCameraFile);
+                pendingCameraFile = null;
                 pendingCameraUri = null;
+                pendingFileCallback = filePathCallback;
                 boolean wantsCamera = shouldOfferCamera(fileChooserParams);
                 if (wantsCamera && ContextCompat.checkSelfPermission(
                         MainActivity.this,
@@ -410,7 +587,9 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     DownloadManager.Request req = new DownloadManager.Request(downloadUri);
-                    req.setMimeType(mimeType);
+                    if (!TextUtils.isEmpty(mimeType)) {
+                        req.setMimeType(mimeType);
+                    }
                     if (isTrustedServerOrigin(downloadUri)) {
                         String cookies = CookieManager.getInstance().getCookie(url);
                         if (cookies != null) {
@@ -420,7 +599,9 @@ public class MainActivity extends AppCompatActivity {
                             req.addRequestHeader("Authorization", "Bearer " + authToken);
                         }
                     }
-                    req.addRequestHeader("User-Agent", userAgent);
+                    if (!TextUtils.isEmpty(userAgent)) {
+                        req.addRequestHeader("User-Agent", userAgent);
+                    }
                     String fileName = sanitizeFileName(URLUtil.guessFileName(url, contentDisposition, mimeType));
                     req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -433,65 +614,65 @@ public class MainActivity extends AppCompatActivity {
                     DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
                     if (dm != null) {
                         dm.enqueue(req);
-                        Toast.makeText(MainActivity.this, "Загрузка: " + fileName, Toast.LENGTH_SHORT).show();
+                        if (!isFinishing() && !isDestroyed()) {
+                            Toast.makeText(MainActivity.this, "Загрузка: " + fileName, Toast.LENGTH_SHORT).show();
+                        }
                     }
                 } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, "Не удалось скачать файл", Toast.LENGTH_SHORT).show();
+                    if (!isFinishing() && !isDestroyed()) {
+                        Toast.makeText(MainActivity.this, "Не удалось скачать файл", Toast.LENGTH_SHORT).show();
+                    }
                 }
             }
         });
-
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                webView.evaluateJavascript(
-                        "(function(){"
-                                + "var m=document.getElementById('modalBackdrop');"
-                                + "if(m&&m.style.display==='flex'){document.getElementById('modalCloseBtn')?.click();return 'handled';}"
-                                + "var a=document.getElementById('app');"
-                                + "if(a&&a.classList.contains('chat-open')){document.getElementById('mobileBackBtn')?.click();return 'handled';}"
-                                + "return 'pass';"
-                                + "})();",
-                        value -> {
-                            if ("\"handled\"".equals(value)) {
-                                return;
-                            }
-                            if (webView.canGoBack()) {
-                                webView.goBack();
-                            } else {
-                                setEnabled(false);
-                                getOnBackPressedDispatcher().onBackPressed();
-                            }
-                        }
-                );
-            }
-        });
-
-        loadPrimaryOrReset();
     }
 
     @Override
     protected void onStart() {
         super.onStart();
         updateWebViewCacheMode();
+        registerNetworkCallback();
         if (biometricLockHelper.shouldPromptOnStart(this)) {
             if (webView != null) {
                 webView.setAlpha(0f);
             }
-            biometricLockHelper.promptUnlock(
-                    this,
-                    () -> {
-                        if (webView != null) {
-                            webView.setAlpha(1f);
-                        }
-                    },
-                    this::finish
-            );
+            promptBiometricLockScreen();
         }
+    }
+
+    private void promptBiometricLockScreen() {
+        biometricLockHelper.promptUnlock(
+                this,
+                () -> {
+                    if (webView != null) {
+                        webView.setAlpha(1f);
+                    }
+                },
+                (errorCode, errString) -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (BiometricLockHelper.isLockoutError(errorCode)) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("Разблокировка временно недоступна")
+                                .setMessage(errString)
+                                .setCancelable(false)
+                                .setPositiveButton("Повторить", (d, w) -> promptBiometricLockScreen())
+                                .setNegativeButton("Выйти", (d, w) -> finish())
+                                .show();
+                    } else if (BiometricLockHelper.isUserCancelError(errorCode)) {
+                        finish();
+                    } else {
+                        Toast.makeText(this, errString, Toast.LENGTH_SHORT).show();
+                        finish();
+                    }
+                }
+        );
     }
 
     @Override
     protected void onStop() {
+        unregisterNetworkCallback();
         biometricLockHelper.onAppStopped(this);
         super.onStop();
     }
@@ -501,20 +682,113 @@ public class MainActivity extends AppCompatActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         if (intent != null && webView != null) {
-            String target = intent.getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL);
-            if (target != null && !target.trim().isEmpty()) {
-                try {
-                    Uri parsed = Uri.parse(target.trim());
-                    if (parsed.getScheme() == null) {
-                        String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
-                        String cleanPath = target.trim().startsWith("/") ? target.trim() : "/" + target.trim();
-                        webView.loadUrl(base + cleanPath);
-                    } else if (isTrustedServerOrigin(parsed)) {
-                        webView.loadUrl(parsed.toString());
-                    }
-                } catch (Exception ignored) {
-                }
+            String resolved = resolveTrustedTargetUrl(intent.getStringExtra(KrugFcmHelper.EXTRA_TARGET_URL));
+            if (resolved != null) {
+                webView.loadUrl(resolved);
             }
+        }
+    }
+
+    @Nullable
+    private String resolveTrustedTargetUrl(@Nullable String rawTarget) {
+        if (rawTarget == null) {
+            return null;
+        }
+        String trimmed = rawTarget.trim();
+        if (trimmed.isEmpty() || trimmed.contains("\\") || trimmed.startsWith("//")) {
+            return null;
+        }
+        try {
+            Uri parsed = Uri.parse(trimmed);
+            if (parsed.getScheme() == null) {
+                if (parsed.getAuthority() != null) {
+                    return null;
+                }
+                String baseRaw = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
+                String base = normalizeServerUrl(baseRaw);
+                if (base == null) {
+                    return null;
+                }
+                String cleanPath = trimmed.startsWith("/") ? trimmed : "/" + trimmed;
+                Uri combined = Uri.parse(base + cleanPath);
+                return isTrustedServerOrigin(combined) ? combined.toString() : null;
+            }
+            String scheme = parsed.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return null;
+            }
+            return isTrustedServerOrigin(parsed) ? parsed.toString() : null;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        if (prefs.getBoolean(KEY_NOTIF_PERM_REQUESTED, false)) {
+            return;
+        }
+        prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply();
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+    }
+
+    private void registerNetworkCallback() {
+        if (networkCallbackRegistered || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            return;
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return;
+            }
+            if (networkCallback == null) {
+                networkCallback = new ConnectivityManager.NetworkCallback() {
+                    @Override
+                    public void onAvailable(@NonNull Network network) {
+                        runOnUiThread(() -> {
+                            updateWebViewCacheMode();
+                            if (showingInternalErrorPage && webView != null) {
+                                loadPrimaryOrReset();
+                            }
+                        });
+                    }
+
+                    @Override
+                    public void onLost(@NonNull Network network) {
+                        runOnUiThread(MainActivity.this::updateWebViewCacheMode);
+                    }
+
+                    @Override
+                    public void onCapabilitiesChanged(@NonNull Network network, @NonNull NetworkCapabilities caps) {
+                        runOnUiThread(MainActivity.this::updateWebViewCacheMode);
+                    }
+                };
+            }
+            cm.registerDefaultNetworkCallback(networkCallback);
+            networkCallbackRegistered = true;
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unregisterNetworkCallback() {
+        if (!networkCallbackRegistered || networkCallback == null) {
+            return;
+        }
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(networkCallback);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            networkCallbackRegistered = false;
         }
     }
 
@@ -533,7 +807,7 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                android.net.Network active = cm.getActiveNetwork();
+                Network active = cm.getActiveNetwork();
                 if (active == null) {
                     return false;
                 }
@@ -549,14 +823,50 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        unregisterNetworkCallback();
+        if (pendingFileCallback != null) {
+            pendingFileCallback.onReceiveValue(null);
+            pendingFileCallback = null;
+        }
+        deleteFileQuietly(pendingCameraFile);
+        pendingCameraFile = null;
+        pendingCameraUri = null;
+        pendingSaveFilename = null;
+        pendingSaveMimeType = null;
+        pendingSaveBase64 = null;
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+            pendingWebPermissionRequest = null;
+            pendingWebPermissionResources = null;
+        }
         fileIoExecutor.shutdownNow();
         if (webView != null) {
+            webView.stopLoading();
+            webView.removeJavascriptInterface("KrugAndroid");
+            webView.setWebChromeClient(null);
+            if (webView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) webView.getParent()).removeView(webView);
+            }
+            webView.removeAllViews();
             webView.destroy();
+            webView = null;
         }
         super.onDestroy();
     }
 
     private void openExternalUri(Uri uri) {
+        if (uri == null || uri.getScheme() == null) {
+            return;
+        }
+        String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme)
+                && !"https".equals(scheme)
+                && !"mailto".equals(scheme)
+                && !"tel".equals(scheme)
+                && !"sms".equals(scheme)
+                && !"tg".equals(scheme)) {
+            return;
+        }
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, uri);
             intent.addCategory(Intent.CATEGORY_BROWSABLE);
@@ -565,24 +875,66 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void deleteFileQuietly(@Nullable File file) {
+        if (file == null) {
+            return;
+        }
+        fileIoExecutor.execute(() -> {
+            try {
+                if (file.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void cleanupStaleCameraFiles() {
+        fileIoExecutor.execute(() -> {
+            try {
+                File camDir = new File(getCacheDir(), "camera");
+                if (!camDir.isDirectory()) {
+                    return;
+                }
+                File[] files = camDir.listFiles();
+                if (files == null) {
+                    return;
+                }
+                long cutoff = System.currentTimeMillis() - (24L * 60L * 60L * 1000L);
+                for (File f : files) {
+                    if (f != null && f.isFile() && f.lastModified() < cutoff) {
+                        //noinspection ResultOfMethodCallIgnored
+                        f.delete();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     private void installScrollMonitor() {
         String js = "(function(){"
                 + "if(window.__krugScrollHooked)return;"
                 + "window.__krugScrollHooked=true;"
+                + "var sel='#messages,#chatlist,#modalCard,#auth,.thread-replies-list,.tasks-list,.ws-modal-list,.mention-popup,.emoji-picker,.preview-text-box,.call-grid';"
                 + "function checkTop(){"
-                + "  var ids=['messages','chatlist','modalCard'];"
-                + "  for(var i=0;i<ids.length;i++){"
-                + "    var el=document.getElementById(ids[i]);"
-                + "    if(el&&el.scrollTop>4){KrugAndroid.setInnerScrollTop(false);return;}"
+                + "  if(!window.KrugAndroid||typeof window.KrugAndroid.setInnerScrollTop!=='function')return;"
+                + "  var nodes=document.querySelectorAll(sel);"
+                + "  for(var i=0;i<nodes.length;i++){"
+                + "    var el=nodes[i];"
+                + "    if(el&&el.offsetParent!==null&&el.scrollTop>4){window.KrugAndroid.setInnerScrollTop(false);return;}"
                 + "  }"
                 + "  var root=document.scrollingElement;"
-                + "  KrugAndroid.setInnerScrollTop(!root||root.scrollTop<=4);"
+                + "  window.KrugAndroid.setInnerScrollTop(!root||root.scrollTop<=4);"
                 + "}"
                 + "document.addEventListener('scroll',checkTop,true);"
                 + "document.addEventListener('touchstart',checkTop,{passive:true,capture:true});"
                 + "checkTop();"
                 + "})();";
-        webView.evaluateJavascript(js, null);
+        if (webView != null) {
+            webView.evaluateJavascript(js, null);
+        }
     }
 
     private boolean shouldOfferCamera(@Nullable WebChromeClient.FileChooserParams params) {
@@ -601,7 +953,14 @@ public class MainActivity extends AppCompatActivity {
         return false;
     }
 
-    private boolean launchFileAndCameraChooser(WebChromeClient.FileChooserParams params, boolean includeCamera) {
+    private boolean launchFileAndCameraChooser(@Nullable WebChromeClient.FileChooserParams params, boolean includeCamera) {
+        if (params == null) {
+            if (pendingFileCallback != null) {
+                pendingFileCallback.onReceiveValue(null);
+                pendingFileCallback = null;
+            }
+            return false;
+        }
         try {
             Intent contentIntent = params.createIntent();
             List<Intent> extraIntents = new ArrayList<>();
@@ -624,6 +983,8 @@ public class MainActivity extends AppCompatActivity {
                 pendingFileCallback.onReceiveValue(null);
                 pendingFileCallback = null;
             }
+            deleteFileQuietly(pendingCameraFile);
+            pendingCameraFile = null;
             pendingCameraUri = null;
             return false;
         }
@@ -631,22 +992,26 @@ public class MainActivity extends AppCompatActivity {
 
     @Nullable
     private Intent createCameraIntent() {
+        File photoFile = null;
         try {
             File camDir = new File(getCacheDir(), "camera");
             if (!camDir.exists() && !camDir.mkdirs()) {
                 return null;
             }
             String stamp = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
-            File photoFile = File.createTempFile("krug_" + stamp + "_", ".jpg", camDir);
+            photoFile = File.createTempFile("krug_" + stamp + "_", ".jpg", camDir);
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", photoFile);
             Intent camIntent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
             camIntent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
             camIntent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             if (camIntent.resolveActivity(getPackageManager()) != null) {
+                pendingCameraFile = photoFile;
                 pendingCameraUri = uri;
                 return camIntent;
             }
+            deleteFileQuietly(photoFile);
         } catch (Exception ignored) {
+            deleteFileQuietly(photoFile);
         }
         return null;
     }
@@ -796,10 +1161,12 @@ public class MainActivity extends AppCompatActivity {
     private String getConfiguredServerUrl() {
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
         String saved = prefs.getString(KEY_SERVER_URL, "");
-        if (saved != null && !saved.trim().isEmpty()) {
-            return saved.trim();
+        String normalizedSaved = normalizeServerUrl(saved);
+        if (normalizedSaved != null) {
+            return normalizedSaved;
         }
-        return BuildConfig.KRUG_SERVER_URL;
+        String normalizedDefault = normalizeServerUrl(BuildConfig.KRUG_SERVER_URL);
+        return normalizedDefault != null ? normalizedDefault : BuildConfig.KRUG_SERVER_URL;
     }
 
     private String getConfiguredMirrorsRaw() {
@@ -835,15 +1202,26 @@ public class MainActivity extends AppCompatActivity {
             return null;
         }
         String trimmed = raw.trim();
-        if (trimmed.isEmpty()) {
+        if (trimmed.isEmpty() || trimmed.contains(" ") || trimmed.contains("\t")
+                || trimmed.contains("\n") || trimmed.contains("\r") || trimmed.contains("\\")) {
             return null;
         }
         if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) {
             return null;
         }
-        return trimmed.endsWith("/") && trimmed.length() > 8
-                ? trimmed.substring(0, trimmed.length() - 1)
-                : trimmed;
+        while (trimmed.endsWith("/") && trimmed.length() > 8) {
+            trimmed = trimmed.substring(0, trimmed.length() - 1);
+        }
+        try {
+            Uri parsed = Uri.parse(trimmed);
+            String host = parsed.getHost();
+            if (host == null || host.trim().isEmpty() || parsed.getUserInfo() != null) {
+                return null;
+            }
+            return trimmed;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     @Nullable
@@ -859,10 +1237,15 @@ public class MainActivity extends AppCompatActivity {
     private void loadPrimaryOrReset() {
         failedMirrorsInCycle.clear();
         activeServerUrl = getConfiguredServerUrl();
-        webView.loadUrl(activeServerUrl);
+        if (webView != null) {
+            webView.loadUrl(activeServerUrl);
+        }
     }
 
     private void showMirrorPickerDialog() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         List<String> urls = getAllServerUrls();
         if (urls.isEmpty()) {
             showServerUrlDialog();
@@ -874,7 +1257,9 @@ public class MainActivity extends AppCompatActivity {
                 .setItems(items, (d, idx) -> {
                     failedMirrorsInCycle.clear();
                     activeServerUrl = items[idx];
-                    webView.loadUrl(activeServerUrl);
+                    if (webView != null) {
+                        webView.loadUrl(activeServerUrl);
+                    }
                 })
                 .setNeutralButton("Настроить списки", (d, w) -> showServerUrlDialog())
                 .setNegativeButton("Отмена", null)
@@ -911,10 +1296,15 @@ public class MainActivity extends AppCompatActivity {
         currentTrustedWebUrl = "";
         showingInternalErrorPage = true;
         applyThemeToSystemBars("dark");
-        webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        if (webView != null) {
+            webView.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+        }
     }
 
     private void showServerUrlDialog() {
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
         LinearLayout container = new LinearLayout(this);
         container.setOrientation(LinearLayout.VERTICAL);
         int pad = Math.round(16 * getResources().getDisplayMetrics().density);
@@ -954,11 +1344,36 @@ public class MainActivity extends AppCompatActivity {
                         Toast.makeText(this, "Адрес должен начинаться с http:// или https://", Toast.LENGTH_LONG).show();
                         return;
                     }
+                    String rawMirrors = mirrorsInput.getText().toString().trim();
+                    LinkedHashSet<String> validMirrors = new LinkedHashSet<>();
+                    int skippedInvalid = 0;
+                    if (!rawMirrors.isEmpty()) {
+                        for (String token : rawMirrors.split("[,;\\r\\n]+")) {
+                            String trimmed = token.trim();
+                            if (trimmed.isEmpty()) {
+                                continue;
+                            }
+                            String normalized = normalizeServerUrl(trimmed);
+                            if (normalized != null) {
+                                validMirrors.add(normalized);
+                            } else {
+                                skippedInvalid++;
+                            }
+                        }
+                    }
+                    String normalizedMirrors = TextUtils.join("\n", validMirrors);
                     getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                             .edit()
                             .putString(KEY_SERVER_URL, next)
-                            .putString(KEY_MIRROR_URLS, mirrorsInput.getText().toString().trim())
+                            .putString(KEY_MIRROR_URLS, normalizedMirrors)
                             .apply();
+                    if (skippedInvalid > 0) {
+                        Toast.makeText(
+                                this,
+                                "Сохранено (пропущено некорректных зеркал: " + skippedInvalid + ")",
+                                Toast.LENGTH_LONG
+                        ).show();
+                    }
                     loadPrimaryOrReset();
                 })
                 .setNeutralButton("Сбросить", (dialog, which) -> {
@@ -1014,9 +1429,35 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void streamBase64ToOutput(String cleanBase64, OutputStream out) throws IOException {
-        byte[] encodedBytes = cleanBase64.getBytes(StandardCharsets.US_ASCII);
+        InputStream asciiIn = new InputStream() {
+            private int index = 0;
+            private final int length = cleanBase64.length();
+
+            @Override
+            public int read() {
+                if (index >= length) {
+                    return -1;
+                }
+                return cleanBase64.charAt(index++) & 0x7F;
+            }
+
+            @Override
+            public int read(@NonNull byte[] b, int off, int len) {
+                if (len <= 0) {
+                    return 0;
+                }
+                if (index >= length) {
+                    return -1;
+                }
+                int count = Math.min(len, length - index);
+                for (int i = 0; i < count; i++) {
+                    b[off + i] = (byte) (cleanBase64.charAt(index++) & 0x7F);
+                }
+                return count;
+            }
+        };
         byte[] buf = new byte[8192];
-        try (Base64InputStream b64In = new Base64InputStream(new ByteArrayInputStream(encodedBytes), Base64.DEFAULT)) {
+        try (Base64InputStream b64In = new Base64InputStream(asciiIn, Base64.DEFAULT)) {
             long totalWritten = 0;
             int read;
             while ((read = b64In.read(buf)) != -1) {
@@ -1029,19 +1470,30 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void applyRecentsPrivacyFlag() {
+        if (BiometricLockHelper.isEnabled(this)) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
     private void writeDecodedBase64File(String safeName, String safeMime, String cleanBase64, boolean allowPublicStorage) {
+        Uri insertedUri = null;
+        ContentResolver resolver = null;
+        File legacyTarget = null;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);
                 values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
                 values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
-                ContentResolver resolver = getContentResolver();
-                Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-                if (uri == null) {
+                resolver = getContentResolver();
+                insertedUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (insertedUri == null) {
                     throw new IOException("MediaStore insert failed");
                 }
-                try (OutputStream out = resolver.openOutputStream(uri)) {
+                try (OutputStream out = resolver.openOutputStream(insertedUri)) {
                     if (out == null) {
                         throw new IOException("Failed to open output stream");
                     }
@@ -1057,18 +1509,35 @@ public class MainActivity extends AppCompatActivity {
                 if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
                     throw new IOException("Cannot create downloads directory");
                 }
-                File target = new File(downloadsDir, safeName);
-                try (FileOutputStream fos = new FileOutputStream(target)) {
+                legacyTarget = new File(downloadsDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(legacyTarget)) {
                     streamBase64ToOutput(cleanBase64, fos);
                 }
             }
-            runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "Сохранено в Загрузки: " + safeName, Toast.LENGTH_SHORT).show()
-            );
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "Сохранено в Загрузки: " + safeName, Toast.LENGTH_SHORT).show();
+                }
+            });
         } catch (Exception e) {
-            runOnUiThread(() ->
-                    Toast.makeText(MainActivity.this, "Ошибка сохранения файла", Toast.LENGTH_SHORT).show()
-            );
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && insertedUri != null && resolver != null) {
+                try {
+                    resolver.delete(insertedUri, null, null);
+                } catch (Exception ignored) {
+                }
+            }
+            if (legacyTarget != null && legacyTarget.exists()) {
+                try {
+                    //noinspection ResultOfMethodCallIgnored
+                    legacyTarget.delete();
+                } catch (Exception ignored) {
+                }
+            }
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) {
+                    Toast.makeText(MainActivity.this, "Ошибка сохранения файла", Toast.LENGTH_SHORT).show();
+                }
+            });
         }
     }
 
@@ -1133,6 +1602,9 @@ public class MainActivity extends AppCompatActivity {
             authToken = token == null ? "" : token.trim();
             String base = activeServerUrl.isEmpty() ? getConfiguredServerUrl() : activeServerUrl;
             DraftSyncWorker.updateCredentials(MainActivity.this, base, authToken);
+            if (!authToken.isEmpty()) {
+                runOnUiThread(MainActivity.this::maybeRequestNotificationPermission);
+            }
         }
 
         @JavascriptInterface
@@ -1156,7 +1628,9 @@ public class MainActivity extends AppCompatActivity {
             if (!isBridgeOriginTrusted()) {
                 return false;
             }
-            return BiometricLockHelper.setEnabled(MainActivity.this, enabled);
+            boolean applied = BiometricLockHelper.setEnabled(MainActivity.this, enabled);
+            runOnUiThread(MainActivity.this::applyRecentsPrivacyFlag);
+            return applied;
         }
 
         @JavascriptInterface
@@ -1201,8 +1675,9 @@ public class MainActivity extends AppCompatActivity {
             if (!isBridgeOriginTrusted()) {
                 return;
             }
+            String safeTarget = resolveTrustedTargetUrl(targetUrl);
             int nid = (int) (System.currentTimeMillis() & 0x7fffffff);
-            KrugFcmHelper.showMessageNotification(MainActivity.this, title, body, targetUrl, nid);
+            KrugFcmHelper.showMessageNotification(MainActivity.this, title, body, safeTarget, nid);
         }
 
         @JavascriptInterface
@@ -1250,6 +1725,11 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
                     if (pendingSaveBase64 != null) {
+                        Toast.makeText(
+                                MainActivity.this,
+                                "Сохранение во внутреннюю папку приложения",
+                                Toast.LENGTH_SHORT
+                        ).show();
                         fileIoExecutor.execute(() -> writeDecodedBase64File(safeName, safeMime, cleanBase64, false));
                         return;
                     }

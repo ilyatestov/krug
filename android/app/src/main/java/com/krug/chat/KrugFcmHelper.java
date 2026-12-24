@@ -64,6 +64,9 @@ public final class KrugFcmHelper {
 
     public static void saveFcmToken(Context context, @Nullable String token) {
         String clean = token == null ? "" : token.trim();
+        if (!clean.isEmpty() && clean.matches(".*\\s.*")) {
+            return;
+        }
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_FCM_TOKEN, clean)
@@ -97,9 +100,12 @@ public final class KrugFcmHelper {
         PendingIntent pendingIntent = PendingIntent.getActivity(context, notificationId, intent, pendingFlags);
 
         NotificationCompat.Builder builder = new NotificationCompat.Builder(context, CHANNEL_MESSAGES_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_krug)
+                .setColor(ContextCompat.getColor(context, R.color.krug_primary))
                 .setContentTitle(title == null || title.trim().isEmpty() ? "Круг" : title.trim())
                 .setContentText(body == null ? "" : body)
+                .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setAutoCancel(true)
                 .setContentIntent(pendingIntent);

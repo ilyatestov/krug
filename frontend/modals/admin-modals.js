@@ -1,3 +1,4 @@
+import { wireInlineConfirm } from '../ui.js';
 import { openBotsCatalogModal, openWebhookDeliveriesModal } from './bot-modals.js';
 import { openOrganizationsModal } from './org-modals.js';
 import { openAiToolsModal } from './ai-modals.js';
@@ -43,7 +44,15 @@ export async function openAdminModal({
         b.type = 'button';
         b.className = 'secondary sm';
         b.textContent = label;
-        b.addEventListener('click', handler);
+        b.addEventListener('click', async () => {
+          if (b.disabled) return;
+          b.disabled = true;
+          try {
+            await handler();
+          } finally {
+            b.disabled = false;
+          }
+        });
         return b;
       };
 
@@ -120,7 +129,14 @@ export async function openAdminModal({
       usersTitle.textContent = 'Пользователи';
       stack.append(statCard, cacheCard, toolsRow, usersTitle);
 
-      for (const u of usersData.items || []) {
+      const usersList = usersData.items || [];
+      if (usersList.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'muted-text';
+        empty.textContent = 'Пользователи не найдены';
+        stack.appendChild(empty);
+      }
+      for (const u of usersList) {
         const row = document.createElement('div');
         row.className = 'card-item admin-user-row';
         const lbl = document.createElement('span');
@@ -168,28 +184,32 @@ export async function openAdminModal({
           const dropSess = document.createElement('button');
           dropSess.type = 'button';
           dropSess.className = 'secondary sm';
-          dropSess.textContent = 'Сбросить сессии';
-          dropSess.addEventListener('click', async () => {
+          wireInlineConfirm(dropSess, 'Сбросить сессии', 'Точно сбросить?', async () => {
             try {
               const res = await api(`/admin/users/${u.id}/sessions`, { method: 'DELETE' });
               showToast(`Завершено сессий: ${res.revoked || 0}`);
               closeModal();
               reopenAdmin();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось завершить сессии');
+              return false;
             }
           });
           const blk = document.createElement('button');
           blk.type = 'button';
           blk.className = 'danger sm';
-          blk.textContent = u.is_active ? 'Блок' : 'Разблок';
-          blk.addEventListener('click', async () => {
+          const blkIdle = u.is_active ? 'Блок' : 'Разблок';
+          const blkConfirm = u.is_active ? 'Точно блок?' : 'Точно разблок?';
+          wireInlineConfirm(blk, blkIdle, blkConfirm, async () => {
             try {
               await api(`/admin/users/${u.id}/block?block=${u.is_active ? 1 : 0}`, { method: 'POST' });
               closeModal();
               reopenAdmin();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось изменить статус пользователя');
+              return false;
             }
           });
           controls.append(dropSess, blk);
@@ -203,6 +223,12 @@ export async function openAdminModal({
       sessTitle.id = 'adminSessionsTitle';
       sessTitle.textContent = `Активные сессии (${activeSessions.length})`;
       stack.appendChild(sessTitle);
+      if (activeSessions.length === 0) {
+        const emptySess = document.createElement('div');
+        emptySess.className = 'muted-text';
+        emptySess.textContent = 'Активных сессий нет';
+        stack.appendChild(emptySess);
+      }
       for (const s of activeSessions.slice(0, 12)) {
         const row = document.createElement('div');
         row.className = 'card-item admin-session-row tabular-nums';
@@ -216,17 +242,16 @@ export async function openAdminModal({
           const revokeBtn = document.createElement('button');
           revokeBtn.type = 'button';
           revokeBtn.className = 'danger sm';
-          revokeBtn.textContent = 'Завершить';
-          revokeBtn.addEventListener('click', async () => {
-            revokeBtn.disabled = true;
+          wireInlineConfirm(revokeBtn, 'Завершить', 'Точно завершить?', async () => {
             try {
               await api(`/admin/sessions/${s.id}`, { method: 'DELETE' });
               showToast(`Сессия #${s.id} завершена`);
               closeModal();
               reopenAdmin();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось завершить сессию');
-              revokeBtn.disabled = false;
+              return false;
             }
           });
           row.appendChild(revokeBtn);
@@ -250,26 +275,38 @@ export async function openAdminModal({
         stack.appendChild(rbacCard);
       }
 
+      const hooksList = hooksData.webhooks || [];
       const hookTitle = document.createElement('b');
-      hookTitle.textContent = `Вебхуки (${(hooksData.webhooks || []).length})`;
+      hookTitle.textContent = `Вебхуки (${hooksList.length})`;
       stack.appendChild(hookTitle);
-      for (const h of hooksData.webhooks || []) {
+      if (hooksList.length === 0) {
+        const emptyHooks = document.createElement('div');
+        emptyHooks.className = 'muted-text';
+        emptyHooks.textContent = 'Вебхуки не настроены';
+        stack.appendChild(emptyHooks);
+      }
+      for (const h of hooksList) {
         const row = document.createElement('div');
         row.className = 'card-item row';
         row.style.justifyContent = 'space-between';
+        row.style.flexWrap = 'wrap';
+        row.style.gap = '6px';
         const txt = document.createElement('span');
+        txt.style.wordBreak = 'break-word';
         txt.textContent = `[${h.channel || 'generic'}] ${h.event} → ${h.url}`;
         const del = document.createElement('button');
         del.type = 'button';
         del.className = 'danger sm';
-        del.textContent = '✕';
-        del.addEventListener('click', async () => {
+        del.setAttribute('aria-label', `Удалить вебхук ${h.event}`);
+        wireInlineConfirm(del, '✕', 'Точно удалить?', async () => {
           try {
             await api(`/webhooks/${h.id}`, { method: 'DELETE' });
             closeModal();
             reopenAdmin();
+            return true;
           } catch (err) {
             showToast(err?.message || 'Не удалось удалить вебхук');
+            return false;
           }
         });
         row.append(txt, del);
@@ -281,6 +318,7 @@ export async function openAdminModal({
       hookForm.style.flexWrap = 'wrap';
       const hookCh = document.createElement('select');
       hookCh.style.flex = '1';
+      hookCh.setAttribute('aria-label', 'Канал вебхука');
       for (const [val, label] of [
         ['generic', 'Generic JSON'],
         ['slack', 'Slack'],
@@ -293,6 +331,7 @@ export async function openAdminModal({
       }
       const hookEv = document.createElement('select');
       hookEv.style.flex = '1';
+      hookEv.setAttribute('aria-label', 'Событие вебхука');
       for (const ev of ['new_message', 'security_alert', 'chat_created', 'member_added', 'file_uploaded', 'system_error']) {
         const o = document.createElement('option');
         o.value = ev;
@@ -301,13 +340,20 @@ export async function openAdminModal({
       }
       const hookUrl = document.createElement('input');
       hookUrl.placeholder = 'https://example.com/webhook';
+      hookUrl.setAttribute('aria-label', 'URL вебхука');
       const hookAddBtn = document.createElement('button');
       hookAddBtn.type = 'button';
       hookAddBtn.className = 'sm';
       hookAddBtn.textContent = '+ Вебхук';
-      hookAddBtn.addEventListener('click', async () => {
+      const submitHook = async () => {
+        if (hookAddBtn.disabled) return;
         const url = hookUrl.value.trim();
-        if (!url) return;
+        if (!url) {
+          showToast('Введите URL вебхука');
+          hookUrl.focus();
+          return;
+        }
+        hookAddBtn.disabled = true;
         try {
           await api('/webhooks', {
             method: 'POST',
@@ -317,6 +363,14 @@ export async function openAdminModal({
           reopenAdmin();
         } catch (err) {
           showToast(err?.message || 'Не удалось создать вебхук');
+          hookAddBtn.disabled = false;
+        }
+      };
+      hookAddBtn.addEventListener('click', submitHook);
+      hookUrl.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void submitHook();
         }
       });
       hookForm.append(hookCh, hookEv, hookUrl, hookAddBtn);
@@ -325,7 +379,14 @@ export async function openAdminModal({
       const audTitle = document.createElement('b');
       audTitle.textContent = 'Последние события аудита';
       stack.appendChild(audTitle);
-      for (const a of (auditData.entries || []).slice(0, 6)) {
+      const audEntries = (auditData.entries || []).slice(0, 6);
+      if (audEntries.length === 0) {
+        const emptyAud = document.createElement('div');
+        emptyAud.className = 'muted-text';
+        emptyAud.textContent = 'Событий аудита пока нет';
+        stack.appendChild(emptyAud);
+      }
+      for (const a of audEntries) {
         const card = document.createElement('div');
         card.className = 'card-item tabular-nums';
         card.textContent = `${formatTime(a.created_at)} · ${a.action} ${a.details || ''}`;

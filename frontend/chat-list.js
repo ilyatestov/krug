@@ -129,9 +129,15 @@ export function createChatListRenderer({
       setButtonIcon(pinBtn, 'pin', '', 13);
       pinBtn.setAttribute('aria-label', isPinned ? `Открепить чат «${titleText}»` : `Закрепить чат «${titleText}»`);
       pinBtn.title = isPinned ? 'Открепить чат' : 'Закрепить чат наверху';
-      pinBtn.addEventListener('click', (event) => {
+      pinBtn.addEventListener('click', async (event) => {
         event.stopPropagation();
-        void toggleChatPin(c.id);
+        if (pinBtn.disabled) return;
+        pinBtn.disabled = true;
+        try {
+          await toggleChatPin(c.id);
+        } finally {
+          pinBtn.disabled = false;
+        }
       });
 
       row.append(mainBtn, pinBtn);

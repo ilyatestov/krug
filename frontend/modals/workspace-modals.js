@@ -1,4 +1,5 @@
 import { setButtonIcon } from '../icons.js';
+import { wireInlineConfirm } from '../ui.js';
 
 export const WORKSPACE_COLORS = [
   '#2563eb',
@@ -117,12 +118,16 @@ export async function openWorkspacesModal({
           manageBtn.className = 'secondary sm ws-card-manage-btn';
           manageBtn.textContent = 'Открыть';
           manageBtn.addEventListener('click', async () => {
+            if (manageBtn.disabled) return;
+            manageBtn.disabled = true;
             try {
               const res = await api(`/workspaces/${ws.id}`);
               selectedDetail = res?.workspace || null;
               if (selectedDetail) renderDetailView();
+              else manageBtn.disabled = false;
             } catch (err) {
               showToast(err?.message || 'Не удалось открыть пространство');
+              manageBtn.disabled = false;
             }
           });
 
@@ -171,8 +176,13 @@ export async function openWorkspacesModal({
       createForm.append(createTitle, nameInput, descInput, colorsRow, createBtn);
       createForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (createBtn.disabled) return;
         const name = nameInput.value.trim();
-        if (!name) return;
+        if (!name) {
+          showToast('Введите название пространства');
+          nameInput.focus();
+          return;
+        }
         createBtn.disabled = true;
         try {
           const res = await api('/workspaces', {
@@ -212,8 +222,13 @@ export async function openWorkspacesModal({
       joinForm.append(codeInput, joinBtn);
       joinForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (joinBtn.disabled) return;
         const code = codeInput.value.trim();
-        if (!code) return;
+        if (!code) {
+          showToast('Введите код приглашения');
+          codeInput.focus();
+          return;
+        }
         joinBtn.disabled = true;
         try {
           const res = await api('/workspaces/join', {
@@ -352,6 +367,8 @@ export async function openWorkspacesModal({
         addChatBtn.className = 'secondary sm';
         addChatBtn.textContent = '+ Чат';
         addChatBtn.addEventListener('click', async () => {
+          if (addChatBtn.disabled) return;
+          addChatBtn.disabled = true;
           try {
             const res = await api(`/workspaces/${ws.id}/chats`, {
               method: 'POST',
@@ -362,10 +379,18 @@ export async function openWorkspacesModal({
             renderDetailView();
           } catch (err) {
             showToast(err?.message || 'Не удалось добавить чат');
+            addChatBtn.disabled = false;
           }
         });
         addChatRow.append(chatSel, addChatBtn);
         chatsSection.appendChild(addChatRow);
+      }
+
+      if (ws.chats.length === 0) {
+        const emptyChats = document.createElement('div');
+        emptyChats.className = 'card-item muted-text';
+        emptyChats.textContent = 'К этому пространству пока не привязаны чаты.';
+        chatsSection.appendChild(emptyChats);
       }
 
       for (const ch of ws.chats) {
@@ -380,6 +405,8 @@ export async function openWorkspacesModal({
           rmBtn.className = 'secondary sm';
           rmBtn.textContent = 'Убрать';
           rmBtn.addEventListener('click', async () => {
+            if (rmBtn.disabled) return;
+            rmBtn.disabled = true;
             try {
               const res = await api(`/workspaces/${ws.id}/chats/${ch.chat_id}`, { method: 'DELETE' });
               selectedDetail = res?.workspace || selectedDetail;
@@ -387,6 +414,7 @@ export async function openWorkspacesModal({
               renderDetailView();
             } catch (err) {
               showToast(err?.message || 'Ошибка');
+              rmBtn.disabled = false;
             }
           });
           row.appendChild(rmBtn);
@@ -414,8 +442,14 @@ export async function openWorkspacesModal({
         addMemForm.append(uInput, addMemBtn);
         addMemForm.addEventListener('submit', async (e) => {
           e.preventDefault();
+          if (addMemBtn.disabled) return;
           const uname = uInput.value.trim();
-          if (!uname) return;
+          if (!uname) {
+            showToast('Введите логин участника');
+            uInput.focus();
+            return;
+          }
+          addMemBtn.disabled = true;
           try {
             const res = await api(`/workspaces/${ws.id}/members`, {
               method: 'POST',
@@ -426,6 +460,7 @@ export async function openWorkspacesModal({
             renderDetailView();
           } catch (err) {
             showToast(err?.message || 'Не удалось добавить участника');
+            addMemBtn.disabled = false;
           }
         });
         memSection.appendChild(addMemForm);
@@ -441,15 +476,16 @@ export async function openWorkspacesModal({
           m.role !== 'owner' &&
           (canManage || (state.currentUser && Number(m.user_id) === Number(state.currentUser.id)));
         if (canRemove) {
+          const isSelf = Number(m.user_id) === Number(state.currentUser?.id);
+          const defaultLabel = isSelf ? 'Выйти' : 'Удалить';
           const rmBtn = document.createElement('button');
           rmBtn.type = 'button';
           rmBtn.className = 'secondary sm';
-          rmBtn.textContent = Number(m.user_id) === Number(state.currentUser?.id) ? 'Выйти' : 'Удалить';
-          rmBtn.addEventListener('click', async () => {
+          wireInlineConfirm(rmBtn, defaultLabel, isSelf ? 'Точно выйти?' : 'Точно удалить?', async () => {
             try {
               await api(`/workspaces/${ws.id}/members/${m.user_id}`, { method: 'DELETE' });
               await loadList();
-              if (Number(m.user_id) === Number(state.currentUser?.id)) {
+              if (isSelf) {
                 selectedDetail = null;
                 renderListView();
               } else {
@@ -457,9 +493,19 @@ export async function openWorkspacesModal({
                 selectedDetail = fresh?.workspace || null;
                 renderDetailView();
               }
+              return true;
             } catch (err) {
               showToast(err?.message || 'Ошибка');
+              return false;
             }
+          }, {
+            onReset: (btn) => {
+              btn.className = 'secondary sm';
+              btn.textContent = defaultLabel;
+            },
+          });
+          rmBtn.addEventListener('click', () => {
+            if (rmBtn.dataset.confirming === '1') rmBtn.className = 'danger sm';
           });
           row.appendChild(rmBtn);
         }
@@ -471,16 +517,17 @@ export async function openWorkspacesModal({
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
         delBtn.className = 'danger sm ws-delete-btn';
-        delBtn.textContent = 'Удалить пространство';
-        delBtn.addEventListener('click', async () => {
+        wireInlineConfirm(delBtn, 'Удалить пространство', 'Подтвердить удаление пространства', async () => {
           try {
             await api(`/workspaces/${ws.id}`, { method: 'DELETE' });
             selectedDetail = null;
             await loadList();
             renderListView();
             showToast('Пространство удалено');
+            return true;
           } catch (err) {
             showToast(err?.message || 'Не удалось удалить пространство');
+            return false;
           }
         });
         root.appendChild(delBtn);

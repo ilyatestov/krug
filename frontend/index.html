@@ -21,7 +21,7 @@
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div id="offlineBanner" role="status">Нет соединения с сервером — сообщения будут отправлены при восстановлении сети</div>
+<div id="offlineBanner" role="status" aria-live="polite">Нет соединения с сервером — сообщения будут отправлены при восстановлении сети</div>
 <div id="swUpdateBanner" class="hidden" role="status" aria-live="polite">
   <span>Доступна новая версия приложения</span>
   <div class="sw-update-actions">
@@ -31,7 +31,7 @@
 </div>
 <header class="topbar">
   <div class="header-left">
-    <button id="mobileBackBtn" class="ghost sm" type="button" aria-label="Назад к чатам">Чаты</button>
+    <button id="mobileBackBtn" class="ghost sm" type="button" aria-label="Назад к чатам">← Чаты</button>
     <button id="sidebarToggleBtn" class="ghost sm icon-btn hidden" type="button" title="Показать или скрыть список чатов" aria-label="Показать или скрыть список чатов" aria-pressed="false"></button>
     <div class="brand-wrap">
       <img class="brand-logo" src="/icon-192.png" alt="Круг" width="28" height="28">
@@ -62,7 +62,7 @@
   <label for="p">Пароль</label>
   <div class="password-field">
     <input id="p" type="password" autocomplete="current-password" placeholder="Минимум 6 символов">
-    <button id="togglePassBtn" type="button" class="password-toggle" aria-label="Показать пароль" title="Показать пароль"></button>
+    <button id="togglePassBtn" type="button" class="password-toggle" aria-label="Показать пароль" aria-pressed="false" title="Показать пароль"></button>
   </div>
   <div id="totpWrap" class="hidden">
     <label for="totp">Код 2FA (TOTP)</label>

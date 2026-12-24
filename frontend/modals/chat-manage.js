@@ -1,3 +1,4 @@
+import { wireInlineConfirm } from '../ui.js';
 import { formatLastSeen } from '../format.js';
 import { openE2eeModal } from './e2ee-modals.js';
 import { openAiToolsModal } from './ai-modals.js';
@@ -20,6 +21,7 @@ export function openNewChatModal({
       const stack = document.createElement('div');
       stack.className = 'stack';
       const kindSel = document.createElement('select');
+      kindSel.setAttribute('aria-label', 'Тип чата');
       for (const [val, label] of [
         ['group', 'Групповой'],
         ['channel', 'Канал (публикуют только админы)'],
@@ -33,8 +35,10 @@ export function openNewChatModal({
       }
       const titleInput = document.createElement('input');
       titleInput.placeholder = 'Название чата';
+      titleInput.setAttribute('aria-label', 'Название чата');
       const topicInput = document.createElement('input');
       topicInput.placeholder = 'Тема (необязательно)';
+      topicInput.setAttribute('aria-label', 'Тема чата');
 
       const pickedIds = new Set();
       let membersBox = null;
@@ -66,12 +70,15 @@ export function openNewChatModal({
       const createBtn = document.createElement('button');
       createBtn.type = 'button';
       createBtn.textContent = 'Создать';
-      createBtn.addEventListener('click', async () => {
+      const submitCreate = async () => {
+        if (createBtn.disabled) return;
         const title = titleInput.value.trim();
         if (!title) {
           errP.textContent = 'Укажите название чата';
           return;
         }
+        errP.textContent = '';
+        createBtn.disabled = true;
         try {
           const created = await api('/chats/', {
             method: 'POST',
@@ -86,8 +93,18 @@ export function openNewChatModal({
           await onCreated(created.id);
         } catch (err) {
           errP.textContent = err.message;
+          createBtn.disabled = false;
         }
-      });
+      };
+      createBtn.addEventListener('click', submitCreate);
+      for (const inp of [titleInput, topicInput]) {
+        inp.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter') {
+            ev.preventDefault();
+            void submitCreate();
+          }
+        });
+      }
       stack.append(kindSel, titleInput, topicInput);
       if (membersBox) stack.appendChild(membersBox);
       stack.append(errP, createBtn);
@@ -120,6 +137,8 @@ export async function openMembersModal({
         const card = document.createElement('div');
         card.className = 'card-item row';
         card.style.justifyContent = 'space-between';
+        card.style.flexWrap = 'wrap';
+        card.style.gap = '6px';
 
         const left = document.createElement('button');
         left.type = 'button';
@@ -141,14 +160,15 @@ export async function openMembersModal({
           const rmBtn = document.createElement('button');
           rmBtn.type = 'button';
           rmBtn.className = 'danger sm';
-          rmBtn.textContent = 'Удалить';
-          rmBtn.addEventListener('click', async () => {
+          wireInlineConfirm(rmBtn, 'Удалить', 'Точно удалить?', async () => {
             try {
               await api(`/chats/${currentChatId}/members/${m.user_id}`, { method: 'DELETE' });
               closeModal();
               onChanged();
+              return true;
             } catch (err) {
               showToast(err?.message || 'Не удалось удалить участника');
+              return false;
             }
           });
           card.appendChild(rmBtn);
@@ -160,8 +180,10 @@ export async function openMembersModal({
       const candidates = (dir.users || []).filter((u) => !existingIds.has(u.id));
       if (candidates.length > 0 && currentChatInfo && ['owner', 'admin'].includes(currentChatInfo.my_role)) {
         const addLbl = document.createElement('label');
+        addLbl.htmlFor = 'chatAddMemberSelect';
         addLbl.textContent = 'Добавить участника';
         const sel = document.createElement('select');
+        sel.id = 'chatAddMemberSelect';
         for (const u of candidates) {
           const opt = document.createElement('option');
           opt.value = String(u.id);
@@ -172,6 +194,8 @@ export async function openMembersModal({
         addBtn.type = 'button';
         addBtn.textContent = 'Добавить';
         addBtn.addEventListener('click', async () => {
+          if (addBtn.disabled) return;
+          addBtn.disabled = true;
           try {
             await api(`/chats/${currentChatId}/members`, {
               method: 'POST',
@@ -181,6 +205,7 @@ export async function openMembersModal({
             onChanged();
           } catch (err) {
             showToast(err?.message || 'Не удалось добавить участника');
+            addBtn.disabled = false;
           }
         });
         stack.append(addLbl, sel, addBtn);
@@ -248,8 +273,24 @@ export function openChatSettingsModal({
       const removeAvBtn = document.createElement('button');
       removeAvBtn.type = 'button';
       removeAvBtn.className = 'danger sm';
-      removeAvBtn.textContent = 'Удалить';
       removeAvBtn.classList.toggle('hidden', !currentChatInfo.avatar_path);
+
+      const removeAvConfirm = wireInlineConfirm(removeAvBtn, 'Удалить', 'Точно удалить?', async () => {
+        try {
+          await api(`/chats/${currentChatId}/avatar`, { method: 'DELETE' });
+          currentChatInfo.avatar_path = null;
+          applyAvatarElement(avPreview, null, currentChatInfo.title || `#${currentChatId}`, currentChatId, fetchAvatarUrl);
+          removeAvBtn.classList.add('hidden');
+          removeAvBtn.disabled = false;
+          removeAvConfirm.reset();
+          showToast('Аватарка чата удалена');
+          onSaved();
+          return true;
+        } catch (err) {
+          showToast(err?.message || 'Не удалось удалить аватарку чата');
+          return false;
+        }
+      });
 
       avInput.addEventListener('change', async () => {
         const file = avInput.files && avInput.files[0];
@@ -262,6 +303,7 @@ export function openChatSettingsModal({
           const res = await api(`/chats/${currentChatId}/avatar`, { method: 'POST', body: fd });
           currentChatInfo.avatar_path = res.avatar_path;
           applyAvatarElement(avPreview, res.avatar_path, currentChatInfo.title || `#${currentChatId}`, currentChatId, fetchAvatarUrl);
+          removeAvConfirm.reset();
           removeAvBtn.classList.remove('hidden');
           showToast('Аватарка чата обновлена');
           onSaved();
@@ -272,22 +314,6 @@ export function openChatSettingsModal({
         }
       });
 
-      removeAvBtn.addEventListener('click', async () => {
-        removeAvBtn.disabled = true;
-        try {
-          await api(`/chats/${currentChatId}/avatar`, { method: 'DELETE' });
-          currentChatInfo.avatar_path = null;
-          applyAvatarElement(avPreview, null, currentChatInfo.title || `#${currentChatId}`, currentChatId, fetchAvatarUrl);
-          removeAvBtn.classList.add('hidden');
-          showToast('Аватарка чата удалена');
-          onSaved();
-        } catch (err) {
-          showToast(err?.message || 'Не удалось удалить аватарку чата');
-        } finally {
-          removeAvBtn.disabled = false;
-        }
-      });
-
       avBtns.append(uploadAvBtn, removeAvBtn, avInput);
       avRight.append(avLbl, avBtns);
       avRow.append(avPreview, avRight);
@@ -295,38 +321,67 @@ export function openChatSettingsModal({
     }
 
     const titleLbl = document.createElement('label');
+    titleLbl.htmlFor = 'chatSettingsTitleInput';
     titleLbl.textContent = 'Название чата';
     const titleInp = document.createElement('input');
+    titleInp.id = 'chatSettingsTitleInput';
     titleInp.value = currentChatInfo.title || '';
     titleInp.placeholder = 'Название чата';
     const topicLbl = document.createElement('label');
+    topicLbl.htmlFor = 'chatSettingsTopicInput';
     topicLbl.textContent = 'Тема чата';
     const topicInp = document.createElement('input');
+    topicInp.id = 'chatSettingsTopicInput';
     topicInp.value = currentChatInfo.topic || '';
     topicInp.placeholder = 'Тема чата';
     const saveBtn = document.createElement('button');
     saveBtn.type = 'button';
     saveBtn.textContent = 'Сохранить';
-    saveBtn.addEventListener('click', async () => {
+    const submitSettings = async () => {
+      if (saveBtn.disabled) return;
+      const nextTitle = titleInp.value.trim();
+      if (currentChatInfo.kind !== 'direct' && !nextTitle) {
+        showToast('Укажите название чата');
+        titleInp.focus();
+        return;
+      }
+      saveBtn.disabled = true;
       try {
         await api(`/chats/${currentChatId}`, {
           method: 'PUT',
-          body: JSON.stringify({ title: titleInp.value.trim(), topic: topicInp.value.trim() }),
+          body: JSON.stringify({ title: nextTitle, topic: topicInp.value.trim() }),
         });
         closeModal();
         onSaved();
       } catch (err) {
         showToast(err?.message || 'Не удалось сохранить настройки чата');
+        saveBtn.disabled = false;
       }
-    });
+    };
+    saveBtn.addEventListener('click', submitSettings);
+    for (const inp of [titleInp, topicInp]) {
+      inp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') {
+          ev.preventDefault();
+          void submitSettings();
+        }
+      });
+    }
     const pinBtn = document.createElement('button');
     pinBtn.type = 'button';
     pinBtn.className = 'secondary';
     pinBtn.textContent = currentChatInfo.is_pinned ? 'Открепить чат из верха списка' : 'Закрепить чат наверху';
     pinBtn.addEventListener('click', async () => {
+      if (pinBtn.disabled) return;
       if (typeof onTogglePinChat === 'function') {
-        await onTogglePinChat(currentChatId);
-        closeModal();
+        pinBtn.disabled = true;
+        try {
+          await onTogglePinChat(currentChatId);
+          closeModal();
+        } catch (err) {
+          showToast(err?.message || 'Не удалось обновить закрепление чата');
+          pinBtn.disabled = false;
+        }
       }
     });
     const archBtn = document.createElement('button');
@@ -334,6 +389,8 @@ export function openChatSettingsModal({
     archBtn.className = 'secondary';
     archBtn.textContent = currentChatInfo.is_archived ? 'Разархивировать' : 'В архив';
     archBtn.addEventListener('click', async () => {
+      if (archBtn.disabled) return;
+      archBtn.disabled = true;
       try {
         await api(`/chats/${currentChatId}/${currentChatInfo.is_archived ? 'unarchive' : 'archive'}`, {
           method: 'POST',
@@ -342,6 +399,7 @@ export function openChatSettingsModal({
         onArchived();
       } catch (err) {
         showToast(err?.message || 'Не удалось обновить статус архива');
+        archBtn.disabled = false;
       }
     });
     stack.append(titleLbl, titleInp, topicLbl, topicInp, saveBtn, pinBtn);
@@ -405,17 +463,16 @@ export function openChatSettingsModal({
           const revBtn = document.createElement('button');
           revBtn.type = 'button';
           revBtn.className = 'danger sm';
-          revBtn.textContent = 'Отозвать';
-          revBtn.addEventListener('click', async () => {
-            revBtn.disabled = true;
+          wireInlineConfirm(revBtn, 'Отозвать', 'Точно отозвать?', async () => {
             try {
               await api(`/chats/${currentChatId}/invite`, { method: 'DELETE' });
               currentChatInfo.invite_token = null;
               renderInviteSection();
               showToast('Пригласительная ссылка отозвана');
+              return true;
             } catch (err) {
-              revBtn.disabled = false;
               showToast(err?.message || 'Не удалось отозвать ссылку');
+              return false;
             }
           });
 

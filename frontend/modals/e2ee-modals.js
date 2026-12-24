@@ -172,17 +172,25 @@ export async function openE2eeModal({
 
     const restoreRow = document.createElement('div');
     restoreRow.className = 'row';
+    restoreRow.style.flexWrap = 'wrap';
+    restoreRow.style.gap = '6px';
     const phraseInput = document.createElement('input');
     phraseInput.placeholder = 'Введите резервную фразу для восстановления…';
     phraseInput.style.flex = '1';
+    phraseInput.style.minWidth = '180px';
     phraseInput.setAttribute('aria-label', 'Фраза для восстановления ключей');
     const restoreBtn = document.createElement('button');
     restoreBtn.type = 'button';
     restoreBtn.className = 'secondary sm';
     restoreBtn.textContent = 'Восстановить';
-    restoreBtn.addEventListener('click', async () => {
+    const handleRestore = async () => {
       const phrase = phraseInput.value.trim();
-      if (!phrase || !currentUser) return;
+      if (!phrase) {
+        showToast('Введите резервную фразу');
+        phraseInput.focus();
+        return;
+      }
+      if (!currentUser) return;
       restoreBtn.disabled = true;
       try {
         const res = await api('/e2ee/recovery-backup');
@@ -200,6 +208,13 @@ export async function openE2eeModal({
         showToast(err?.message || 'Неверная фраза или повреждённая копия');
       } finally {
         restoreBtn.disabled = false;
+      }
+    };
+    restoreBtn.addEventListener('click', handleRestore);
+    phraseInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void handleRestore();
       }
     });
     restoreRow.append(phraseInput, restoreBtn);
