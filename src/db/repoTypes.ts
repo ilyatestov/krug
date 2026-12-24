@@ -90,6 +90,7 @@ export interface DbTxContext {
     now: string;
   }): Promise<boolean>;
   listChatMembers(chatId: number): Promise<ChatMemberRecord[]>;
+  listChatMembersForShare?(chatId: number): Promise<ChatMemberRecord[]>;
   listUserChatIds(userId: number): Promise<number[]>;
   findFirstActiveWelcomeChat(): Promise<ChatRecord | null>;
   upsertChat(chat: ChatRecord): Promise<void>;

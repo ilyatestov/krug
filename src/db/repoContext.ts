@@ -178,6 +178,13 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       const rows = await exec.select().from(chatMembers).where(eq(chatMembers.chatId, chatId)).orderBy(asc(chatMembers.id));
       return rows.map(mapChatMemberRow);
     },
+    async listChatMembersForShare(chatId: number): Promise<ChatMemberRecord[]> {
+      const rows = await exec.select().from(chatMembers)
+        .where(eq(chatMembers.chatId, chatId))
+        .orderBy(asc(chatMembers.id))
+        .for('share');
+      return rows.map(mapChatMemberRow);
+    },
     async getChatPostAccessForShare(chatId: number, userId: number) {
       const userChatResult = await exec.execute(sql`
         SELECT u.is_active, u.role AS user_role, c.kind AS chat_kind
