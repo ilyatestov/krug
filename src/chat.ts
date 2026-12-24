@@ -190,11 +190,10 @@ chatRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response
       if (authoritativeIds !== null) {
         // Do not trust a cached list or cached membership when PostgreSQL is authoritative.
         // Hydrate only chats the user currently belongs to according to the database.
-        userChatIds = [];
-        for (const chatId of authoritativeIds) {
-          const loaded = await fetchChatAndMembersFromDb(chatId);
-          if (loaded) userChatIds.push(chatId);
-        }
+        const loadedChats = await Promise.all(
+          authoritativeIds.map((chatId) => fetchChatAndMembersFromDb(chatId))
+        );
+        userChatIds = authoritativeIds.filter((_, index) => Boolean(loadedChats[index]));
       } else {
         // Preserve the custom/standalone backend path.
         await hydrateChatsForUserFromDb(userId);
