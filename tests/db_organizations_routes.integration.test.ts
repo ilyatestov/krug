@@ -330,6 +330,11 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     await ownerRealtime.waitFor((event) => event.event === 'call_state' && Number(event.chat_id) === chatId);
     await memberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
     await otherMemberRealtime.waitFor((event) => event.event === 'call_incoming' && Number(event.chat_id) === chatId);
+    memberRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
+    await ownerRealtime.waitFor((event) =>
+      event.event === 'call_participant_joined' &&
+      Number((event.participant as Record<string, unknown>)?.user_id) === member.userId
+    );
 
     await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, member.userId]);
 
@@ -356,6 +361,19 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     memberRealtime.ws.send(JSON.stringify({ event: 'call_join', chat_id: chatId, mode: 'audio' }));
     const revokedCallJoin = await memberRealtime.waitFor((event) => event.event === 'error', memberEventStart);
     assert.ok(String(revokedCallJoin.detail).includes('Доступ'));
+
+    const ownerEventStart = ownerRealtime.events.length;
+    const memberEventsBeforeSignal = memberRealtime.events.length;
+    ownerRealtime.ws.send(JSON.stringify({
+      event: 'call_signal', chat_id: chatId, to_user_id: member.userId,
+      signal_type: 'offer', payload: { type: 'offer', sdp: 'v=0\\r\\n' },
+    }));
+    const revokedSignalTarget = await ownerRealtime.waitFor((event) => event.event === 'error', ownerEventStart);
+    assert.ok(String(revokedSignalTarget.detail).includes('Получатель'));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    assert.equal(memberRealtime.events.slice(memberEventsBeforeSignal).some((event) =>
+      event.event === 'call_signal'
+    ), false);
 
     // Chat broadcasts must exclude revoked users even while their process-local membership cache is stale.
     const realtimeMarker = 'revoked-realtime-recipient-4822';
