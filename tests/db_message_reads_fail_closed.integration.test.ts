@@ -221,7 +221,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
 
   it('does not notify a recipient whose membership was revoked on another replica', async () => {
     const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
-    const username = `revoked_notification_${suffix}`;
+    const username = `notif_revoked_${suffix}`;
     const password = 'StrongPassword123!';
     const registered = await fetch(`${baseUrl}/auth/register`, {
       method: 'POST',
