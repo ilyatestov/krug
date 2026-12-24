@@ -94,6 +94,7 @@ export {
   isChatMemberFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
+  findChatByInviteTokenFromDb,
   listChatIdsReferencingFileFromDb,
   listChatMemberIdsFromDb,
   listUserChatIdsFromDb,
