@@ -118,6 +118,11 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(added.status, 200, JSON.stringify(added.json));
     assert.equal(added.json.organization.members.some((item: any) => item.user_id === member.userId), true);
+    assert.equal((await request('GET', `/orgs/${organizationId}`, { token: member.token })).status, 200);
+    assert.equal((await request('GET', `/orgs/${organizationId}/audit`, { token: member.token })).status, 403);
+    assert.equal((await request('PUT', `/orgs/${organizationId}`, {
+      token: member.token, body: { storage_quota_mb: 100 },
+    })).status, 403);
 
     const deniedTransfer = await request('POST', `/orgs/${organizationId}/transfer-ownership`, {
       token: outsider.token, body: { user_id: member.userId },
@@ -139,11 +144,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
       item.user_id === member.userId)?.role, 'owner');
     assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
       item.user_id === owner.userId)?.role, 'admin');
-    assert.equal((await request('GET', `/orgs/${organizationId}`, { token: member.token })).status, 200);
-    assert.equal((await request('GET', `/orgs/${organizationId}/audit`, { token: member.token })).status, 403);
-    assert.equal((await request('PUT', `/orgs/${organizationId}`, {
-      token: member.token, body: { storage_quota_mb: 100 },
-    })).status, 403);
 
     const updated = await request('PUT', `/orgs/${organizationId}`, {
       token: owner.token,
