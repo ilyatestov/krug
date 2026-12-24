@@ -1,9 +1,9 @@
-import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, ilike, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm';
 import { db as pgDb } from './index.ts';
-import { mapMessageRow, mergeMessageIntoMemDb, toIso } from './repoMappers.ts';
+import { mapChatRow, mapMessageRow, mergeMessageIntoMemDb, toIso } from './repoMappers.ts';
 import { DatabasePersistenceError, getCustomDbBackendForTests, isDbPersistenceActive, type DbMessagesQueryOptions } from './repoTypes.ts';
 import { auditLog, chatMembers, chatTasks, chats, files, messages, pushSubscriptions, users } from './schema.ts';
-import type { AuditLogRecord, FileRecord, MessageRecord } from '../store.ts';
+import type { AuditLogRecord, ChatRecord, FileRecord, MessageRecord } from '../store.ts';
 
 
 function mapDbFileRow(row: typeof files.$inferSelect): FileRecord {
@@ -117,6 +117,32 @@ export async function isSystemAdminFromDb(userId: number): Promise<boolean | nul
     return rows[0]?.role === 'admin';
   } catch (error) {
     throw fileAclFailure(error);
+  }
+}
+
+export async function findChatByInviteTokenFromDb(
+  token: string,
+  userId: number
+): Promise<{ chat: ChatRecord; memberCount: number; alreadyMember: boolean } | null | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  try {
+    const chatRows = await pgDb.select().from(chats).where(eq(chats.inviteToken, token)).limit(1);
+    const row = chatRows[0];
+    if (!row || row.kind === 'direct' || row.isArchived !== 0) return null;
+    const [countRows, memberRows] = await Promise.all([
+      pgDb.select({ value: count() }).from(chatMembers).where(eq(chatMembers.chatId, row.id)),
+      pgDb.select({ userId: chatMembers.userId })
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, row.id), eq(chatMembers.userId, userId)))
+        .limit(1),
+    ]);
+    return {
+      chat: mapChatRow(row),
+      memberCount: Number(countRows[0]?.value ?? 0),
+      alreadyMember: memberRows.length > 0,
+    };
+  } catch (error) {
+    throw new DatabasePersistenceError('Не удалось проверить пригласительную ссылку', 503, { cause: error });
   }
 }
 

@@ -225,6 +225,30 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(chat.status, 200, JSON.stringify(chat.json));
     const chatId = chat.json.id;
     chatIdToCleanup = chatId;
+
+    // Invite token validation must use PostgreSQL, not a stale token cached by this replica.
+    const { db: memoryDb } = await import('../src/store.ts');
+    const staleInviteToken = randomUUID().replace(/-/g, '');
+    const activeInviteToken = randomUUID().replace(/-/g, '');
+    const cachedInviteChat = memoryDb.chats.get(chatId);
+    assert.ok(cachedInviteChat, 'newly created chat should be present in local cache');
+    await pool.query('UPDATE public.chats SET invite_token = $1 WHERE id = $2', [activeInviteToken, chatId]);
+    cachedInviteChat.invite_token = staleInviteToken;
+
+    const invitee = await registerUser(`krgi_${suffix.slice(0, 12)}`);
+    const staleInvitePreview = await request('GET', `/invites/${staleInviteToken}`, { token: invitee.token });
+    assert.equal(staleInvitePreview.status, 404, JSON.stringify(staleInvitePreview.json));
+    const staleInviteJoin = await request('POST', `/invites/${staleInviteToken}/join`, { token: invitee.token });
+    assert.equal(staleInviteJoin.status, 404, JSON.stringify(staleInviteJoin.json));
+
+    const activeInvitePreview = await request('GET', `/invites/${activeInviteToken}`, { token: invitee.token });
+    assert.equal(activeInvitePreview.status, 200, JSON.stringify(activeInvitePreview.json));
+    assert.equal(activeInvitePreview.json.member_count, 1);
+    assert.equal(activeInvitePreview.json.already_member, false);
+    const activeInviteJoin = await request('POST', `/invites/${activeInviteToken}/join`, { token: invitee.token });
+    assert.equal(activeInviteJoin.status, 200, JSON.stringify(activeInviteJoin.json));
+    assert.equal(activeInviteJoin.json.joined, true);
+
     assert.equal((await request('POST', `/workspaces/${workspaceId}/chats`, {
       token: owner.token, body: { chat_id: chatId },
     })).status, 200);
