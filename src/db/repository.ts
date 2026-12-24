@@ -745,6 +745,52 @@ export async function updateChatMemberRoleAsync(
   return true;
 }
 
+export async function updateChatMemberRoleWithAccessTx(
+  chatId: number,
+  actorUserId: number,
+  targetUserId: number,
+  role: 'admin' | 'member'
+): Promise<boolean> {
+  if (!isDbPersistenceActive()) {
+    const actor = getChatMember(chatId, actorUserId);
+    const target = getChatMember(chatId, targetUserId);
+    const systemAdmin = memDb.users.get(actorUserId)?.role === 'admin';
+    if (!target || target.role === 'owner') return false;
+    if (!systemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
+      throw new DatabasePersistenceError('Требуются права администратора чата', 403);
+    }
+    target.role = role;
+    return true;
+  }
+
+  const updated = await runDbTransaction(async (tx) => {
+    if (!tx.getChatPostAccessForShare) {
+      throw new DatabasePersistenceError('Не удалось проверить актуальные права администратора чата', 503);
+    }
+    const access = await tx.getChatPostAccessForShare(chatId, actorUserId);
+    if (!access || !access.isActiveUser) {
+      throw new DatabasePersistenceError('Доступ запрещен', 403);
+    }
+    const members = await (tx.listChatMembersForShare
+      ? tx.listChatMembersForShare(chatId)
+      : tx.listChatMembers(chatId));
+    const actor = members.find((member) => member.user_id === actorUserId);
+    const target = members.find((member) => member.user_id === targetUserId);
+    if (!target || target.role === 'owner') return false;
+    if (!access.isSystemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
+      throw new DatabasePersistenceError('Требуются права администратора чата', 403);
+    }
+    await tx.upsertChatMember({ ...target, role });
+    return true;
+  });
+
+  if (updated) {
+    const cachedMember = getChatMember(chatId, targetUserId);
+    if (cachedMember) cachedMember.role = role;
+  }
+  return updated;
+}
+
 export async function deleteChatMemberWithAccessTx(
   chatId: number,
   actorUserId: number,
