@@ -127,6 +127,17 @@ async function deliverChatLocal(chatId: number, payload: unknown, excludeUserId 
   }
 }
 
+const chatDeliveryQueues = new Map<number, Promise<void>>();
+
+function enqueueChatDelivery(chatId: number, payload: unknown, excludeUserId = 0): void {
+  const previous = chatDeliveryQueues.get(chatId) ?? Promise.resolve();
+  const next = previous.then(() => deliverChatLocal(chatId, payload, excludeUserId)).catch(() => undefined);
+  chatDeliveryQueues.set(chatId, next);
+  void next.then(() => {
+    if (chatDeliveryQueues.get(chatId) === next) chatDeliveryQueues.delete(chatId);
+  });
+}
+
 function closeLocalRealtimeConnections(opts: {
   userId?: number;
   tokenHash?: string;
@@ -273,7 +284,7 @@ export function ensureWsPubSubSubscription(): void {
               reason: msg.reason,
             });
           } else if (msg.chatId) {
-            void deliverChatLocal(msg.chatId, msg.payload, msg.excludeUserId || 0);
+            enqueueChatDelivery(msg.chatId, msg.payload, msg.excludeUserId || 0);
           }
         }
       } catch {
@@ -301,7 +312,7 @@ export function broadcastChat(chatId: number, payload: unknown, excludeUserId = 
       })
     : null;
   try {
-    void deliverChatLocal(chatId, payload, excludeUserId);
+    enqueueChatDelivery(chatId, payload, excludeUserId);
     const client = getRedisClient();
     if (client) {
       void client
