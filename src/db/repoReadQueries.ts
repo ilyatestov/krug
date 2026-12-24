@@ -161,6 +161,24 @@ export async function isChatMemberFromDb(chatId: number, userId: number): Promis
   }
 }
 
+export async function isChatAdminFromDb(chatId: number, userId: number): Promise<boolean | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    const [userRows, memberRows] = await Promise.all([
+      pgDb.select({ role: users.role }).from(users).where(eq(users.id, userId)).limit(1),
+      pgDb.select({ role: chatMembers.role })
+        .from(chatMembers)
+        .where(and(eq(chatMembers.chatId, chatId), eq(chatMembers.userId, userId)))
+        .limit(1),
+    ]);
+    return userRows[0]?.role === 'admin' ||
+      memberRows[0]?.role === 'owner' ||
+      memberRows[0]?.role === 'admin';
+  } catch (error) {
+    throw fileAclFailure(error);
+  }
+}
+
 export async function listChatMemberIdsFromDb(chatId: number): Promise<number[] | null> {
   if (!useAuthoritativePostgresReads()) return null;
   try {
