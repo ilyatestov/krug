@@ -22,6 +22,7 @@ import {
   isChatMember,
   nowIso,
   type ChatMemberRecord,
+  type ChatRecord,
   type MessageRecord,
 } from './store.ts';
 import { dispatchWebhook } from './webhooks.ts';
@@ -44,7 +45,7 @@ inviteRouter.get('/:token', requireUser, async (req: AuthenticatedRequest, res: 
     res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
     return;
   }
-  let chat;
+  let chat: ChatRecord;
   let memberCount: number;
   let alreadyMember: boolean;
   try {
