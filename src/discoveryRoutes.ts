@@ -57,11 +57,12 @@ inviteRouter.get('/:token', requireUser, async (req: AuthenticatedRequest, res: 
       }
       ({ chat, memberCount, alreadyMember } = authoritativeInvite);
     } else {
-      chat = findChatByInviteToken(token);
-      if (!chat || chat.kind === 'direct' || chat.is_archived) {
+      const cachedChat = findChatByInviteToken(token);
+      if (!cachedChat || cachedChat.kind === 'direct' || cachedChat.is_archived) {
         res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
         return;
       }
+      chat = cachedChat;
       memberCount = getChatMembers(chat.id).length;
       alreadyMember = isChatMember(chat.id, req.userId!);
     }
@@ -99,11 +100,12 @@ inviteRouter.post('/:token/join', requireUser, async (req: AuthenticatedRequest,
       chat = authoritativeInvite.chat;
       already = authoritativeInvite.alreadyMember;
     } else {
-      chat = findChatByInviteToken(token);
-      if (!chat || chat.kind === 'direct' || chat.is_archived) {
+      const cachedChat = findChatByInviteToken(token);
+      if (!cachedChat || cachedChat.kind === 'direct' || cachedChat.is_archived) {
         res.status(404).json({ detail: 'Пригласительная ссылка недействительна или устарела' });
         return;
       }
+      chat = cachedChat;
       already = isChatMember(chat.id, userId);
     }
   } catch (err) {
