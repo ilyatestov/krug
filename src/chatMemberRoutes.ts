@@ -8,9 +8,7 @@ import {
   fetchChatAndMembersFromDb,
   fetchUserByIdFromDb,
   isDbPersistenceActive,
-  persistChatMemberAsync,
   isChatMemberFromDb,
-  updateChatMemberRoleAsync,
   updateChatMemberRoleWithAccessTx,
 } from './db/repository.ts';
 import { logAction } from './logging.ts';
