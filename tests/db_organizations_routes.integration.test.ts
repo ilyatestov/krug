@@ -249,6 +249,15 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     assert.equal(activeInviteJoin.status, 200, JSON.stringify(activeInviteJoin.json));
     assert.equal(activeInviteJoin.json.joined, true);
 
+    // A cached /chats response must not survive membership revocation on another replica.
+    const inviteeChatListBefore = await request('GET', '/chats', { token: invitee.token });
+    assert.equal(inviteeChatListBefore.status, 200, JSON.stringify(inviteeChatListBefore.json));
+    assert.equal(inviteeChatListBefore.json.items.some((item: any) => item.chat?.id === chatId), true);
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [chatId, invitee.userId]);
+    const inviteeChatListAfter = await request('GET', '/chats', { token: invitee.token });
+    assert.equal(inviteeChatListAfter.status, 200, JSON.stringify(inviteeChatListAfter.json));
+    assert.equal(inviteeChatListAfter.json.items.some((item: any) => item.chat?.id === chatId), false);
+
     assert.equal((await request('POST', `/workspaces/${workspaceId}/chats`, {
       token: owner.token, body: { chat_id: chatId },
     })).status, 200);
