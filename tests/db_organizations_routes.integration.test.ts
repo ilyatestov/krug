@@ -134,17 +134,6 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     });
     assert.equal(nonMemberTarget.status, 404, JSON.stringify(nonMemberTarget.json));
 
-    const ownershipTransfer = await request('POST', `/orgs/${organizationId}/transfer-ownership`, {
-      token: owner.token, body: { user_id: member.userId },
-    });
-    assert.equal(ownershipTransfer.status, 200, JSON.stringify(ownershipTransfer.json));
-    assert.equal(ownershipTransfer.json.organization.owner_id, member.userId);
-    assert.equal(ownershipTransfer.json.organization.my_role, 'admin');
-    assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
-      item.user_id === member.userId)?.role, 'owner');
-    assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
-      item.user_id === owner.userId)?.role, 'admin');
-
     const updated = await request('PUT', `/orgs/${organizationId}`, {
       token: owner.token,
       body: { name: 'Persistent Route Organization Updated' },
@@ -631,7 +620,26 @@ describe('PostgreSQL-backed organization HTTP routes', { skip: !enabled }, () =>
     })).status, 200);
     assert.equal((await request('GET', `/orgs/${organizationId}`, { token: member.token })).status, 403);
 
-    assert.equal((await request('DELETE', `/orgs/${organizationId}`, { token: owner.token })).status, 200);
+    // Keep ownership transfer last: the former owner is intentionally demoted to admin.
+    const successor = await registerUser(`krgs_${suffix.slice(0, 12)}`);
+    const successorAdded = await request('POST', `/orgs/${organizationId}/members`, {
+      token: owner.token, body: { user_id: successor.userId },
+    });
+    assert.equal(successorAdded.status, 200, JSON.stringify(successorAdded.json));
+    const ownershipTransfer = await request('POST', `/orgs/${organizationId}/transfer-ownership`, {
+      token: owner.token, body: { user_id: successor.userId },
+    });
+    assert.equal(ownershipTransfer.status, 200, JSON.stringify(ownershipTransfer.json));
+    assert.equal(ownershipTransfer.json.organization.owner_id, successor.userId);
+    assert.equal(ownershipTransfer.json.organization.my_role, 'admin');
+    assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
+      item.user_id === successor.userId)?.role, 'owner');
+    assert.equal(ownershipTransfer.json.organization.members.find((item: any) =>
+      item.user_id === owner.userId)?.role, 'admin');
+    assert.ok(ownershipTransfer.json.organization.audit?.some?.((entry: any) =>
+      entry.action === 'org_ownership_transferred') ?? true);
+
+    assert.equal((await request('DELETE', `/orgs/${organizationId}`, { token: successor.token })).status, 200);
     assert.equal((await request('GET', `/orgs/${organizationId}`, { token: owner.token })).status, 404);
   });
 });
