@@ -233,6 +233,49 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(personalDelete.status, 200, await personalDelete.text());
   });
 
+  it('allows a current system admin to delete another uploader’s standalone file', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const password = 'StrongPassword123!';
+    const registered = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: `file_admin_owner_${suffix}`, password }),
+    });
+    const registration = await registered.json() as any;
+    assert.equal(registered.status, 200, JSON.stringify(registration));
+    const otherUserId = Number(registration.user?.id || registration.id);
+    assert.ok(otherUserId > 0);
+
+    const storageKey = `file-delete-admin-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [otherUserId, `admin_delete_${suffix}.txt`, Buffer.alloc(12, 16).toString('base64'),
+        Buffer.alloc(16, 17).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('admin').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    try {
+      await pool.query("UPDATE public.users SET role = 'admin' WHERE id = $1", [userId]);
+      const deleted = await fetch(`${baseUrl}/files/${fileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(deleted.status, 200, await deleted.text());
+      const stillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+      assert.equal(stillPresent.rowCount, 0, 'a current system admin may delete a file owned by another user');
+    } finally {
+      await pool.query("UPDATE public.users SET role = 'user' WHERE id = $1", [userId]);
+      await pool.query('DELETE FROM public.users WHERE id = $1', [otherUserId]);
+    }
+  });
+
   it('rechecks chat membership after a concurrent revocation before deleting a chat-scoped file', async () => {
     assert.ok(aclChatId);
     const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
