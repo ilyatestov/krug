@@ -302,6 +302,14 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     );
 
     try {
+      const unauthorizedProbe = await fetch(`${baseUrl}/chats/${chatId}/members`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 2147483647, role: 'member' }),
+      });
+      assert.equal(unauthorizedProbe.status, 403, await unauthorizedProbe.text(),
+        'an unauthorized actor must not learn whether an arbitrary target user exists');
+
       const denied = await fetch(`${baseUrl}/chats/${chatId}/members`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
