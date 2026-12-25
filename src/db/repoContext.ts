@@ -673,7 +673,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       // Chat avatar writers lock the chat row before taking the same advisory
       // key. Lock current owners first so an in-flight avatar update cannot
       // commit a new reference after this delete has passed its reference check.
-      const currentChatAvatarOwners = await exec.execute(sql`
+      await exec.execute(sql`
         SELECT id
         FROM public.chats
         WHERE avatar_path = ${`/files/${fileId}`}
