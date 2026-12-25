@@ -12,10 +12,10 @@
 ### PR #107 — latest status
 
 - PR #107 остаётся OPEN / DRAFT. Main base: 74f8d3d04c6c2459919c87917217145eddeb031b.
-- Latest head: dd2d94dc81d3a0ef38ac654fed7a63f0d8992a3f. Changes cover src/files.ts, DB repository/context/types and PostgreSQL integration tests.
+- Latest head: 450735a4106f269f4889aedd8a06f5bd3376fa1d. Changes cover src/files.ts, DB repository/context/types and PostgreSQL integration tests; an explicit system-admin deleting another uploader's standalone file regression was added.
 - PostgreSQL array binding failure from CI #449 was fixed with parameterized sql.join membership IDs. A lock-order follow-up aligned actor-user locking before avatar advisory locking, then file-row locking; message FK key-share and sorted membership FOR SHARE remain the serialization points.
 - Manual review note with lock-order reasoning posted to PR discussion (comment 8078338335).
-- Exact-head CI run 51859967584 was queued at the last check; run 51859943833 was in progress on the immediately preceding head f4866af; successful earlier runs on 840caf4/f3360bb do not validate dd2d94d.
+- Exact-head CI run 51860066909 was queued at the last check. Runs 51859967584 and 51859943833 were still in progress on older heads; successful earlier runs on 840caf4/f3360bb do not validate 450735a.
 - Keep PR draft. Do not merge until exact-head verify, PostgreSQL integration, E2E and Docker jobs are all green and the final diff is reviewed. Recheck CI before any merge decision.
 
 ---
