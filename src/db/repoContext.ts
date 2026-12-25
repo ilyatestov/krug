@@ -724,7 +724,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         const membershipResult = await exec.execute(sql`
           SELECT chat_id
           FROM public.chat_members
-          WHERE chat_id = ANY(${associatedChatIds}::int[])
+          WHERE chat_id IN (${sql.join(associatedChatIds.map((chatId) => sql`${chatId}`), sql`, `)})
             AND user_id = ${actorUserId}
           ORDER BY chat_id
           FOR SHARE
