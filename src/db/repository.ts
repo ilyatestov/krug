@@ -1391,6 +1391,19 @@ export async function deleteFileIfUnreferencedFromDb(
   });
 }
 
+export async function deleteFileWithAccessAsync(
+  fileId: number,
+  actorUserId: number
+): Promise<{ storageKey: string | null; checksum: string } | null | undefined> {
+  if (!areAuthoritativePostgresReadsEnabled()) return undefined;
+  return runDbTransaction(async (tx) => {
+    if (!tx.deleteFileWithAccessReturning) {
+      throw new DatabasePersistenceError('Безопасное удаление файла не поддерживается текущим backend', 503);
+    }
+    return tx.deleteFileWithAccessReturning(fileId, actorUserId);
+  });
+}
+
 export async function deleteFileAsync(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
   if (!isDbPersistenceActive()) return null;
   return runDbTransaction(async (tx) => {
