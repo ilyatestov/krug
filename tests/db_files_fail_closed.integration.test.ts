@@ -272,6 +272,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
       assert.equal(stillPresent.rowCount, 0, 'a current system admin may delete a file owned by another user');
     } finally {
       await pool.query("UPDATE public.users SET role = 'user' WHERE id = $1", [userId]);
+      await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
       await pool.query('DELETE FROM public.users WHERE id = $1', [otherUserId]);
     }
   });
