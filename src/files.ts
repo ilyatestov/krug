@@ -16,6 +16,7 @@ import {
 import {
   DatabasePersistenceError,
   deleteFileAsync,
+  deleteFileWithAccessAsync,
   fetchFileFromDb,
   getFileStorageUsageFromDb,
   listFilesFromDb,
@@ -536,59 +537,54 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
-  let isAdmin = false;
-  try {
-    isAdmin = await isSystemAdminAsync(userId);
-    if (!isAdmin && file.uploader_id !== userId) {
-      res.status(403).json({ detail: 'Доступ запрещен' });
-      return;
-    }
-
-    // A file can be shared through its chat_id, a message attachment, or a
-    // chat avatar. Uploader ownership alone must not survive chat revocation.
-    // PostgreSQL helpers return null only for standalone/custom test backends;
-    // in authoritative mode query failures throw and are handled as 503 below.
-    const [databaseChatIds, databaseChatAvatarIds] = await Promise.all([
-      listChatIdsReferencingFileFromDb(fileId),
-      listChatIdsWithAvatarFileFromDb(fileId),
-    ]);
-    const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
-    const chatAvatarIds = databaseChatAvatarIds ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
-
-    // Chat avatars have a dedicated chat-admin endpoint. The generic file
-    // endpoint must not let an uploader bypass that stricter authorization.
-    if (!isAdmin && chatAvatarIds.length > 0) {
-      res.status(403).json({ detail: 'Удаление аватара чата доступно через настройки чата' });
-      return;
-    }
-
-    const associatedChatIds = new Set<number>([
-      ...(file.chat_id !== null ? [file.chat_id] : []),
-      ...referencingChatIds,
-      ...chatAvatarIds,
-    ]);
-    if (!isAdmin) {
-      for (const associatedChatId of associatedChatIds) {
-        if (!(await isChatMemberOrAdminAsync(associatedChatId, userId))) {
-          res.status(403).json({ detail: 'Доступ запрещен' });
-          return;
-        }
-      }
-    }
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось проверить права доступа к файлу' });
-    return;
-  }
   let deletedStorageRef: { storageKey: string | null; checksum: string } | null = null;
   try {
-    deletedStorageRef = await deleteFileAsync(fileId);
-  } catch (err) {
-    if (err instanceof DatabasePersistenceError) {
-      res.status(err.statusCode).json({ detail: err.message });
+    // PostgreSQL performs the final ACL and association checks under the same
+    // transaction as deletion. Legacy memory/custom test backends retain the
+    // existing preflight path because they do not expose PostgreSQL row locks.
+    const transactionalDelete = await deleteFileWithAccessAsync(fileId, userId);
+    if (transactionalDelete !== undefined) {
+      deletedStorageRef = transactionalDelete;
+    } else {
+      let isAdmin = false;
+      isAdmin = await isSystemAdminAsync(userId);
+      if (!isAdmin && file.uploader_id !== userId) {
+        res.status(403).json({ detail: 'Доступ запрещен' });
+        return;
+      }
+
+      const [databaseChatIds, databaseChatAvatarIds] = await Promise.all([
+        listChatIdsReferencingFileFromDb(fileId),
+        listChatIdsWithAvatarFileFromDb(fileId),
+      ]);
+      const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
+      const chatAvatarIds = databaseChatAvatarIds ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
+      if (!isAdmin && chatAvatarIds.length > 0) {
+        res.status(403).json({ detail: 'Удаление аватара чата доступно через настройки чата' });
+        return;
+      }
+      const associatedChatIds = new Set<number>([
+        ...(file.chat_id !== null ? [file.chat_id] : []),
+        ...referencingChatIds,
+        ...chatAvatarIds,
+      ]);
+      if (!isAdmin) {
+        for (const associatedChatId of associatedChatIds) {
+          if (!(await isChatMemberOrAdminAsync(associatedChatId, userId))) {
+            res.status(403).json({ detail: 'Доступ запрещен' });
+            return;
+          }
+        }
+      }
+      deletedStorageRef = await deleteFileAsync(fileId);
+    }
+  } catch (error) {
+    if (error instanceof DatabasePersistenceError) {
+      res.status(error.statusCode).json({ detail: error.message });
       return;
     }
-    throw err;
+    res.status(503).json({ detail: 'Не удалось проверить права доступа к файлу' });
+    return;
   }
   removeFileRecord(fileId, file, true, deletedStorageRef ?? undefined);
   schedulePersistenceFlush(true);
