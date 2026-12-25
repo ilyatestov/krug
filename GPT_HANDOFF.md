@@ -1,3 +1,16 @@
+## 0I. Workspace detail ACL TOCTOU — Issue #108 / Draft PR #109 — 2026-12-25 UTC
+
+- **Finding / Issue #108**: `GET /workspaces/:workspace_id` performed an access preflight in `getWorkspaceDbAccess()`, then loaded workspace summary, full member list and linked-chat metadata through an unguarded multi-query `getWorkspaceDetailFromPostgres()`. A concurrent membership revocation could commit after the preflight but before the detail queries, disclosing workspace member/chat metadata to a former member. The detail loader was also reused after join/update/member-add, so callers must not rely on an earlier authorization decision.
+- **Draft PR #109**: [security(workspaces): authorize detail reads under membership lock](https://github.com/ilyatestov/krug/pull/109), branch `fix/workspace-detail-live-acl`.
+- Current head: `7a825db6dfdd46fec3b35bb63e82cde901e8939c`; base main: `1e8f6a2ec579baec67ef979846205ade91a56e4f`.
+- Implementation: `getWorkspaceDetailFromPostgres()` now reads within the repository transaction, locks workspace → active actor user → current membership, and holds membership `FOR SHARE` while it reads workspace summary, members and linked chats. It denies inactive actors and non-members unless current system admin. All existing route callers now receive the guarded helper.
+- Added PostgreSQL integration assertions for a non-member and a membership revocation racing a detail read. The test removes and restores the member to keep later CRUD assertions intact.
+- Exact-head CI run `51863519314` is queued at the time of this note. **PR remains Draft; do not merge until exact-head verify, PostgreSQL integration, E2E and Docker jobs are green and the final diff/mergeability are checked.**
+- Review note: route-level preflight may remain as a fast UX gate, but is no longer the security boundary. Do not reintroduce a detail loader that returns member/chat data without an in-transaction actor/membership check.
+- Next: inspect other workspace subrouters (Wiki/media) for the same pattern and continue message mutation ACL review. Keep `frontend/**` and `android/**` untouched.
+
+---
+
 ## 0H. PR #107 merged — transactional file-delete ACL — 2026-12-25 UTC
 
 - **`ACCEPTED / MERGED`**: [PR #107 — security(files): revalidate shared-file deletion ACL inside PostgreSQL transaction](https://github.com/ilyatestov/krug/pull/107).
