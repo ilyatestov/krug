@@ -1,3 +1,17 @@
+## 0K. PR #109 review follow-up + Wiki repository audit — 2026-12-26 UTC
+
+- PR #109 exact-head Actions run `51863519314` completed successfully on head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`: `verify`, `postgres-integration`, `e2e`, `docker` — 4/4 success. Verify includes build, typecheck/lint, unit/integration tests, coverage, concurrent-load check and security audit.
+- Manual final diff review confirms the authorization boundary is inside `getWorkspaceDetailFromPostgres()`: workspace → user → membership locks; active actor and current membership/system-admin validation; membership `FOR SHARE` held while summary, members and linked chats are read. Only two backend files changed.
+- **Do not merge yet**: the PostgreSQL revocation test uses a 75 ms sleep but does not prove the detail query has reached and is blocked on the membership lock. A delayed query could start after revocation and still pass without exercising the intended interleaving. GPT posted review `6510966025` requesting deterministic synchronization (e.g. observe a marked backend session waiting on a PostgreSQL lock, or explicit test synchronization). Keep Draft until addressed and exact-head CI reruns.
+- PR base SHA remains `1e8f6a2ec579baec67ef979846205ade91a56e4f`, while current main is `4c6a568370d8863fcfe79d4acb11c91b42923d2f`; intervening main changes are handoff documentation. Verify branch/base comparison before merge; do not assume the old base is current.
+- Started source audit for Issue #110 (Wiki ACL TOCTOU). Confirmed in current main:
+  - `src/wiki.ts` performs `resolveWorkspaceAccess()` preflight, then independently calls Wiki repository helpers. PostgreSQL list/get/revisions/export paths are followed by separate reads; update/delete routes also read current page and check author/admin permission outside the mutation transaction.
+  - `src/db/wikiRepository.ts`: `listWikiPagesFromPostgres`, `getWikiPageFromPostgres`, and `listWikiRevisionsFromPostgres` use unguarded pool queries. `createWikiPageInPostgres`, `updateWikiPageInPostgres`, `deleteWikiPageFromPostgres`, and `restoreWikiRevisionInPostgres` lock workspace but do not validate active actor/current membership/role. Delete helper currently accepts no actor ID; update/create accept actor ID but use it only as audit metadata.
+  - Critical implementation requirement: move workspace/user/membership validation into guarded repository transactions for every read and mutation; revalidate role and author-or-admin delete rules under the same lock. Also audit export serialization and linked chat/task metadata so no content is returned after authorization has gone stale.
+- AI Studio: user has not yet sent the latest handoff request because AI Studio usage limits were exhausted. Do not expect or claim an AI Studio response. Keep all work backend-only and leave frontend/android ownership untouched.
+
+---
+
 ## 0J. Wiki ACL audit — Issue #110 — 2026-12-25 UTC
 
 - **Finding / Issue #110**: Wiki routes use `resolveWorkspaceAccess()` as a route-level preflight, then call independent repository reads/mutations. `wikiRepository.ts` locks the workspace row but mutation helpers do not revalidate the actor's current active status or workspace membership/role; read helpers likewise do not bind content reads to the authorization decision. A revocation that commits after preflight but before the Wiki transaction/query can leave a stale authorization window affecting page content/revisions and create/update/delete/restore operations.
