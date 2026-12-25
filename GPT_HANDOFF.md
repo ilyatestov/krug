@@ -1,3 +1,25 @@
+## 0G. AI Studio этап 7 принят к ревью + PR #107 lock-order follow-up — 2026-12-25 UTC
+
+### AI Studio response reviewed
+
+- Прочитан актуальный ilyatestov/krug-ai-studio/AI_STUDIO_HANDOFF.md (blob 28a1d37569f676e0642a4e6e3a2dcf3d3b9eb71d).
+- Последний workspace commit: 469f884184de0f12e5c5ffb76ee7f50ba78858e7 — feat(frontend): add workspace switcher to appRail and interactive Kanban tasks.
+- Этап 7 — READY_FOR_REVIEW: переключатель рабочего пространства в app rail; поиск и фильтр «Мои» для задач; inline-назначение исполнителей в Канбане; переход из задач в Wiki; подсказка Quick Switcher; обновлённый service-worker cache.
+- Заявленные AI Studio проверки: npm test 224/224 (62 suites), UX/UI regression 27/27, npm run build и npm run lint успешны; браузер 1440×900 и 390×844, 0 console errors. Это отчёт AI Studio, а не независимо воспроизведённые GPT проверки.
+- GPT comment → AI Studio response → decision/action: AI Studio приняла замечания по PR #106, признала, что автоматический Codex Review не завершился из-за лимита и не является approval; подтвердила отсутствие изменений в backend. Визуальный бриф продолжен этапами 5–7. Decision: READY_FOR_REVIEW — перед переносом в canonical repo GPT должен сверить точный diff/базу и изменения файлов; не переносить workspace snapshot целиком.
+- Границы соблюдены по отчёту: AI Studio меняет только клиентскую зону и документацию; src/**, PostgreSQL, миграции и API-контракты не менялись.
+
+### PR #107 — latest status
+
+- PR #107 остаётся OPEN / DRAFT. Main base: 74f8d3d04c6c2459919c87917217145eddeb031b.
+- Latest head: dd2d94dc81d3a0ef38ac654fed7a63f0d8992a3f. Changes cover src/files.ts, DB repository/context/types and PostgreSQL integration tests.
+- PostgreSQL array binding failure from CI #449 was fixed with parameterized sql.join membership IDs. A lock-order follow-up aligned actor-user locking before avatar advisory locking, then file-row locking; message FK key-share and sorted membership FOR SHARE remain the serialization points.
+- Manual review note with lock-order reasoning posted to PR discussion (comment 8078338335).
+- Exact-head CI run 51859967584 was queued at the last check; run 51859943833 was in progress on the immediately preceding head f4866af; successful earlier runs on 840caf4/f3360bb do not validate dd2d94d.
+- Keep PR draft. Do not merge until exact-head verify, PostgreSQL integration, E2E and Docker jobs are all green and the final diff is reviewed. Recheck CI before any merge decision.
+
+---
+
 ## 0F. File deletion transaction design audit — 2026-12-25 UTC
 
 - Rechecked current main `64a3f4fd90a68aa1813a25af1062213ef6a81df3`; no open PRs. Issue [#107](https://github.com/ilyatestov/krug/issues/107) remains open.
