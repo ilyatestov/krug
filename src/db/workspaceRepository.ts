@@ -260,8 +260,37 @@ export async function getWorkspaceMemberIdsFromPostgres(workspaceId: number): Pr
 
 export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewerId: number): Promise<WorkspaceDetail | null> {
   await ensureLegacySnapshotWorkspacesImported();
-  try {
-    const summaryResult = await pool.query(
+  return transaction(async (client) => {
+    // Match mutation lock order (workspace -> user -> membership). Holding the
+    // membership row FOR SHARE until the detail read completes prevents a
+    // concurrent revocation from racing between authorization and disclosure.
+    const workspaceLock = await client.query(
+      'SELECT id FROM public.workspaces WHERE id = $1 FOR SHARE',
+      [workspaceId]
+    );
+    if (!workspaceLock.rows[0]) return null;
+
+    const actorResult = await client.query(
+      'SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE',
+      [viewerId]
+    );
+    const actor = actorResult.rows[0];
+    if (!actor || Number(actor.is_active) === 0) {
+      throw new WorkspaceRepositoryActionError('Доступ запрещен', 403);
+    }
+    const membershipResult = await client.query(
+      'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR SHARE',
+      [workspaceId, viewerId]
+    );
+    const viewerRole = membershipResult.rows[0]?.role == null
+      ? null
+      : membershipResult.rows[0].role as WorkspaceRole;
+    const isSystemAdmin = actor.role === 'admin';
+    if (!viewerRole && !isSystemAdmin) {
+      throw new WorkspaceRepositoryActionError('Нет доступа к рабочему пространству', 403);
+    }
+
+    const summaryResult = await client.query(
       `${SUMMARY_SELECT}
        LEFT JOIN public.workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = $2
        WHERE w.id = $1
@@ -270,9 +299,9 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
     );
     const summaryRow = summaryResult.rows[0];
     if (!summaryRow) return null;
-    const summary = normalizeSummary(summaryRow, await isSystemAdminFromPostgres(viewerId));
+    const summary = normalizeSummary(summaryRow, isSystemAdmin);
     const [membersResult, chatsResult] = await Promise.all([
-      pool.query(
+      client.query(
         `SELECT wm.user_id, u.username, u.display_name, u.avatar_path, wm.role, wm.joined_at
          FROM public.workspace_members wm
          JOIN public.users u ON u.id = wm.user_id
@@ -280,7 +309,7 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
          ORDER BY CASE wm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.username ASC`,
         [workspaceId]
       ),
-      pool.query(
+      client.query(
         `SELECT c.id AS chat_id,
                 CASE
                   WHEN c.kind = 'direct' AND member_stats.member_count = 1 AND member_stats.viewer_is_member THEN 'Избранное'
@@ -322,9 +351,7 @@ export async function getWorkspaceDetailFromPostgres(workspaceId: number, viewer
         added_at: new Date(row.added_at).toISOString(),
       })),
     };
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
 interface LockedWorkspaceActor {
