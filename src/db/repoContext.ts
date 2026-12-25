@@ -670,18 +670,6 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       }
       const isAdmin = actor.role === 'admin';
 
-      // Chat avatar writers lock the chat row before taking the same advisory
-      // key. Lock current owners first so an in-flight avatar update cannot
-      // commit a new reference after this delete has passed its reference check.
-      await exec.execute(sql`
-        SELECT id
-        FROM public.chats
-        WHERE avatar_path = ${`/files/${fileId}`}
-           OR avatar_path LIKE ${`/files/${fileId}?%`}
-        ORDER BY id
-        FOR UPDATE
-      `);
-
       // Message attachments are serialized by the files.id foreign-key key-share lock.
       // User/chat avatar writers share this advisory key after locking their owner row.
       await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
