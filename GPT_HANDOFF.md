@@ -14,6 +14,14 @@
 - Следующий серверный этап: продолжить ACL/IDOR-аудит чатов, файлов и уведомлений; сначала проверить актуальный main и незавершённые PR, не создавать параллельные PR.
 - AI Studio handoff на момент сверки: этап 3 клиентского UX/UI-аудита имеет статус `READY_FOR_REVIEW`; переносить изменения из mirror только после точечной проверки diff и SHA. Не менять `frontend/**` и `android/**` в рамках backend-аудита.
 
+
+## 0B. Chat membership-add ACL — 2026-12-25 UTC
+
+- **`IN_PROGRESS` — PR #106**: [fix(chat): enforce live ACL when adding members](https://github.com/ilyatestov/krug/pull/106), branch `fix/chat-member-add-live-acl`, head `9b49e3693f7307995b02e8ea38330c3cc438fa8b`.
+- Audit finding: `POST /chats/:chat_id/members` ранее проверял роль через `ensureChatAdminAsync` до транзакции, а `addChatMemberWithNotificationTx` не перепроверял actor. Это допускало TOCTOU при отзыве роли. Удаление предварительного gate также устраняет bypass на ветке `alreadyMember`: повторный запрос теперь проходит через тот же авторизационный helper.
+- Изменены только `src/chatMemberRoutes.ts`, `src/db/repository.ts`, `tests/db_message_reads_fail_closed.integration.test.ts`. Проверка текущего actor role/activity и target activity, membership locking и запись member notification выполняются транзакционно; duplicate target не создаёт повторное уведомление.
+- Добавлен PostgreSQL integration test на stale owner cache и duplicate-add запрос. **CI run `51779394559` запущен; job `verify` ещё выполняется.** PR остаётся draft; не переводить в ready и не сливать до зелёного полного CI, включая PostgreSQL integration.
+
 ---
 
 ## 1. Протокол совместной работы
