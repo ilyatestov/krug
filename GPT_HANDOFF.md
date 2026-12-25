@@ -1,3 +1,13 @@
+## 0F. File deletion transaction design audit — 2026-12-25 UTC
+
+- Rechecked current main `64a3f4fd90a68aa1813a25af1062213ef6a81df3`; no open PRs. Issue [#107](https://github.com/ilyatestov/krug/issues/107) remains open.
+- Confirmed PostgreSQL schema: `messages.file_id` references `files.id` with `ON DELETE SET NULL`. A concurrent insert of a message attachment performs an FK key-share check against the file row; a delete transaction holding `FOR UPDATE` on that row serializes with the FK check. The message insert either commits before the delete (and becomes part of the current reference set) or waits and fails after deletion.
+- Existing avatar reference writers already use advisory transaction lock `krug:avatar-file:<fileId>` and then `SELECT files ... FOR KEY SHARE` via `lockNewAvatarReference` in both `upsertUser` and `upsertChat`. Generic deletion must acquire the same advisory lock before locking the file row and must re-read avatar paths while holding it.
+- `deleteFileIfUnreferencedReturning` already uses that avatar advisory lock plus `files FOR UPDATE`, but it is an orphan-cleanup primitive, not an actor-authorization helper; do not reuse it as-is.
+- Existing `createMessageTx` performs message insert inside a transaction, and `upsertMessage` writes `file_id` through the FK. Existing PostgreSQL file-route integration tests cover revoked membership, shared message attachments, and generic chat-avatar denial, but do not yet deterministically exercise the inter-transaction races.
+- Planned implementation order: add an actor-aware transaction method to `DbTxContext`; in PostgreSQL acquire avatar advisory lock → lock/read file row → lock actor user and associated chats/membership rows in sorted order → re-evaluate uploader/admin, `files.chat_id`, non-deleted message refs and avatar refs → enforce current membership / avatar restrictions → delete and enqueue GC atomically. Route-level checks remain useful only as early UX gates, never final authorization. Update cache/webhook only after successful commit.
+- No code changed in this audit step. Next: implement the transaction method and deterministic PostgreSQL race tests; keep `frontend/**` and `android/**` untouched.
+
 ## 0E. File deletion ACL TOCTOU finding — 2026-12-25 UTC
 
 - Created [Issue #107](https://github.com/ilyatestov/krug/issues/107): `security(files): revalidate shared-file deletion ACL inside PostgreSQL transaction`.
