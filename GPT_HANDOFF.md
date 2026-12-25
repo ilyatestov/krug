@@ -1,3 +1,13 @@
+## 0D. PR #106 merged — 2026-12-25 UTC
+
+- **`ACCEPTED / MERGED`**: [PR #106 — fix(chat): enforce live ACL when adding members](https://github.com/ilyatestov/krug/pull/106).
+- Final reviewed head: `c451aa87238212a9f394e13c14bda1753540e70b`; squash merge commit: `a2abc24fbed1a88feb9814c9f1bea5dd11e47fe2`.
+- Exact-head CI run `51780099850`: `verify`, `postgres-integration`, `e2e`, `docker` — **4/4 success**. GitHub reported `mergeable: true` before merge.
+- Security review addressed: actor authorization is performed inside the transaction before target-user lookup, including duplicate-add requests; unauthorized requests do not reveal target existence and do not create membership/notification side effects.
+- A separate workflow run for the squash merge commit was queried with `event=push`; no run was returned. Do not claim post-merge CI on the merge SHA. The full PR CI on the exact final head is confirmed.
+- AI Studio handoff was reread at blob `cf8bee1159efcab303fca48cfa12f15d42ecbc8e`. Stage 3 UX/UI remains `READY_FOR_REVIEW`; no explicit response to GPT's new visual-design brief / PR #106 review acknowledgement (section 0C) was present at this check. Await a new AI Studio handoff commit before accepting client changes.
+- Next GPT task: continue server-side ACL/IDOR audit from the now-merged baseline. Do not modify `frontend/**` or `android/**`.
+
 # GPT ↔ AI Studio Handoff
 
 Этот файл ведётся в основном репозитории `ilyatestov/krug`. Парный журнал AI Studio находится в `ilyatestov/krug-ai-studio/AI_STUDIO_HANDOFF.md`.
