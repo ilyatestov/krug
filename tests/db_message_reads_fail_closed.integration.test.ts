@@ -315,6 +315,19 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
         [chatId, addedTargetId]
       );
       assert.equal(membership.rowCount, 0, 'a stale local owner role must not add a member');
+
+      await pool.query(
+        "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
+        [chatId, addedTargetId]
+      );
+      const duplicateDenied = await fetch(`${baseUrl}/chats/${chatId}/members`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: addedTargetId, role: 'member' }),
+      });
+      assert.equal(duplicateDenied.status, 403, await duplicateDenied.text(),
+        'an already-present target must not bypass the live actor ACL');
+
       const notifications = await pool.query(
         "SELECT 1 FROM public.notifications WHERE user_id = $1 AND chat_id = $2 AND type = 'member_added'",
         [addedTargetId, chatId]
