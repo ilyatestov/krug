@@ -343,15 +343,21 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     await lockClient.query('BEGIN');
     await lockClient.query('LOCK TABLE public.messages IN ACCESS EXCLUSIVE MODE');
 
-    const [history, chatSearch, globalSearch] = await Promise.all([
-      request(`/chats/${chatId}/messages?limit=20`, token),
-      request(`/chats/${chatId}/messages/search?q=authoritative-needle`, token),
-      request('/search?q=authoritative-needle', token),
-    ]);
+    try {
+      const [history, chatSearch, globalSearch] = await Promise.all([
+        request(`/chats/${chatId}/messages?limit=20`, token),
+        request(`/chats/${chatId}/messages/search?q=authoritative-needle`, token),
+        request('/search?q=authoritative-needle', token),
+      ]);
 
-    assert.equal(history.status, 503, JSON.stringify(history.json));
-    assert.equal(chatSearch.status, 503, JSON.stringify(chatSearch.json));
-    assert.equal(globalSearch.status, 503, JSON.stringify(globalSearch.json));
+      assert.equal(history.status, 503, JSON.stringify(history.json));
+      assert.equal(chatSearch.status, 503, JSON.stringify(chatSearch.json));
+      assert.equal(globalSearch.status, 503, JSON.stringify(globalSearch.json));
+    } finally {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      lockClient.release();
+      lockClient = null;
+    }
   });
   it('rejects role changes when PostgreSQL has revoked the actor admin role but the local cache is stale', async () => {
     const suffix = randomUUID().replace(/-/g, '').slice(0, 10);
@@ -366,6 +372,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     assert.equal(registered.status, 200, JSON.stringify(registration));
     const targetId = Number(registration.user?.id || registration.id);
     assert.ok(targetId > 0);
+    recipientId = targetId;
     await pool.query(
       "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
       [chatId, targetId]
@@ -397,7 +404,6 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
         "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
         [chatId, userId]
       );
-      await pool.query('DELETE FROM public.users WHERE id = $1', [targetId]);
     }
   });
 
