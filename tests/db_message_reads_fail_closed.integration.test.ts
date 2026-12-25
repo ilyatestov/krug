@@ -343,14 +343,68 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     await lockClient.query('BEGIN');
     await lockClient.query('LOCK TABLE public.messages IN ACCESS EXCLUSIVE MODE');
 
-    const [history, chatSearch, globalSearch] = await Promise.all([
-      request(`/chats/${chatId}/messages?limit=20`, token),
-      request(`/chats/${chatId}/messages/search?q=authoritative-needle`, token),
-      request('/search?q=authoritative-needle', token),
-    ]);
+    try {
+      const [history, chatSearch, globalSearch] = await Promise.all([
+        request(`/chats/${chatId}/messages?limit=20`, token),
+        request(`/chats/${chatId}/messages/search?q=authoritative-needle`, token),
+        request('/search?q=authoritative-needle', token),
+      ]);
 
-    assert.equal(history.status, 503, JSON.stringify(history.json));
-    assert.equal(chatSearch.status, 503, JSON.stringify(chatSearch.json));
-    assert.equal(globalSearch.status, 503, JSON.stringify(globalSearch.json));
+      assert.equal(history.status, 503, JSON.stringify(history.json));
+      assert.equal(chatSearch.status, 503, JSON.stringify(chatSearch.json));
+      assert.equal(globalSearch.status, 503, JSON.stringify(globalSearch.json));
+    } finally {
+      await lockClient.query('ROLLBACK').catch(() => {});
+      lockClient.release();
+      lockClient = null;
+    }
   });
+  it('rejects role changes when PostgreSQL has revoked the actor admin role but the local cache is stale', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 10);
+    const targetUsername = `role_target_${suffix}`;
+    const password = 'StrongPassword123!';
+    const registered = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: targetUsername, password }),
+    });
+    const registration = await registered.json() as any;
+    assert.equal(registered.status, 200, JSON.stringify(registration));
+    const targetId = Number(registration.user?.id || registration.id);
+    assert.ok(targetId > 0);
+    recipientId = targetId;
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
+      [chatId, targetId]
+    );
+    try {
+      await fetchChatAndMembersFromDb(chatId);
+      assert.equal(db.chatMembers.find((member) => member.chat_id === chatId && member.user_id === userId)?.role, 'owner');
+      await pool.query(
+        "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+        [chatId, userId]
+      );
+      const denied = await fetch(`${baseUrl}/chats/${chatId}/members/${targetId}/role?role=admin`, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const deniedBody = await denied.json() as any;
+      assert.equal(denied.status, 403, JSON.stringify(deniedBody));
+      const persistedDenied = await pool.query(
+        'SELECT role FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+        [chatId, targetId]
+      );
+      assert.equal(persistedDenied.rows[0]?.role, 'member');
+    } finally {
+      await pool.query(
+        "DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2",
+        [chatId, targetId]
+      );
+      await pool.query(
+        "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+        [chatId, userId]
+      );
+    }
+  });
+
 });
