@@ -65,55 +65,40 @@ chatMemberRouter.get('/:chat_id/members', requireUser, async (req: Authenticated
 
 chatMemberRouter.post('/:chat_id/members', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const targetUserId = Number(req.body?.user_id);
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
-  const target = db.users.get(targetUserId) || (await fetchUserByIdFromDb(targetUserId));
-  if (!target || !target.is_active) {
-    res.status(404).json({ detail: 'Пользователь не найден' });
-    return;
-  }
-  let alreadyMember: boolean;
+  const now = nowIso();
+  const m: ChatMemberRecord = {
+    chat_id: chatId,
+    user_id: targetUserId,
+    role,
+    joined_at: now,
+    last_read_at: null,
+  };
   try {
-    alreadyMember = (await isChatMemberFromDb(chatId, targetUserId)) ?? isChatMember(chatId, targetUserId);
+    const notification = await addChatMemberWithNotificationTx({
+      member: m,
+      actorUserId: req.userId!,
+      notifDraft: {
+        userId: targetUserId,
+        type: 'member_added',
+        chatId,
+        text: `Вы добавлены в чат #${chatId}`,
+        now,
+      },
+    });
+    if (notification) {
+      invalidateChatCache(chatId);
+      schedulePersistenceFlush();
+      logAction(req.userId!, 'member_added', `chat_id=${chatId} user=${targetUserId}`, getClientIp(req));
+      dispatchWebhook('member_added', { chat_id: chatId, user_id: targetUserId });
+    }
   } catch (err) {
     if (err instanceof DatabasePersistenceError) {
       res.status(err.statusCode).json({ detail: err.message });
       return;
     }
     throw err;
-  }
-  if (!alreadyMember) {
-    const now = nowIso();
-    const m: ChatMemberRecord = {
-      chat_id: chatId,
-      user_id: targetUserId,
-      role,
-      joined_at: now,
-      last_read_at: null,
-    };
-    try {
-      await addChatMemberWithNotificationTx({
-        member: m,
-        notifDraft: {
-          userId: targetUserId,
-          type: 'member_added',
-          chatId,
-          text: `Вы добавлены в чат #${chatId}`,
-          now,
-        },
-      });
-    } catch (err) {
-      if (err instanceof DatabasePersistenceError) {
-        res.status(err.statusCode).json({ detail: err.message });
-        return;
-      }
-      throw err;
-    }
-    invalidateChatCache(chatId);
-    schedulePersistenceFlush();
-    logAction(req.userId!, 'member_added', `chat_id=${chatId} user=${targetUserId}`, getClientIp(req));
-    dispatchWebhook('member_added', { chat_id: chatId, user_id: targetUserId });
   }
   res.json({ message: 'Участник успешно добавлен' });
 });

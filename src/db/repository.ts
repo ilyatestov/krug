@@ -841,9 +841,22 @@ export async function deleteChatMemberWithAccessTx(
 
 export async function addChatMemberWithNotificationTx(opts: {
   member: ChatMemberRecord;
+  actorUserId?: number;
   notifDraft?: { userId: number; type: string; chatId: number; text: string; now: string };
 }): Promise<NotificationRecord | null> {
   if (!isDbPersistenceActive()) {
+    if (opts.actorUserId !== undefined) {
+      const actor = getChatMember(opts.member.chat_id, opts.actorUserId);
+      const isSystemAdmin = memDb.users.get(opts.actorUserId)?.role === 'admin';
+      if (!isSystemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
+        throw new DatabasePersistenceError('Требуются права администратора чата', 403);
+      }
+      const targetUser = memDb.users.get(opts.member.user_id);
+      if (!targetUser || !targetUser.is_active) {
+        throw new DatabasePersistenceError('Пользователь не найден', 404);
+      }
+      if (isChatMember(opts.member.chat_id, opts.member.user_id)) return null;
+    }
     addChatMember(opts.member);
     if (!opts.notifDraft) return null;
     const notif: NotificationRecord = {
@@ -860,7 +873,29 @@ export async function addChatMemberWithNotificationTx(opts: {
     return notif;
   }
 
-  const notif = await runDbTransaction(async (tx) => {
+  const committed = await runDbTransaction(async (tx) => {
+    if (opts.actorUserId !== undefined) {
+      if (!tx.getChatPostAccessForShare) {
+        throw new DatabasePersistenceError('Не удалось проверить актуальные права администратора чата', 503);
+      }
+      const access = await tx.getChatPostAccessForShare(opts.member.chat_id, opts.actorUserId);
+      if (!access || !access.isActiveUser) {
+        throw new DatabasePersistenceError('Доступ запрещен', 403);
+      }
+      const members = await (tx.listChatMembersForShare
+        ? tx.listChatMembersForShare(opts.member.chat_id)
+        : tx.listChatMembers(opts.member.chat_id));
+      const actor = members.find((member) => member.user_id === opts.actorUserId);
+      if (!access.isSystemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
+        throw new DatabasePersistenceError('Требуются права администратора чата', 403);
+      }
+      const targetUser = await tx.findUserById(opts.member.user_id);
+      if (!targetUser || !targetUser.is_active) {
+        throw new DatabasePersistenceError('Пользователь не найден', 404);
+      }
+      if (members.some((member) => member.user_id === opts.member.user_id)) return null;
+    }
+
     await tx.upsertChatMember(opts.member);
     if (!opts.notifDraft) return null;
     const id = await tx.nextId('notifications');
@@ -878,12 +913,16 @@ export async function addChatMemberWithNotificationTx(opts: {
     return created;
   });
 
-  addChatMember(opts.member);
-  if (notif) {
-    addNotification(notif);
-    if (notif.id > memDb.seq.notification) memDb.seq.notification = notif.id;
+  // Only update the local replica after the transaction commits. A null result
+  // can mean the target was already a member; do not fabricate a new cache row.
+  const currentMembers = await runDbRead((tx) => tx.listChatMembers(opts.member.chat_id));
+  const committedMember = currentMembers.find((member) => member.user_id === opts.member.user_id);
+  if (committedMember) addChatMember(committedMember);
+  if (committed) {
+    addNotification(committed);
+    if (committed.id > memDb.seq.notification) memDb.seq.notification = committed.id;
   }
-  return notif;
+  return committed;
 }
 
 export interface NotificationDraftInput {

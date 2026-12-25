@@ -280,6 +280,76 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       'a current member mentioned in the message must still receive a notification');
   });
 
+  it('rejects adding a member when PostgreSQL has revoked the actor admin role but the local cache is stale', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const username = `add_member_acl_${suffix}`;
+    const password = 'StrongPassword123!';
+    const registered = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password }),
+    });
+    const registration = await registered.json() as any;
+    assert.equal(registered.status, 200, JSON.stringify(registration));
+    const addedTargetId = Number(registration.user?.id || registration.id);
+    assert.ok(addedTargetId > 0);
+
+    const cachedActor = db.chatMembers.find((member) => member.chat_id === chatId && member.user_id === userId);
+    assert.equal(cachedActor?.role, 'owner');
+    await pool.query(
+      "UPDATE public.chat_members SET role = 'member' WHERE chat_id = $1 AND user_id = $2",
+      [chatId, userId]
+    );
+
+    try {
+      const unauthorizedProbe = await fetch(`${baseUrl}/chats/${chatId}/members`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: 2147483647, role: 'member' }),
+      });
+      assert.equal(unauthorizedProbe.status, 403, await unauthorizedProbe.text(),
+        'an unauthorized actor must not learn whether an arbitrary target user exists');
+
+      const denied = await fetch(`${baseUrl}/chats/${chatId}/members`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: addedTargetId, role: 'member' }),
+      });
+      const deniedBody = await denied.text();
+      assert.equal(denied.status, 403, deniedBody);
+
+      const membership = await pool.query(
+        'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+        [chatId, addedTargetId]
+      );
+      assert.equal(membership.rowCount, 0, 'a stale local owner role must not add a member');
+
+      await pool.query(
+        "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'member')",
+        [chatId, addedTargetId]
+      );
+      const duplicateDenied = await fetch(`${baseUrl}/chats/${chatId}/members`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: addedTargetId, role: 'member' }),
+      });
+      assert.equal(duplicateDenied.status, 403, await duplicateDenied.text(),
+        'an already-present target must not bypass the live actor ACL');
+
+      const notifications = await pool.query(
+        "SELECT 1 FROM public.notifications WHERE user_id = $1 AND chat_id = $2 AND type = 'member_added'",
+        [addedTargetId, chatId]
+      );
+      assert.equal(notifications.rowCount, 0, 'a denied member addition must not create a notification');
+    } finally {
+      await pool.query(
+        "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
+        [chatId, userId]
+      );
+      await pool.query('DELETE FROM public.users WHERE id = $1', [addedTargetId]);
+    }
+  });
+
   it('does not remove an owner when the replica has a stale non-owner role', async () => {
     assert.ok(recipientId > 0);
     await pool.query(
