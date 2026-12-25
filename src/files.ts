@@ -546,8 +546,7 @@ filesRouter.delete('/:file_id', requireUser, async (req: AuthenticatedRequest, r
     if (transactionalDelete !== undefined) {
       deletedStorageRef = transactionalDelete;
     } else {
-      let isAdmin = false;
-      isAdmin = await isSystemAdminAsync(userId);
+      const isAdmin = await isSystemAdminAsync(userId);
       if (!isAdmin && file.uploader_id !== userId) {
         res.status(403).json({ detail: 'Доступ запрещен' });
         return;
