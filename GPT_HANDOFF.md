@@ -1,3 +1,14 @@
+## 0L. PR #109 current recheck — 2026-12-26 UTC
+
+- Rechecked PR #109: still OPEN / DRAFT, head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`; no new author response or follow-up commit is present. Exact-head CI run `51863519314` remains 4/4 successful, but it validates the existing test with the 75 ms timing assumption; it does not resolve the review request.
+- Re-read the full changed-file diff and current PostgreSQL test/pool setup. The race test currently holds the membership row `FOR UPDATE`, starts `getWorkspaceDetailFromPostgres()`, sleeps 75 ms, then revokes membership. This still does not establish that the detail transaction reached the membership `FOR SHARE` and is waiting there.
+- Recommended deterministic test: give the membership-lock SELECT in `getWorkspaceDetailFromPostgres()` a unique SQL comment marker (e.g. `/* workspace-detail-acl-lock */`), then from a third connection poll `pg_stat_activity` until the marked query is observed with `wait_event_type = 'Lock'` while the revocation transaction still holds `FOR UPDATE`. Only then delete/commit membership and await the expected 403. Use a bounded timeout and fail with diagnostic activity rows if the waiter is never observed; remove the fixed sleep.
+- Current branch comparison: `main` is `ce9330b8c01d9090d0ccfe69caef5ca007af5e7a`; PR branch has 2 commits ahead and 3 commits behind, with merge base `1e8f6a2ec579baec67ef979846205ade91a56e4f`. The intervening main commits are handoff/documentation updates; still rebase/update the PR branch and rerun exact-head CI after the deterministic test change. Do not merge while the review request is unresolved.
+- AI Studio remains blocked by the user's exhausted usage limit; no new task was sent and no response is expected. Continue backend-only work; do not touch `frontend/**` or `android/**`.
+- Next: wait for/obtain the deterministic test update, inspect the new head and exact-head CI, then resolve #109 and proceed to Wiki ACL Issue #110.
+
+---
+
 ## 0K. PR #109 review follow-up + Wiki repository audit — 2026-12-26 UTC
 
 - PR #109 exact-head Actions run `51863519314` completed successfully on head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`: `verify`, `postgres-integration`, `e2e`, `docker` — 4/4 success. Verify includes build, typecheck/lint, unit/integration tests, coverage, concurrent-load check and security audit.
