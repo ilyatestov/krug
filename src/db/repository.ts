@@ -851,6 +851,10 @@ export async function addChatMemberWithNotificationTx(opts: {
       if (!isSystemAdmin && actor?.role !== 'owner' && actor?.role !== 'admin') {
         throw new DatabasePersistenceError('Требуются права администратора чата', 403);
       }
+      const targetUser = memDb.users.get(opts.member.user_id);
+      if (!targetUser || !targetUser.is_active) {
+        throw new DatabasePersistenceError('Пользователь не найден', 404);
+      }
       if (isChatMember(opts.member.chat_id, opts.member.user_id)) return null;
     }
     addChatMember(opts.member);
