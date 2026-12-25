@@ -43,15 +43,16 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
     const suffix = randomUUID().replace(/-/g, '');
     const userRows = await pool.query(
       `INSERT INTO public.users (username, password_hash, salt)
-       VALUES ($1, $2, $3), ($4, $2, $3), ($5, $2, $3)
+       VALUES ($1, $2, $3), ($4, $2, $3), ($5, $2, $3), ($6, $2, $3)
        RETURNING id, username`,
       [`ws_owner_${suffix}`, 'integration-test-hash', 'integration-test-salt',
-       `ws_member_${suffix}`, `ws_admin_${suffix}`]
+       `ws_member_${suffix}`, `ws_admin_${suffix}`, `ws_outsider_${suffix}`]
     );
     const ownerId = Number(userRows.rows.find((row) => row.username === `ws_owner_${suffix}`)?.id);
     const memberId = Number(userRows.rows.find((row) => row.username === `ws_member_${suffix}`)?.id);
     const adminId = Number(userRows.rows.find((row) => row.username === `ws_admin_${suffix}`)?.id);
-    createdUserIds.push(ownerId, memberId, adminId);
+    const outsiderId = Number(userRows.rows.find((row) => row.username === `ws_outsider_${suffix}`)?.id);
+    createdUserIds.push(ownerId, memberId, adminId, outsiderId);
 
     const now = new Date().toISOString();
     const inviteCode = `ws_${suffix}`;
@@ -77,6 +78,36 @@ describe('PostgreSQL workspace persistence', { skip: !enabled }, () => {
     assert.equal(await getWorkspaceRoleFromPostgres(workspaceId, memberId), 'member');
     assert.equal((await getWorkspaceDetailFromPostgres(workspaceId, memberId))?.invite_code, undefined);
     assert.equal((await getWorkspaceDetailFromPostgres(workspaceId, ownerId))?.invite_code, inviteCode);
+    await assert.rejects(
+      getWorkspaceDetailFromPostgres(workspaceId, outsiderId),
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+
+    // A revocation racing the detail read must be observed before any member/chat
+    // metadata is returned. The detail loader waits on the membership row lock.
+    const revocationClient = await pool.connect();
+    await revocationClient.query('BEGIN');
+    await revocationClient.query(
+      'SELECT user_id FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR UPDATE',
+      [workspaceId, memberId]
+    );
+    const detailDuringRevocation = getWorkspaceDetailFromPostgres(workspaceId, memberId);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    await revocationClient.query(
+      'DELETE FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2',
+      [workspaceId, memberId]
+    );
+    await revocationClient.query('COMMIT');
+    revocationClient.release();
+    await assert.rejects(
+      detailDuringRevocation,
+      (error: unknown) => error instanceof WorkspaceRepositoryActionError && error.statusCode === 403
+    );
+    await pool.query(
+      `INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at)
+       VALUES ($1, $2, 'member', $3) ON CONFLICT (workspace_id, user_id) DO NOTHING`,
+      [workspaceId, memberId, now]
+    );
 
     const added = await addWorkspaceMemberInPostgres({
       workspaceId, actorUserId: ownerId, userId: adminId, role: 'admin', now,
