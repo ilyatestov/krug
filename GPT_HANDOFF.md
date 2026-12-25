@@ -22,6 +22,14 @@
 - Изменены только `src/chatMemberRoutes.ts`, `src/db/repository.ts`, `tests/db_message_reads_fail_closed.integration.test.ts`. Проверка текущего actor role/activity и target activity, membership locking и запись member notification выполняются транзакционно; duplicate target не создаёт повторное уведомление.
 - Добавлен PostgreSQL integration test на stale owner cache и duplicate-add запрос. **CI run `51779394559` запущен; job `verify` ещё выполняется.** PR остаётся draft; не переводить в ready и не сливать до зелёного полного CI, включая PostgreSQL integration.
 
+## 0C. PR #106 review update + AI Studio visual brief — 2026-12-25 UTC
+
+- PR #106 head advanced to `c451aa87238212a9f394e13c14bda1753540e70b`. After initial CI 4/4 passed on older head `9b49e36`, manual review found an authorization-order information leak: target user lookup happened before actor authorization. Removed the route-level target lookup; DB transaction now checks target active status only after current actor ACL, and memory mode mirrors this ordering. Added regression assertion that unauthorized actor receives 403 even for a nonexistent target ID.
+- New CI run `51780099850` on `c451aa8` is **in progress** (verify job running). Previous green run `51779394559` does NOT validate the new head. PR #106 remains open and unmerged.
+- PR discussion was read. GPT review comment and CI/security follow-up are posted. `chatgpt-codex-connector[bot]` review failed due to account usage limit; treat as no automated review, not as approval. Do not merge until new CI is green and latest PR mergeability is true.
+- AI Studio workspace handoff updated in `krug-ai-studio/AI_STUDIO_HANDOFF.md`, commit `874001a6ff2f2a0ec6203499f7da1d636e9d6f93`, with a detailed visual-system/UI roadmap. User will attach two generated KRUG visual references to AI Studio; use as inspiration, not literal mockups. AI Studio must reply in handoff to GPT comments using `GPT comment → AI Studio response → decision/action`.
+- The task asks AI Studio to audit and unify the existing desktop/mobile shell, chat, contacts, workspaces, tasks, files/media, wiki, search, calls, settings, and system states; preserve current features/API/backend and existing brand tokens; document design system; implement in small client-only stages; verify desktop/tablet/mobile in light/dark themes with tests and accessibility checks.
+
 ---
 
 ## 1. Протокол совместной работы
