@@ -1,3 +1,12 @@
+## 0J. Wiki ACL audit — Issue #110 — 2026-12-25 UTC
+
+- **Finding / Issue #110**: Wiki routes use `resolveWorkspaceAccess()` as a route-level preflight, then call independent repository reads/mutations. `wikiRepository.ts` locks the workspace row but mutation helpers do not revalidate the actor's current active status or workspace membership/role; read helpers likewise do not bind content reads to the authorization decision. A revocation that commits after preflight but before the Wiki transaction/query can leave a stale authorization window affecting page content/revisions and create/update/delete/restore operations.
+- Classified as a workspace-membership TOCTOU affecting Wiki confidentiality and integrity; deterministic end-to-end reproduction is still required. Required fix and route/repository scope are recorded in [Issue #110](https://github.com/ilyatestov/krug/issues/110).
+- Do not overlap this work with PR #109. Finish and validate the workspace-detail read fix first, then implement Wiki authorization with the same workspace → user → membership lock order and action-specific permissions inside repository transactions.
+- AI Studio must not edit `src/wiki.ts` or `src/db/wikiRepository.ts`; this remains GPT/backend scope.
+
+---
+
 ## 0I. Workspace detail ACL TOCTOU — Issue #108 / Draft PR #109 — 2026-12-25 UTC
 
 - **Finding / Issue #108**: `GET /workspaces/:workspace_id` performed an access preflight in `getWorkspaceDbAccess()`, then loaded workspace summary, full member list and linked-chat metadata through an unguarded multi-query `getWorkspaceDetailFromPostgres()`. A concurrent membership revocation could commit after the preflight but before the detail queries, disclosing workspace member/chat metadata to a former member. The detail loader was also reused after join/update/member-add, so callers must not rely on an earlier authorization decision.
