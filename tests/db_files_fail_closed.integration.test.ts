@@ -233,6 +233,150 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(personalDelete.status, 200, await personalDelete.text());
   });
 
+  it('allows a current system admin to delete another uploader’s standalone file', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const password = 'StrongPassword123!';
+    const registered = await fetch(`${baseUrl}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: `file_admin_owner_${suffix}`, password }),
+    });
+    const registration = await registered.json() as any;
+    assert.equal(registered.status, 200, JSON.stringify(registration));
+    const otherUserId = Number(registration.user?.id || registration.id);
+    assert.ok(otherUserId > 0);
+
+    const storageKey = `file-delete-admin-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [otherUserId, `admin_delete_${suffix}.txt`, Buffer.alloc(12, 16).toString('base64'),
+        Buffer.alloc(16, 17).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('admin').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    try {
+      await pool.query("UPDATE public.users SET role = 'admin' WHERE id = $1", [userId]);
+      const deleted = await fetch(`${baseUrl}/files/${fileId}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      assert.equal(deleted.status, 200, await deleted.text());
+      const stillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+      assert.equal(stillPresent.rowCount, 0, 'a current system admin may delete a file owned by another user');
+    } finally {
+      await pool.query("UPDATE public.users SET role = 'user' WHERE id = $1", [userId]);
+      await pool.query('DELETE FROM public.files WHERE id = $1', [fileId]);
+      await pool.query('DELETE FROM public.users WHERE id = $1', [otherUserId]);
+    }
+  });
+
+  it('rechecks chat membership after a concurrent revocation before deleting a chat-scoped file', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const storageKey = `file-delete-membership-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, chat_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, $3, 'text/plain', 1, 1, false, true, 'v1', $4, $5, $6, 'clean', $7, $8, NOW())
+       RETURNING id`,
+      [userId, aclChatId, `membership_race_${suffix}.txt`, Buffer.alloc(12, 12).toString('base64'),
+        Buffer.alloc(16, 13).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('x').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+      [aclChatId, userId]
+    );
+
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query(
+      'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
+      [aclChatId, userId]
+    );
+
+    const deletePromise = fetch(`${baseUrl}/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    await lockClient.query(
+      'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [aclChatId, userId]
+    );
+    await lockClient.query('COMMIT');
+    lockClient.release();
+    lockClient = null;
+
+    const deleted = await deletePromise;
+    assert.equal(deleted.status, 403, await deleted.text());
+    const stillPresent = await pool.query('SELECT id FROM public.files WHERE id = $1', [fileId]);
+    assert.equal(stillPresent.rowCount, 1, 'membership revoked before the transactional ACL lock must prevent deletion');
+
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+      [aclChatId, userId]
+    );
+  });
+
+  it('serializes a concurrent message attachment insert with generic file deletion', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const storageKey = `file-delete-attachment-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [userId, `attachment_race_${suffix}.txt`, Buffer.alloc(12, 14).toString('base64'),
+        Buffer.alloc(16, 15).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('x').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+      [aclChatId, userId]
+    );
+
+    lockClient = await pool.connect();
+    await lockClient.query('BEGIN');
+    await lockClient.query('SELECT id FROM public.files WHERE id = $1 FOR KEY SHARE', [fileId]);
+
+    const deletePromise = fetch(`${baseUrl}/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 75));
+    const message = await lockClient.query(
+      "INSERT INTO public.messages (chat_id, sender_id, body, file_id) VALUES ($1, $2, 'concurrent attachment', $3) RETURNING id",
+      [aclChatId, userId, fileId]
+    );
+    const messageId = Number(message.rows[0].id);
+    await lockClient.query('COMMIT');
+    lockClient.release();
+    lockClient = null;
+
+    const deleted = await deletePromise;
+    assert.equal(deleted.status, 200, await deleted.text());
+    const attachment = await pool.query('SELECT file_id FROM public.messages WHERE id = $1', [messageId]);
+    assert.equal(attachment.rows[0]?.file_id ?? null, null,
+      'the FK must serialize deletion and clear the concurrent attachment reference rather than leave a dangling file id');
+  });
+
   it('cleans avatar files from PostgreSQL references, not stale local owner indexes', async () => {
     assert.ok(aclChatId, 'the previous ACL test creates a chat for avatar-reference checks');
     const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
