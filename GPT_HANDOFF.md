@@ -1,3 +1,12 @@
+## 0E. File deletion ACL TOCTOU finding — 2026-12-25 UTC
+
+- Created [Issue #107](https://github.com/ilyatestov/krug/issues/107): `security(files): revalidate shared-file deletion ACL inside PostgreSQL transaction`.
+- Confirmed code path: `src/files.ts` generic `DELETE /files/:file_id` performs uploader/admin and current chat-reference/membership checks before calling `deleteFileAsync(fileId)`; `src/db/repository.ts` then runs a transaction that calls `tx.deleteFileReturning(fileId)`; `src/db/repoContext.ts` deletes the file row and queues GC without rechecking the actor ACL or locking the current membership/reference rows.
+- Classification: TOCTOU risk, not yet demonstrated as an end-to-end exploit. Concurrent membership revocation or a new message/chat reference can race between the route preflight and delete transaction.
+- Required implementation/testing scope is recorded in Issue #107: transactional ACL revalidation, consistent locks on file/membership/references, no dangling concurrent attachment, preserve chat-avatar/system-admin/standalone-uploader semantics, post-commit cache mutation, PostgreSQL integration tests.
+- No code changed for this finding yet. Do not paper over it with another unlocked preflight check.
+- Next: inspect message attachment creation and DB FK/locking semantics, then implement the transaction helper with deterministic lock ordering and integration coverage. Backend-only; AI Studio owns `frontend/**` and `android/**`.
+
 ## 0D. PR #106 merged — 2026-12-25 UTC
 
 - **`ACCEPTED / MERGED`**: [PR #106 — fix(chat): enforce live ACL when adding members](https://github.com/ilyatestov/krug/pull/106).
