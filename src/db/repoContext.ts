@@ -655,20 +655,9 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         throw new DatabasePersistenceError('Некорректный запрос на удаление файла', 400);
       }
 
-      // Match avatar writers' lock protocol before locking the file row. Message
-      // attachments are serialized by the files.id foreign-key key-share lock.
-      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
-      const fileResult = await exec.execute(sql`
-        SELECT id, uploader_id, chat_id, storage_key, checksum
-        FROM public.files
-        WHERE id = ${fileId}
-        FOR UPDATE
-      `);
-      const file = fileResult.rows?.[0] as
-        | { id: number; uploader_id: number; chat_id: number | null; storage_key: string | null; checksum: string }
-        | undefined;
-      if (!file) throw new DatabasePersistenceError('Файл не найден', 404);
-
+      // Keep the same user-row -> avatar-advisory -> file-row lock order as
+      // upsertUser/lockNewAvatarReference. Taking the user lock after the
+      // advisory lock could deadlock against a concurrent user-avatar update.
       const actorResult = await exec.execute(sql`
         SELECT role, is_active
         FROM public.users
@@ -680,6 +669,19 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         throw new DatabasePersistenceError('Доступ запрещен', 403);
       }
       const isAdmin = actor.role === 'admin';
+
+      // Message attachments are serialized by the files.id foreign-key key-share lock.
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+      const fileResult = await exec.execute(sql`
+        SELECT id, uploader_id, chat_id, storage_key, checksum
+        FROM public.files
+        WHERE id = ${fileId}
+        FOR UPDATE
+      `);
+      const file = fileResult.rows?.[0] as
+        | { id: number; uploader_id: number; chat_id: number | null; storage_key: string | null; checksum: string }
+        | undefined;
+      if (!file) throw new DatabasePersistenceError('Файл не найден', 404);
       if (!isAdmin && Number(file.uploader_id) !== actorUserId) {
         throw new DatabasePersistenceError('Доступ запрещен', 403);
       }
