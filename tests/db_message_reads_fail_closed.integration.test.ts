@@ -291,8 +291,8 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
     });
     const registration = await registered.json() as any;
     assert.equal(registered.status, 200, JSON.stringify(registration));
-    recipientId = Number(registration.user?.id || registration.id);
-    assert.ok(recipientId > 0);
+    const addedTargetId = Number(registration.user?.id || registration.id);
+    assert.ok(addedTargetId > 0);
 
     const cachedActor = db.chatMembers.find((member) => member.chat_id === chatId && member.user_id === userId);
     assert.equal(cachedActor?.role, 'owner');
@@ -305,19 +305,19 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
       const denied = await fetch(`${baseUrl}/chats/${chatId}/members`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ user_id: recipientId, role: 'member' }),
+        body: JSON.stringify({ user_id: addedTargetId, role: 'member' }),
       });
       const deniedBody = await denied.text();
       assert.equal(denied.status, 403, deniedBody);
 
       const membership = await pool.query(
         'SELECT 1 FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
-        [chatId, recipientId]
+        [chatId, addedTargetId]
       );
       assert.equal(membership.rowCount, 0, 'a stale local owner role must not add a member');
       const notifications = await pool.query(
         "SELECT 1 FROM public.notifications WHERE user_id = $1 AND chat_id = $2 AND type = 'member_added'",
-        [recipientId, chatId]
+        [addedTargetId, chatId]
       );
       assert.equal(notifications.rowCount, 0, 'a denied member addition must not create a notification');
     } finally {
@@ -325,6 +325,7 @@ describe('PostgreSQL message history and search fail closed', { skip: !enabled }
         "UPDATE public.chat_members SET role = 'owner' WHERE chat_id = $1 AND user_id = $2",
         [chatId, userId]
       );
+      await pool.query('DELETE FROM public.users WHERE id = $1', [addedTargetId]);
     }
   });
 
