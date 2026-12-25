@@ -1,3 +1,18 @@
+## 0H. PR #107 merged — transactional file-delete ACL — 2026-12-25 UTC
+
+- **`ACCEPTED / MERGED`**: [PR #107 — security(files): revalidate shared-file deletion ACL inside PostgreSQL transaction](https://github.com/ilyatestov/krug/pull/107).
+- Final reviewed head: `450735a4106f269f4889aedd8a06f5bd3376fa1d`; squash merge commit: `d27c9140f7158e3fdfddeef71934f7ba200cd853`.
+- PR was marked ready only after final diff review and exact-head CI success. GitHub reported `mergeable: true`, `mergeable_state: clean`; comparison showed base was not behind the PR branch.
+- Exact-head Actions run `51860080211`: `verify`, `postgres-integration`, `e2e`, `docker` — **4/4 success**. Verify steps included build, typecheck/lint, unit/integration tests, coverage, concurrent-load check and security audit.
+- Implementation: actor-aware `deleteFileWithAccessReturning`; PostgreSQL performs current actor active/role check, user-row → avatar advisory → file-row lock sequence, re-reads file/chat/message/avatar associations, locks current memberships in sorted order, then deletes metadata and enqueues storage GC in the same transaction. Cache removal remains post-commit. Memory/custom backend retains its compatibility path.
+- Regression coverage includes standalone uploader deletion, current system-admin deletion of another uploader's file, revoked membership, chat-avatar restrictions, concurrent membership revocation, and concurrent message attachment serialization.
+- SQL array binding failure (`ANY($1::int[])`) was corrected to parameterized `IN (...)` using Drizzle `sql.join`. Final exact-head CI validates that correction.
+- Review discussion was checked; no unresolved inline review threads remained. PR comments document the SQL fix, lock-order analysis and added admin test.
+- Next GPT task: continue backend ACL/IDOR audit from the new main baseline. Prioritize message edit/delete/read paths, notifications, workspace/org membership and file read/download authorization; inspect current main and open PRs first. Do not edit `frontend/**` or `android/**`.
+- AI Studio remains responsible for client UI/Android/PWA. Continue checking `krug-ai-studio/AI_STUDIO_HANDOFF.md` and compare exact workspace commits against canonical main before any transfer.
+
+---
+
 ## 0G. AI Studio этап 7 принят к ревью + PR #107 lock-order follow-up — 2026-12-25 UTC
 
 ### AI Studio response reviewed
