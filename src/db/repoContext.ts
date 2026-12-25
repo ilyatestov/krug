@@ -650,6 +650,109 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       `);
       return { storageKey: row.storageKey ?? null, checksum: row.checksum };
     },
+    async deleteFileWithAccessReturning(fileId: number, actorUserId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
+      if (!Number.isInteger(fileId) || fileId <= 0 || !Number.isInteger(actorUserId) || actorUserId <= 0) {
+        throw new DatabasePersistenceError('Некорректный запрос на удаление файла', 400);
+      }
+
+      // Match avatar writers' lock protocol before locking the file row. Message
+      // attachments are serialized by the files.id foreign-key key-share lock.
+      await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+      const fileResult = await exec.execute(sql`
+        SELECT id, uploader_id, chat_id, storage_key, checksum
+        FROM public.files
+        WHERE id = ${fileId}
+        FOR UPDATE
+      `);
+      const file = fileResult.rows?.[0] as
+        | { id: number; uploader_id: number; chat_id: number | null; storage_key: string | null; checksum: string }
+        | undefined;
+      if (!file) throw new DatabasePersistenceError('Файл не найден', 404);
+
+      const actorResult = await exec.execute(sql`
+        SELECT role, is_active
+        FROM public.users
+        WHERE id = ${actorUserId}
+        FOR SHARE
+      `);
+      const actor = actorResult.rows?.[0] as { role: string; is_active: number | boolean } | undefined;
+      if (!actor || Number(actor.is_active) !== 1) {
+        throw new DatabasePersistenceError('Доступ запрещен', 403);
+      }
+      const isAdmin = actor.role === 'admin';
+      if (!isAdmin && Number(file.uploader_id) !== actorUserId) {
+        throw new DatabasePersistenceError('Доступ запрещен', 403);
+      }
+
+      const avatarResult = await exec.execute(sql`
+        SELECT id
+        FROM public.chats
+        WHERE avatar_path = ${`/files/${fileId}`}
+           OR avatar_path LIKE ${`/files/${fileId}?%`}
+        ORDER BY id
+      `);
+      const chatAvatarIds = (avatarResult.rows ?? []).map((row) =>
+        Number((row as { id: number | string }).id)
+      );
+      if (!isAdmin && chatAvatarIds.length > 0) {
+        throw new DatabasePersistenceError('Удаление аватара чата доступно через настройки чата', 403);
+      }
+
+      const referencesResult = await exec.execute(sql`
+        SELECT chat_id
+        FROM public.files
+        WHERE id = ${fileId} AND chat_id IS NOT NULL
+        UNION
+        SELECT chat_id
+        FROM public.messages
+        WHERE file_id = ${fileId} AND is_deleted = 0
+        UNION
+        SELECT id AS chat_id
+        FROM public.chats
+        WHERE avatar_path = ${`/files/${fileId}`}
+           OR avatar_path LIKE ${`/files/${fileId}?%`}
+      `);
+      const associatedChatIds = Array.from(new Set(
+        (referencesResult.rows ?? []).map((row) =>
+          Number((row as { chat_id: number | string }).chat_id)
+        ).filter((id) => Number.isInteger(id) && id > 0)
+      )).sort((a, b) => a - b);
+
+      if (!isAdmin && associatedChatIds.length > 0) {
+        // FOR SHARE makes membership revocation wait until this delete commits.
+        // Sorting gives concurrent multi-chat operations a stable lock order.
+        const membershipResult = await exec.execute(sql`
+          SELECT chat_id
+          FROM public.chat_members
+          WHERE chat_id = ANY(${associatedChatIds}::int[])
+            AND user_id = ${actorUserId}
+          ORDER BY chat_id
+          FOR SHARE
+        `);
+        const allowedChatIds = new Set((membershipResult.rows ?? []).map((row) =>
+          Number((row as { chat_id: number | string }).chat_id)
+        ));
+        if (associatedChatIds.some((chatId) => !allowedChatIds.has(chatId))) {
+          throw new DatabasePersistenceError('Доступ запрещен', 403);
+        }
+      }
+
+      const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({
+        storageKey: files.storageKey,
+        checksum: files.checksum,
+      });
+      const row = rows[0];
+      if (!row) throw new DatabasePersistenceError('Файл не найден', 404);
+      const storageKey = row.storageKey || `file_${fileId}_${row.checksum.slice(0, 12)}.enc`;
+      await exec.execute(sql`
+        INSERT INTO public.file_storage_gc (storage_key, not_before, next_attempt_at)
+        VALUES (${storageKey}, ${new Date(Date.now() + 10 * 60 * 1000)}, now())
+        ON CONFLICT (storage_key) DO UPDATE
+        SET not_before = GREATEST(file_storage_gc.not_before, EXCLUDED.not_before),
+            next_attempt_at = LEAST(file_storage_gc.next_attempt_at, EXCLUDED.next_attempt_at)
+      `);
+      return { storageKey: row.storageKey ?? null, checksum: row.checksum };
+    },
     async deleteFileReturning(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null> {
       const rows = await exec.delete(files).where(eq(files.id, fileId)).returning({
         storageKey: files.storageKey,
