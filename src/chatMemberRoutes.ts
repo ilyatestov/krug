@@ -65,7 +65,6 @@ chatMemberRouter.get('/:chat_id/members', requireUser, async (req: Authenticated
 
 chatMemberRouter.post('/:chat_id/members', requireUser, async (req: AuthenticatedRequest, res: Response) => {
   const chatId = Number(req.params.chat_id);
-  if (!(await ensureChatAdminAsync(chatId, req.userId!, res))) return;
   const targetUserId = Number(req.body?.user_id);
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
   const target = db.users.get(targetUserId) || (await fetchUserByIdFromDb(targetUserId));
@@ -95,6 +94,7 @@ chatMemberRouter.post('/:chat_id/members', requireUser, async (req: Authenticate
     try {
       await addChatMemberWithNotificationTx({
         member: m,
+        actorUserId: req.userId!,
         notifDraft: {
           userId: targetUserId,
           type: 'member_added',
