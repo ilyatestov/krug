@@ -117,6 +117,7 @@ export interface DbTxContext {
     expected: { storageKey: string | null; keyId: string; ivB64: string; authTagB64: string; checksum: string },
     storageKey: string | null
   ): Promise<boolean>;
+  deleteFileWithAccessReturning?(fileId: number, actorUserId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
   deleteFileReturning?(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
   deleteFileIfUnreferencedReturning?(fileId: number): Promise<{ storageKey: string | null; checksum: string } | null>;
   processNextFileStorageGc?(deleteObject: (storageKey: string) => Promise<void>, now: Date): Promise<'deleted' | 'active' | 'empty' | 'retry'>;
