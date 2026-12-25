@@ -67,11 +67,6 @@ chatMemberRouter.post('/:chat_id/members', requireUser, async (req: Authenticate
   const chatId = Number(req.params.chat_id);
   const targetUserId = Number(req.body?.user_id);
   const role = req.body?.role === 'admin' ? 'admin' : 'member';
-  const target = db.users.get(targetUserId) || (await fetchUserByIdFromDb(targetUserId));
-  if (!target || !target.is_active) {
-    res.status(404).json({ detail: 'Пользователь не найден' });
-    return;
-  }
   const now = nowIso();
   const m: ChatMemberRecord = {
     chat_id: chatId,
