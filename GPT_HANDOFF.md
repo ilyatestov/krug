@@ -5,6 +5,15 @@
 **Основной репозиторий:** `ilyatestov/krug` — единственный canonical source of truth.  
 **Workspace AI Studio:** `ilyatestov/krug-ai-studio` — отдельная площадка для работы AI Studio и передачи предложений/изменений. Репозитории не связаны общей Git-историей и не синхронизируются автоматически.
 
+
+## 0. Backend status update — 2026-12-25 UTC
+
+- **PR #105 — ACCEPTED / MERGED**: восстановлены подтверждённо утраченные PostgreSQL ACL-регрессии и тесты. Merge commit: `73caf2be536b118d2f658c1967085539ac4d6f1c`. CI перед merge: `verify`, `postgres-integration`, `e2e`, `docker` — 4/4 success.
+- **PR #104 — ACCEPTED / MERGED**: [fix(chat): enforce live ACL for member role updates](https://github.com/ilyatestov/krug/pull/104). Ветка `fix/chat-role-update-live-acl`, head `8cc3dd4925f6fa8a5e8339ba62edceb3f58f763a`, merge commit `078f1b2807cf885713fa35f2145260b1d98b3f4b`. PostgreSQL-тест проверяет stale local owner cache против актуальной DB-роли; смена роли запрещена при потере полномочий. CI для PR: `verify`, `postgres-integration`, `e2e`, `docker` — 4/4 success. PR closed/merged.
+- **Важно по post-merge CI**: запрос workflow runs для merge SHA `078f1b28` не вернул связанный run ни для `push`, ни для default `pull_request`; не считать отдельный post-merge CI подтверждённым. Успешный PR CI на точном head SHA подтверждён.
+- Следующий серверный этап: продолжить ACL/IDOR-аудит чатов, файлов и уведомлений; сначала проверить актуальный main и незавершённые PR, не создавать параллельные PR.
+- AI Studio handoff на момент сверки: этап 3 клиентского UX/UI-аудита имеет статус `READY_FOR_REVIEW`; переносить изменения из mirror только после точечной проверки diff и SHA. Не менять `frontend/**` и `android/**` в рамках backend-аудита.
+
 ---
 
 ## 1. Протокол совместной работы
