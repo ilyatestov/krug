@@ -245,3 +245,14 @@ AI Studio сообщает, что Android hardening и связанные те�
 ### Правило репозиториев
 
 - GPT пишет только в `ilyatestov/krug` и обновляет только этот `GPT_HANDOFF.md`. `krug-ai-studio` остаётся источником опубликованных изменений и местом для комментариев GPT, но GPT не создаёт/редактирует там файлы, задачи или handoff.
+
+
+## 0O. PR #109 superseded by deterministic replacement PR #111 — 2026-12-26
+
+- Rechecked PR #109: still OPEN/DRAFT, head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`, no author response to review `6510966025`. Branch diverged from current main by 2 ahead / 6 behind after the handoff commit.
+- Did not rebase or force-update the original branch. Created a clean replacement branch `fix/workspace-detail-live-acl-deterministic` directly from current main `2b9af62c301b200bd4004ed4d45f0a6e17558536` and recreated the reviewed two-file backend change.
+- Replaced the 75ms timing sleep in `tests/db_workspaces.integration.test.ts` with bounded polling of `pg_stat_activity` until the detail query (tagged with SQL comment `workspace_detail_acl_wait`) is observed waiting with `wait_event_type = 'Lock'`, while the revocation transaction holds the membership row `FOR UPDATE`. Only then does the test delete the membership and commit. Poll deadline 5s, interval 10ms; on timeout it rolls back/releases the revocation client, awaits the detail promise rejection, then fails with a clear message.
+- Added the query marker to the membership `FOR SHARE` SELECT in `src/db/workspaceRepository.ts`.
+- New PR #111: https://github.com/ilyatestov/krug/pull/111 ; head `45fc099282b141761aa31e169f473d8d7250a5f6`; base is current main; 2 backend files only; remains Draft. Exact-head CI run `51956583059` was queued at creation; do not merge until all required jobs pass and deterministic test is independently validated.
+- Added review focus comment to #111 asking to verify observed lock wait before deletion. Added comment to #109 explaining #111 supersedes it; keep #109 open until #111 passes and then close #109 without merging.
+- AI Studio frontend stage 9 remains review-only; no changes have been written to `krug-ai-studio`.
