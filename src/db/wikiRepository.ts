@@ -108,12 +108,31 @@ async function inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promi
   }
 }
 
-async function lockWorkspace(client: PoolClient, workspaceId: number): Promise<void> {
-  const result = await client.query(
-    'SELECT id FROM public.workspaces WHERE id = $1 FOR UPDATE',
+interface LockedWikiActor { role: string | null; isSystemAdmin: boolean; }
+
+async function lockWorkspaceActor(client: PoolClient, workspaceId: number, actorUserId: number, mode: 'share' | 'update'): Promise<LockedWikiActor> {
+  const lockClause = mode === 'share' ? 'FOR SHARE' : 'FOR UPDATE';
+  const workspace = await client.query(
+    `SELECT id FROM public.workspaces WHERE id = $1 ${lockClause} /* wiki_acl_workspace_lock */`,
     [workspaceId]
   );
-  if (result.rowCount !== 1) throw new WikiRepositoryActionError('Рабочее пространство не найдено', 404);
+  if (!workspace.rows[0]) throw new WikiRepositoryActionError('Рабочее пространство не найдено', 404);
+  const user = await client.query('SELECT role, is_active FROM public.users WHERE id = $1 FOR SHARE', [actorUserId]);
+  if (!user.rows[0] || Number(user.rows[0].is_active) === 0) throw new WikiRepositoryActionError('Доступ запрещен', 403);
+  const membership = await client.query(
+    'SELECT role FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2 FOR SHARE',
+    [workspaceId, actorUserId]
+  );
+  const role = membership.rows[0]?.role == null ? null : String(membership.rows[0].role);
+  const isSystemAdmin = user.rows[0].role === 'admin';
+  if (!role && !isSystemAdmin) throw new WikiRepositoryActionError('Нет доступа к этому рабочему пространству', 403);
+  return { role, isSystemAdmin };
+}
+
+function requireWikiDeletePermission(access: LockedWikiActor, actorUserId: number, pageAuthorId: number): void {
+  if (!access.isSystemAdmin && access.role !== 'owner' && access.role !== 'admin' && pageAuthorId !== actorUserId) {
+    throw new WikiRepositoryActionError('Удалить страницу может автор или администратор пространства', 403);
+  }
 }
 
 async function assertParentInWorkspace(
@@ -227,30 +246,28 @@ export async function exportWikiSnapshotFromPostgres(): Promise<{
   }
 }
 
-export async function listWikiPagesFromPostgres(workspaceId: number): Promise<WikiPageRow[]> {
-  try {
-    const result = await pool.query(
+export async function listWikiPagesFromPostgres(workspaceId: number, actorUserId: number): Promise<WikiPageRow[]> {
+  return inTransaction(async (client) => {
+    await lockWorkspaceActor(client, workspaceId, actorUserId, 'share');
+    const result = await client.query(
       `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json, version, created_by, updated_by, created_at, updated_at
        FROM public.wiki_pages WHERE workspace_id = $1 ORDER BY title ASC, id ASC`,
       [workspaceId]
     );
     return result.rows.map(mapPage);
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
-export async function getWikiPageFromPostgres(workspaceId: number, pageId: number): Promise<WikiPageRow | null> {
-  try {
-    const result = await pool.query(
+export async function getWikiPageFromPostgres(workspaceId: number, pageId: number, actorUserId: number): Promise<WikiPageRow | null> {
+  return inTransaction(async (client) => {
+    await lockWorkspaceActor(client, workspaceId, actorUserId, 'share');
+    const result = await client.query(
       `SELECT id, workspace_id, parent_id, title, content, linked_chat_ids_json, linked_task_ids_json, version, created_by, updated_by, created_at, updated_at
        FROM public.wiki_pages WHERE workspace_id = $1 AND id = $2`,
       [workspaceId, pageId]
     );
     return result.rows[0] ? mapPage(result.rows[0]) : null;
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
 export async function createWikiPageInPostgres(input: {
@@ -264,7 +281,7 @@ export async function createWikiPageInPostgres(input: {
   now: string;
 }): Promise<WikiPageRow> {
   return inTransaction(async (client) => {
-    await lockWorkspace(client, input.workspaceId);
+    await lockWorkspaceActor(client, input.workspaceId, input.actorUserId, 'update');
     await assertParentInWorkspace(client, input.workspaceId, input.parentId);
     const inserted = await client.query(
       `INSERT INTO public.wiki_pages
@@ -293,7 +310,7 @@ export async function updateWikiPageInPostgres(input: {
   now: string;
 }): Promise<WikiPageRow | null> {
   return inTransaction(async (client) => {
-    await lockWorkspace(client, input.workspaceId);
+    await lockWorkspaceActor(client, input.workspaceId, input.actorUserId, 'update');
     const current = await client.query(
       'SELECT * FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 FOR UPDATE',
       [input.pageId, input.workspaceId]
@@ -315,45 +332,33 @@ export async function updateWikiPageInPostgres(input: {
   });
 }
 
-export async function deleteWikiPageFromPostgres(workspaceId: number, pageId: number): Promise<boolean> {
+export async function deleteWikiPageFromPostgres(workspaceId: number, pageId: number, actorUserId: number): Promise<boolean> {
   return inTransaction(async (client) => {
-    await lockWorkspace(client, workspaceId);
-    const page = await client.query(
-      'SELECT parent_id FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 FOR UPDATE',
-      [pageId, workspaceId]
-    );
+    const access = await lockWorkspaceActor(client, workspaceId, actorUserId, 'update');
+    const page = await client.query('SELECT parent_id, created_by FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 FOR UPDATE',
+      [pageId, workspaceId]);
     if (!page.rows[0]) return false;
-    await client.query(
-      'UPDATE public.wiki_pages SET parent_id = $3 WHERE workspace_id = $1 AND parent_id = $2',
-      [workspaceId, pageId, page.rows[0].parent_id ?? null]
-    );
-    const deleted = await client.query(
-      'DELETE FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 RETURNING id',
-      [pageId, workspaceId]
-    );
+    requireWikiDeletePermission(access, actorUserId, Number(page.rows[0].created_by));
+    await client.query('UPDATE public.wiki_pages SET parent_id = $3 WHERE workspace_id = $1 AND parent_id = $2',
+      [workspaceId, pageId, page.rows[0].parent_id ?? null]);
+    const deleted = await client.query('DELETE FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 RETURNING id',
+      [pageId, workspaceId]);
     return deleted.rowCount === 1;
   });
 }
 
-export async function listWikiRevisionsFromPostgres(
-  workspaceId: number,
-  pageId: number
-): Promise<WikiRevisionRow[] | null> {
-  try {
-    const page = await pool.query(
-      'SELECT id FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2',
-      [pageId, workspaceId]
-    );
+export async function listWikiRevisionsFromPostgres(workspaceId: number, pageId: number, actorUserId: number): Promise<WikiRevisionRow[] | null> {
+  return inTransaction(async (client) => {
+    await lockWorkspaceActor(client, workspaceId, actorUserId, 'share');
+    const page = await client.query('SELECT id FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2', [pageId, workspaceId]);
     if (!page.rowCount) return null;
-    const revisions = await pool.query(
+    const revisions = await client.query(
       `SELECT id, page_id, version, title, content, editor_id, created_at
-       FROM public.wiki_revisions WHERE page_id = $1 ORDER BY version DESC LIMIT $2`,
+       FROM public.wiki_revisions WHERE page_id = $1 ORDER BY version DESC, id DESC LIMIT $2`,
       [pageId, MAX_REVISIONS_PER_PAGE]
     );
     return revisions.rows.map(mapRevision);
-  } catch (error) {
-    throw persistenceError(error);
-  }
+  });
 }
 
 export async function restoreWikiRevisionInPostgres(input: {
@@ -364,7 +369,7 @@ export async function restoreWikiRevisionInPostgres(input: {
   now: string;
 }): Promise<WikiPageRow | null> {
   return inTransaction(async (client) => {
-    await lockWorkspace(client, input.workspaceId);
+    await lockWorkspaceActor(client, input.workspaceId, input.actorUserId, 'update');
     const pageResult = await client.query(
       'SELECT * FROM public.wiki_pages WHERE id = $1 AND workspace_id = $2 FOR UPDATE',
       [input.pageId, input.workspaceId]
