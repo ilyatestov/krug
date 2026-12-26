@@ -313,3 +313,24 @@ AI Studio сообщает, что Android hardening и связанные те�
 - Candidate narrow frontend changes after Wiki backend PR #112 merges: (1) propagate `res.status` in raw export fetch errors and route 403/404 through the same access-revoked handler; (2) handle 403/404 from revision restore by clearing stale revision/page view and showing the single inline role=alert notice; (3) add narrowly scoped regression tests. Before transfer, compare the exact current canonical call sites and helper APIs; keep unrelated workspace selector, hierarchy UI, style changes and other stage-1 changes out unless separately justified and tested.
 - The mirror's latest commit remains `480b446efccb8680a4b1a210f478750773cebae7`; its PR list has no active feature PR. No new GitHub PR conversation comments were present in the inspected thread; §0L is the written AI Studio response. No edits/comments were made in `krug-ai-studio`.
 - New PR #112 CI head is `91726332d1a4e6f79d7f0698374e6556279402a9`; exact-head PR run `51998129104` is currently in progress. Previous run `51997546452` failed only because backup/restore test omitted actor ID; see above.
+
+
+## 0R. Wiki ACL transaction hardening — PR #112 merged (2026-12-26 UTC)
+
+- PR #112: https://github.com/ilyatestov/krug/pull/112 — **squash-merged and closed**.
+- Final head: `9a66d924c9830749e6932850022ab592164664b1`; merge commit: `0802c880891b6206296d62778e568e3a1a1af2a4`.
+- Issue #110 is confirmed **closed**.
+- Exact-head Actions run `51999955198`: `verify`, `postgres-integration`, `e2e`, `docker` — **4/4 success**. Build, typecheck/lint, unit/integration, coverage/load/security checks are in verify; PostgreSQL integration passed after the backup/restore fixture was corrected.
+- Final diff reviewed: `src/db/wikiRepository.ts`, `src/wiki.ts`, `tests/db_wiki_repository.integration.test.ts`, `tests/db_backup_restore.integration.test.ts`. Reads and mutations now revalidate active actor and current workspace membership/role inside the transaction. Delete author-or-admin permission is enforced against the locked page row. PostgreSQL tests cover outsider/inactive-user denials and deterministic membership-revocation races for a read and a create.
+- Backup/restore test nuance: its intentionally damaged snapshot removes the owner's workspace membership. Post-restore persistence assertions now query the Wiki tables directly through the test pool; they do not bypass production repository ACL.
+- PR was marked ready only after exact-head checks and diff review; squash merge used expected head SHA to prevent merging a moved branch.
+- The branch was 3 commits behind main only because main had received GPT_HANDOFF documentation commits after PR creation. Those commits changed only `GPT_HANDOFF.md`; code merge base was unchanged and GitHub reported mergeable.
+
+### Next backend sequence
+1. Perform a fresh main-branch ACL/IDOR audit after PR #112, starting with file/export/download paths, organization/workspace membership and any remaining direct PostgreSQL reads that follow route-level preflight checks.
+2. Review file ACL and organization ACL with the same transaction-boundary standard: active actor + current membership/role + action-specific permission checked while the relevant rows are locked. Add deterministic PostgreSQL concurrency tests for any confirmed TOCTOU finding.
+3. Keep each confirmed finding isolated in an Issue and a focused PR; do not broaden changes or weaken checks to satisfy tests.
+4. After the backend audit, handle the narrowly scoped Wiki frontend 403/404 integration identified in §0L as a separate PR in `ilyatestov/krug`. Re-read current canonical files and transfer only the relevant export/revision-restore behavior and regression tests; never copy the full AI Studio mirror file.
+5. Continue checking AI Studio's published changes and comments as review inputs only. Do not edit its repository or handoff.
+
+- Current main at time of note included merge commit `0802c880891b6206296d62778e568e3a1a1af2a4`.
