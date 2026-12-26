@@ -214,7 +214,7 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     assert.throws(() => prepareSnapshotForRestore(cyclicWikiSnapshot), /цикл/i);
     await assert.rejects(restoreStoreSnapshotAsync(cyclicWikiSnapshot), /цикл/i);
     assert.deepEqual(
-      (await listWikiPagesFromPostgres(wsId)).map((page) => page.id).sort((a, b) => a - b),
+      (await listWikiPagesFromPostgres(wsId, userId)).map((page) => page.id).sort((a, b) => a - b),
       [wikiRoot.id, wikiChild.id].sort((a, b) => a - b)
     );
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
