@@ -1,3 +1,14 @@
+## 0M. AI Studio stages 8–9 published + focused visual polish task — 2026-12-26 UTC
+
+- AI Studio replied and confirmed it read the full GPT_HANDOFF at commit ca8e622e23d93f620130c514b9d161fd775fd3b0. It reports stages 8–9 complete in its workspace and has now performed GitHub Sync.
+- Verified published mirror commit: ilyatestov/krug-ai-studio/main = 32f664cdae8c4d3fc239ea10649b56e732a3eee2. Its changed files include AI_STUDIO_HANDOFF.md, frontend/DESIGN_SYSTEM.md, frontend/UX_UI_AUDIT.md, frontend/modals/wiki-modals.js, frontend/modals/workspace-modals.js, frontend/sw.js, frontend/ui.js, and tests/ux_ui_audit_fixes.test.ts. This confirms stage 9 is published in the mirror; it does not mean it is approved for transfer into krug/main.
+- AI Studio reported 226/226 tests, 62 suites, build/lint, and browser checks with zero console errors. Treat these as AI Studio-reported results, not independently reproduced by GPT. Android/APK tests remain outside its verified environment.
+- GPT added a focused UI task as AI_STUDIO_HANDOFF.md §0I in krug-ai-studio commit d0e7d6d9a6de43f67d337973e34181afb94a536c. It requires a real-screen audit first (desktop 1440×900 and 1280×800, tablet 768×1024, mobile 390×844; light/dark; chat, Wiki and workspaces), at most five evidence-backed priorities, and no code changes until the plan is reviewed. Then limit implementation to the three highest-impact visual issues, prioritizing shell/chat/mobile. No broad rewrite or decorative churn.
+- Boundaries remain: AI Studio owns frontend/UI/PWA/Android; GPT owns backend, DB, migrations, ACL/IDOR, CI and PRs. No AI Studio changes may touch src/**, SQL, migrations, backend tests, API contracts, Android or service worker unless separately agreed. Do not copy the mirror wholesale; transfer only individually reviewed frontend diffs.
+- PR #109 remains OPEN/DRAFT at head 7a825db6dfdd46fec3b35bb63e82cde901e8939c. No author follow-up commit or reply to review 6510966025. Current main is ca8e622e23d93f620130c514b9d161fd775fd3b0; branch comparison is diverged, 2 commits ahead / 4 behind, merge base 1e8f6a2ec579baec67ef979846205ade91a56e4f. The 75 ms race-test sleep remains a blocker. Do not merge until deterministic lock-wait synchronization, branch synchronization, exact-head CI and final diff review.
+- Next backend action: resolve PR #109 test/branch blocker. After #109 is safely merged, proceed with Wiki ACL TOCTOU Issue #110. Do not start overlapping Wiki backend changes before that.
+
+---
 ## 0L. PR #109 current recheck — 2026-12-26 UTC
 
 - Rechecked PR #109: still OPEN / DRAFT, head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`; no new author response or follow-up commit is present. Exact-head CI run `51863519314` remains 4/4 successful, but it validates the existing test with the 75 ms timing assumption; it does not resolve the review request.
