@@ -648,7 +648,7 @@ wikiRouter.delete('/:workspace_id/wiki/:page_id', requireUser, async (req: Authe
       if (!await deleteWikiPageFromPostgres(access.wsId, pageId, req.userId!)) {
         res.status(404).json({ detail: 'Страница Wiki не найдена' }); return;
       }
-      logAction(req.userId!, 'wiki_page_deleted', `workspace_id=${access.wsId} page_id=${page.id}`, getClientIp(req));
+      logAction(req.userId!, 'wiki_page_deleted', `workspace_id=${access.wsId} page_id=${pageId}`, getClientIp(req));
       res.json({ message: 'Страница удалена' });
     } catch (error) { sendWikiRepositoryError(res, error); }
     return;
