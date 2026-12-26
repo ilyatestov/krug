@@ -156,7 +156,7 @@ describe('PostgreSQL Wiki repository', { skip: !enabled }, () => {
       name: 'Wiki ACL race', description: null, color: '#2563eb', ownerId, inviteCode: `wiki_acl_${suffix}`, now,
     });
     createdWorkspaceIds.push(workspaceId);
-    await pool.query('INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $2, 'member', $3)', [workspaceId, memberId, now]);
+    await pool.query(\`INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $2, 'member', $3)\`, [workspaceId, memberId, now]);
     const page = await createWikiPageInPostgres({
       workspaceId, parentId: null, title: 'Private page', content: 'secret', linkedChatIds: [], linkedTaskIds: [], actorUserId: ownerId, now,
     });
