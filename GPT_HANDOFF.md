@@ -334,3 +334,10 @@ AI Studio сообщает, что Android hardening и связанные те�
 5. Continue checking AI Studio's published changes and comments as review inputs only. Do not edit its repository or handoff.
 
 - Current main at time of note included merge commit `0802c880891b6206296d62778e568e3a1a1af2a4`.
+
+
+### Follow-up audit — file-read ACL finding
+- Created Issue #113: https://github.com/ilyatestov/krug/issues/113 — `security(files): make file read authorization transactional`.
+- Evidence: `GET /files/:file_id` loads file metadata and performs system-admin, direct chat membership, message-reference, chat-avatar and user-avatar checks through separate PostgreSQL reads before returning/decrypting/streaming content. `GET /files?chat_id=...` and `GET /files/quota?chat_id=...` also perform membership preflight separately from the protected list/aggregate query. Existing file-read tests cover durable reads and sequential revocation, not a deterministic concurrent revoke interleaving.
+- Issue #113 scopes the next audit/implementation and calls out the object-storage/stream boundary; do not hold DB locks for arbitrary stream duration without an explicit resource/timeout design. It also asks to audit upload authorization before expanding scope.
+- Duplicate issue #114 was accidentally created by a repeated create call and immediately closed with reason `duplicate`; canonical tracking issue is #113 only.
