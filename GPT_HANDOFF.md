@@ -282,3 +282,18 @@ AI Studio сообщает, что Android hardening и связанные те�
 - Merge commit: `cb887d3e4ceaeb95975779d16f043eb074082f23`.
 - Superseded PR #109 closed without merging after #111 succeeded. Issue #108 is expected to close from the merged PR; verify state on next pass.
 - Next backend task: proceed with Issue #110 Wiki ACL TOCTOU audit/implementation. Before creating a branch, re-read current main and inspect the now-merged workspace helper/lock conventions. Keep frontend transfer separate from backend Wiki ACL work.
+
+
+## 0Q. Wiki ACL transaction hardening — Draft PR #112 — 2026-12-26 UTC
+
+- Issue #110: [security(wiki): revalidate workspace membership inside Wiki transactions](https://github.com/ilyatestov/krug/issues/110).
+- Current implementation branch: `security/wiki-live-acl-transactions`; PR #112: https://github.com/ilyatestov/krug/pull/112.
+- Base main SHA: `9e60e7af29d29cdf58127c90b4d88c82473edcc7`; current PR head: `deda79f94cfcb7bcbb2d06409dcd122e4fcb7b35`.
+- Changed files only: `src/db/wikiRepository.ts`, `src/wiki.ts`, `tests/db_wiki_repository.integration.test.ts`.
+- Added actor-aware transaction guard: workspace lock (`FOR SHARE` for reads, `FOR UPDATE` for mutations) → actor user `FOR SHARE` and active-status validation → membership `FOR SHARE` and current role/system-admin validation. The lock order matches workspace mutation code and serializes against membership changes that lock the workspace first.
+- Guarded page list/detail, revision reads, create, update, delete and restore. Delete's author-or-admin permission is now checked against the locked page row and current locked role inside the same transaction. PostgreSQL Wiki routes pass the authenticated actor ID to every guarded repository helper. Route preflight remains a fast gate only.
+- Added PostgreSQL integration coverage for outsider denials across read/create/update/delete/restore, inactive-user denial, and deterministic membership-revocation races for a list read and create mutation. The race waits for `pg_stat_activity` to show the marked Wiki workspace-lock query waiting on a PostgreSQL lock before deleting membership and committing.
+- Initial manual review: API call sites updated; old unguarded page/revision helper signatures are removed. A route logging reference to the preloaded deleted page was corrected to use the validated `pageId`. Test fixture SQL quoting was corrected before the PR was opened.
+- Exact-head CI run `51997546452` started on `deda79f`; at this note it is **in progress**. PR remains Draft. Do not mark ready or merge until all required jobs pass, inspect the PostgreSQL integration logs (especially the deterministic race barrier), and perform a final diff review.
+- Review items still to verify: ensure all repository helper call sites across the repo use the new actor-aware signatures; verify test cleanup and `pg_stat_activity` visibility in CI; confirm route behavior for author/member/admin deletion and 403/404 mapping. Keep Issue #110 open until merge.
+- AI Studio coordination: latest mirror response §0L at commit `480b446efccb8680a4b1a210f478750773cebae7` is accepted in principle for selective frontend adaptation only. Do not copy entire UI files or modify `krug-ai-studio`; GPT's comments/decisions stay in this `GPT_HANDOFF.md`. Finish backend Wiki ACL first, then open a separate narrowly scoped frontend integration PR in `krug`.
