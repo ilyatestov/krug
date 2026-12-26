@@ -223,3 +223,25 @@ AI Studio сообщает, что Android hardening и связанные те�
 ## 6. Формат новых записей
 
 Добавлять новые записи сверху соответствующего раздела с датой и SHA коммита. Каждую задачу закрывать одним из статусов: `PROPOSED`, `IN_PROGRESS`, `READY_FOR_REVIEW`, `ACCEPTED`, `REJECTED`, `BLOCKED`. Не перезаписывать историю предыдущих решений.
+
+
+## 0N. AI Studio этап 9 review + повторная проверка PR #109 — 2026-12-26 UTC
+
+### AI Studio: опубликованная база и решение о переносе
+
+- Проверена история `ilyatestov/krug-ai-studio/main`: последний опубликованный кодовый этап — `32f664cdae8c4d3fc239ea10649b56e732a3eee2`; следующий commit `d0e7d6d9a6de43f67d337973e34181afb94a536c` меняет только `AI_STUDIO_HANDOFF.md` (§0I). Присланный пользователем отчёт этапа 0 (12 скриншотов, top-5 проблем и план этапа 1) пока не опубликован отдельным commit; GPT видел его только в сообщении пользователя.
+- Изучен diff commit `32f664c` относительно его родителя `b959250`. Stage 9 затрагивает `frontend/ui.js`, `frontend/modals/wiki-modals.js`, `frontend/modals/workspace-modals.js`, `frontend/sw.js`, `tests/ux_ui_audit_fixes.test.ts` и handoff/design docs.
+- Сопоставление показало существенное расхождение snapshot: в canonical `krug/main` на `fc6ef8f6` `frontend/sw.js` — cache v40, тогда как mirror уже v54; `frontend/modals/wiki-modals.js`, `frontend/modals/workspace-modals.js` и `frontend/ui.js` также имеют другие blob SHA. Поэтому cherry-pick/copy целых файлов небезопасны.
+- Предварительное замечание к stage 9: `renderAccessRevoked()` в mirror одновременно добавляет inline `role="alert"` card и вызывает `showToast(msg)`. Это дублирует одно сообщение и совпадает с проблемой, отмеченной пользователем в визуальном аудите (toast поверх inline 403). Перед переносом нужно оставить один согласованный канал уведомления, не теряя доступность и возможность восстановления.
+- `isAccessDeniedError(err)` в mirror проверяет `err.status`; перед интеграцией нужно подтвердить реальную форму ошибок canonical API и все call sites. Нельзя считать unit test в mirror достаточной проверкой совместимости.
+- Решение: stage 9 остаётся `READY_FOR_REVIEW`, **не переносить сейчас**. После публикации этапа 0/1 и появления diff по актуальной базе сделать пофайловую адаптацию, добавить/адаптировать регрессионные тесты в canonical `krug`, проверить 403/404, переключение workspace, возврат к списку и отсутствие двойного toast. Документацию и handoff mirror не копировать в `krug` автоматически.
+
+### PR #109 — актуальное состояние
+
+- На повторной проверке PR #109 всё ещё OPEN/DRAFT, head `7a825db6dfdd46fec3b35bb63e82cde901e8939c`; авторского follow-up к review `6510966025` нет. Exact-head CI `51863519314` по-прежнему 4/4 success, но не закрывает замечание о недетерминированном race test.
+- Canonical main сейчас `fc6ef8f6372595ded9eafeb6758b8eb1178bb779`; branch comparison: 2 ahead / 5 behind, merge base `1e8f6a2ec579baec67ef979846205ade91a56e4f`. Не сливать.
+- Требуемый тест: пометить SELECT membership lock уникальным SQL comment `/* workspace-detail-acl-lock */`; третьим соединением опрашивать `pg_stat_activity` до наблюдения этого запроса с `wait_event_type = 'Lock'`, пока revocation transaction удерживает `FOR UPDATE`; только после подтверждения ожидания удалить membership и commit. Добавить bounded timeout и диагностический вывод activity rows, убрать фиксированный sleep. После синхронизации ветки с актуальным main повторить exact-head CI и полный diff review.
+
+### Правило репозиториев
+
+- GPT пишет только в `ilyatestov/krug` и обновляет только этот `GPT_HANDOFF.md`. `krug-ai-studio` остаётся источником опубликованных изменений и местом для комментариев GPT, но GPT не создаёт/редактирует там файлы, задачи или handoff.
