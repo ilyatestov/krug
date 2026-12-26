@@ -86,9 +86,9 @@ describe('PostgreSQL Wiki repository', { skip: !enabled }, () => {
     });
     assert.equal(updated?.version, 2);
     assert.deepEqual(updated?.linked_chat_ids, [1]);
-    assert.equal((await getWikiPageFromPostgres(workspaceA, root.id))?.content, 'v2');
+    assert.equal((await getWikiPageFromPostgres(workspaceA, root.id, userId))?.content, 'v2');
 
-    const revisions = await listWikiRevisionsFromPostgres(workspaceA, root.id);
+    const revisions = await listWikiRevisionsFromPostgres(workspaceA, root.id, userId);
     assert.equal(revisions?.length, 2);
     assert.equal(revisions?.[0]?.version, 2);
     const restored = await restoreWikiRevisionInPostgres({
@@ -98,13 +98,13 @@ describe('PostgreSQL Wiki repository', { skip: !enabled }, () => {
     assert.equal(restored?.content, 'v1');
     assert.equal(restored?.version, 3);
 
-    assert.equal(await deleteWikiPageFromPostgres(workspaceA, root.id), true);
-    assert.equal((await getWikiPageFromPostgres(workspaceA, root.id)), null);
-    const remaining = await listWikiPagesFromPostgres(workspaceA);
+    assert.equal(await deleteWikiPageFromPostgres(workspaceA, root.id, userId), true);
+    assert.equal((await getWikiPageFromPostgres(workspaceA, root.id, userId)), null);
+    const remaining = await listWikiPagesFromPostgres(workspaceA, userId);
     assert.equal(remaining.length, 1);
     assert.equal(remaining[0]?.parent_id, null);
-    assert.equal(await deleteWikiPageFromPostgres(workspaceA, root.id), false);
-    assert.equal(await listWikiRevisionsFromPostgres(workspaceA, root.id), null);
+    assert.equal(await deleteWikiPageFromPostgres(workspaceA, root.id, userId), false);
+    assert.equal(await listWikiRevisionsFromPostgres(workspaceA, root.id, userId), null);
   });
 
   it('retains only the newest fifty revisions per page', async () => {
@@ -133,9 +133,73 @@ describe('PostgreSQL Wiki repository', { skip: !enabled }, () => {
         linkedChatIds: [], linkedTaskIds: [], now,
       }))!;
     }
-    const revisions = await listWikiRevisionsFromPostgres(workspaceId, page.id);
+    const revisions = await listWikiRevisionsFromPostgres(workspaceId, page.id, userId);
     assert.equal(revisions?.length, 50);
     assert.equal(revisions?.[0]?.version, 52);
     assert.equal(revisions?.at(-1)?.version, 3);
   });
+  it('revalidates Wiki actor ACL transactionally and serializes membership revocation races', async () => {
+    await runPendingMigrations();
+    const suffix = randomUUID().replace(/-/g, '');
+    const users = await pool.query(
+      `INSERT INTO public.users (username, password_hash, salt)
+       VALUES ($1, $2, $3), ($4, $2, $3), ($5, $2, $3) RETURNING id, username`,
+      [`wiki_acl_owner_${suffix}`, 'integration-test-hash', 'integration-test-salt',
+       `wiki_acl_member_${suffix}`, `wiki_acl_outsider_${suffix}`]
+    );
+    const ownerId = Number(users.rows.find((row) => row.username === `wiki_acl_owner_${suffix}`)?.id);
+    const memberId = Number(users.rows.find((row) => row.username === `wiki_acl_member_${suffix}`)?.id);
+    const outsiderId = Number(users.rows.find((row) => row.username === `wiki_acl_outsider_${suffix}`)?.id);
+    createdUserIds.push(ownerId, memberId, outsiderId);
+    const now = new Date().toISOString();
+    const workspaceId = await createWorkspaceInPostgres({
+      name: 'Wiki ACL race', description: null, color: '#2563eb', ownerId, inviteCode: `wiki_acl_${suffix}`, now,
+    });
+    createdWorkspaceIds.push(workspaceId);
+    await pool.query("INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $2, 'member', $3)", [workspaceId, memberId, now]);
+    const page = await createWikiPageInPostgres({
+      workspaceId, parentId: null, title: 'Private page', content: 'secret', linkedChatIds: [], linkedTaskIds: [], actorUserId: ownerId, now,
+    });
+    const revisions = await listWikiRevisionsFromPostgres(workspaceId, page.id, ownerId);
+    const revisionId = revisions?.[0]?.id;
+    assert.ok(revisionId);
+    const denied = (error: unknown) => error instanceof WikiRepositoryActionError && error.statusCode === 403;
+    await assert.rejects(listWikiPagesFromPostgres(workspaceId, outsiderId), denied);
+    await assert.rejects(getWikiPageFromPostgres(workspaceId, page.id, outsiderId), denied);
+    await assert.rejects(listWikiRevisionsFromPostgres(workspaceId, page.id, outsiderId), denied);
+    await assert.rejects(createWikiPageInPostgres({workspaceId,parentId:null,title:'Denied',content:'',linkedChatIds:[],linkedTaskIds:[],actorUserId:outsiderId,now}), denied);
+    await assert.rejects(updateWikiPageInPostgres({workspaceId,pageId:page.id,actorUserId:outsiderId,title:page.title,content:page.content,parentId:null,linkedChatIds:[],linkedTaskIds:[],now}), denied);
+    await assert.rejects(restoreWikiRevisionInPostgres({workspaceId,pageId:page.id,revisionId:revisionId!,actorUserId:outsiderId,now}), denied);
+    await assert.rejects(deleteWikiPageFromPostgres(workspaceId,page.id,memberId), denied);
+    await pool.query('UPDATE public.users SET is_active = 0 WHERE id = $1', [memberId]);
+    await assert.rejects(listWikiPagesFromPostgres(workspaceId, memberId), denied);
+    await pool.query('UPDATE public.users SET is_active = 1 WHERE id = $1', [memberId]);
+
+    const assertRevocationRace = async (operation: () => Promise<unknown>) => {
+      const revocationClient = await pool.connect();
+      await revocationClient.query('BEGIN');
+      await revocationClient.query('SELECT id FROM public.workspaces WHERE id = $1 FOR UPDATE', [workspaceId]);
+      const pending = operation();
+      const deadline = Date.now() + 5000;
+      let observed = false;
+      while (Date.now() < deadline) {
+        const activity = await pool.query(`SELECT wait_event_type FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '%wiki_acl_workspace_lock%' AND wait_event_type = 'Lock'`);
+        if (activity.rowCount > 0) { observed = true; break; }
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      if (!observed) {
+        await revocationClient.query('ROLLBACK'); revocationClient.release();
+        await pending.catch(() => undefined);
+        assert.fail('Wiki operation did not reach the workspace lock wait within 5 seconds');
+      }
+      await revocationClient.query('DELETE FROM public.workspace_members WHERE workspace_id = $1 AND user_id = $2', [workspaceId, memberId]);
+      await revocationClient.query('COMMIT'); revocationClient.release();
+      await assert.rejects(pending, denied);
+      await pool.query(`INSERT INTO public.workspace_members (workspace_id, user_id, role, joined_at) VALUES ($1, $2, 'member', $3) ON CONFLICT (workspace_id, user_id) DO NOTHING`, [workspaceId, memberId, now]);
+    };
+    await assertRevocationRace(() => listWikiPagesFromPostgres(workspaceId, memberId));
+    await assertRevocationRace(() => createWikiPageInPostgres({workspaceId,parentId:null,title:'Revoked during create',content:'',linkedChatIds:[],linkedTaskIds:[],actorUserId:memberId,now}));
+    assert.equal(await deleteWikiPageFromPostgres(workspaceId, page.id, ownerId), true);
+  });
+
 });

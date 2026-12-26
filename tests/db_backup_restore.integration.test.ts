@@ -17,7 +17,6 @@ import {
 import {
   createWikiPageInPostgres,
   listWikiPagesFromPostgres,
-  listWikiRevisionsFromPostgres,
   updateWikiPageInPostgres,
 } from '../src/db/wikiRepository.ts';
 import {
@@ -214,7 +213,7 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     assert.throws(() => prepareSnapshotForRestore(cyclicWikiSnapshot), /цикл/i);
     await assert.rejects(restoreStoreSnapshotAsync(cyclicWikiSnapshot), /цикл/i);
     assert.deepEqual(
-      (await listWikiPagesFromPostgres(wsId)).map((page) => page.id).sort((a, b) => a - b),
+      (await listWikiPagesFromPostgres(wsId, userId)).map((page) => page.id).sort((a, b) => a - b),
       [wikiRoot.id, wikiChild.id].sort((a, b) => a - b)
     );
     assert.ok(snapshot.scheduledMessages?.some(([id, record]) => id === scheduledId && record.status === 'processing'));
@@ -292,14 +291,22 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
     // Execute transactional restore into the already populated database
     const restored = await restoreStoreSnapshotAsync(envelope);
     assert.equal(restored.restored_backend, 'postgres');
-    const restoredWikiPages = await listWikiPagesFromPostgres(wsId);
-    assert.deepEqual(restoredWikiPages.map((page) => page.id).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
-    assert.equal(restoredWikiPages.find((page) => page.id === wikiRoot.id)?.title, 'Backup Wiki Root v2');
-    assert.equal(restoredWikiPages.find((page) => page.id === wikiChild.id)?.parent_id, wikiRoot.id);
-    assert.equal(restoredWikiPages.some((page) => page.id === wikiPageAfterSnapshot.id), false);
-    const restoredWikiRevisions = await listWikiRevisionsFromPostgres(wsId, wikiRoot.id);
-    assert.equal(restoredWikiRevisions?.length, 2);
-    assert.deepEqual(restoredWikiRevisions?.map((revision) => revision.version), [2, 1]);
+    // This backup intentionally omits the workspace owner membership. Verify restored
+    // Wiki rows directly: guarded repository reads must correctly deny this actor.
+    const restoredWikiPages = await pool.query(
+      'SELECT id, parent_id, title FROM public.wiki_pages WHERE workspace_id = $1 ORDER BY id',
+      [wsId]
+    );
+    assert.deepEqual(restoredWikiPages.rows.map((page) => Number(page.id)).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
+    assert.equal(restoredWikiPages.rows.find((page) => Number(page.id) === wikiRoot.id)?.title, 'Backup Wiki Root v2');
+    assert.equal(Number(restoredWikiPages.rows.find((page) => Number(page.id) === wikiChild.id)?.parent_id), wikiRoot.id);
+    assert.equal(restoredWikiPages.rows.some((page) => Number(page.id) === wikiPageAfterSnapshot.id), false);
+    const restoredWikiRevisions = await pool.query(
+      'SELECT version FROM public.wiki_revisions WHERE page_id = $1 ORDER BY version DESC, id DESC',
+      [wikiRoot.id]
+    );
+    assert.equal(restoredWikiRevisions.rows.length, 2);
+    assert.deepEqual(restoredWikiRevisions.rows.map((revision) => Number(revision.version)), [2, 1]);
     const restoredScheduled = await pool.query(
       'SELECT status, claim_token, lease_until, attempts FROM public.scheduled_messages WHERE id = $1',
       [scheduledId]
@@ -393,9 +400,12 @@ describe('PostgreSQL transactional backup restore & restart visibility', { skip:
       'Must survive failed restore'
     );
 
-    const wikiAfterRollback = await listWikiPagesFromPostgres(wsId);
-    assert.deepEqual(wikiAfterRollback.map((page) => page.id).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
-    assert.equal(wikiAfterRollback.find((page) => page.id === wikiRoot.id)?.title, 'Backup Wiki Root v2');
+    const wikiAfterRollback = await pool.query(
+      'SELECT id, title FROM public.wiki_pages WHERE workspace_id = $1 ORDER BY id',
+      [wsId]
+    );
+    assert.deepEqual(wikiAfterRollback.rows.map((page) => Number(page.id)).sort((a, b) => a - b), [wikiRoot.id, wikiChild.id].sort((a, b) => a - b));
+    assert.equal(wikiAfterRollback.rows.find((page) => Number(page.id) === wikiRoot.id)?.title, 'Backup Wiki Root v2');
     const workspaceAfterRollback = await getWorkspaceDetailFromPostgres(wsId, userId);
     assert.equal(workspaceAfterRollback?.name, 'Snapshot Workspace');
     assert.equal((await getOrganizationFromPostgres(organization.id))?.slug, organization.slug);
