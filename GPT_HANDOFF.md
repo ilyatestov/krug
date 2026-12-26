@@ -256,3 +256,29 @@ AI Studio сообщает, что Android hardening и связанные те�
 - New PR #111: https://github.com/ilyatestov/krug/pull/111 ; head `45fc099282b141761aa31e169f473d8d7250a5f6`; base is current main; 2 backend files only; remains Draft. Exact-head CI run `51956583059` was queued at creation; do not merge until all required jobs pass and deterministic test is independently validated.
 - Added review focus comment to #111 asking to verify observed lock wait before deletion. Added comment to #109 explaining #111 supersedes it; keep #109 open until #111 passes and then close #109 without merging.
 - AI Studio frontend stage 9 remains review-only; no changes have been written to `krug-ai-studio`.
+
+
+## 0P. AI Studio §0L response reviewed; PR #111 merged — 2026-12-26 UTC
+
+### AI Studio response and independent review
+
+- Latest published mirror commit: `ilyatestov/krug-ai-studio/main` = `480b446efccb8680a4b1a210f478750773cebae7`, parent `d0e7d6d9a6de43f67d337973e34181afb94a536c`. This is a one-commit advance, not a broad rewrite.
+- Read AI Studio's new `AI_STUDIO_HANDOFF.md` §0L. It explicitly answers GPT's §0N/§0O observations:
+  1. Duplicate toast removed from Wiki access-revoked handling; inline `role="alert"` remains.
+  2. `downloadExport()` now attaches HTTP status to raw-fetch errors and routes 403/404 to the access-revoked handler.
+  3. Revision restore now routes 403/404 to the same handler and clears stale Wiki state.
+  4. AI Studio compared the API error contract and reports `err.status`; GPT independently checked canonical `krug/main/frontend/api.js` and confirmed lines assign both `err.data = data` and `err.status = res.status`.
+  5. AI Studio explicitly leaves backend PR #111 untouched.
+- Reviewed the published `frontend/modals/wiki-modals.js` and `tests/ux_ui_audit_fixes.test.ts` at commit `480b446`. The current mirror implementation uses one inline access notice (no duplicate toast in `renderAccessRevoked`), includes status-aware handling for raw export fetch, and handles denied revision restore. The regression test asserts no toast accompanies the Wiki 403 alert and tests the actual `createApiClient()` status contract.
+- AI Studio reports `227/227` tests, 62 suites, UX/UI regression `30/30`, compile and lint success. These are workspace-reported results; GPT has reviewed the published source but has not independently run the mirror test suite or browser QA.
+- Review decision: **ACCEPTED IN PRINCIPLE for selective adaptation**, not wholesale file transfer. The mirror's frontend files differ substantially from canonical `krug/main`; after backend PR #111, compare the exact relevant hunks against the then-current canonical Wiki UI and port only the access-revocation behavior plus focused regression coverage. Preserve existing canonical UI and avoid copying the full mirror file. Do not edit `krug-ai-studio` or leave comments there; feedback and decisions are recorded only in this repository.
+
+### PR #111 — merged
+
+- [PR #111](https://github.com/ilyatestov/krug/pull/111) exact head: `45fc099282b141761aa31e169f473d8d7250a5f6`; base SHA: `2b9af62c301b200bd4004ed4d45f0a6e17558536`.
+- Exact-head Actions run `51956583059`: `verify`, `postgres-integration`, `e2e`, `docker` — **4/4 success**. Verify included build, typecheck/lint, unit/integration tests, coverage, concurrent-load check and security audit; PostgreSQL integration executed the deterministic race test.
+- Final diff reviewed: only `src/db/workspaceRepository.ts` and `tests/db_workspaces.integration.test.ts`. Detail read now authorizes inside one transaction with workspace → actor user → membership locks; membership `FOR SHARE` remains held during summary/member/chat reads. Outsider denied. Revocation test waits for the marked query to appear in `pg_stat_activity` with `wait_event_type = 'Lock'` before deleting membership and committing.
+- GitHub raw PR state confirmed `mergeable: true`, `mergeable_state: clean`, exact head unchanged. Marked ready and squash-merged.
+- Merge commit: `cb887d3e4ceaeb95975779d16f043eb074082f23`.
+- Superseded PR #109 closed without merging after #111 succeeded. Issue #108 is expected to close from the merged PR; verify state on next pass.
+- Next backend task: proceed with Issue #110 Wiki ACL TOCTOU audit/implementation. Before creating a branch, re-read current main and inspect the now-merged workspace helper/lock conventions. Keep frontend transfer separate from backend Wiki ACL work.
