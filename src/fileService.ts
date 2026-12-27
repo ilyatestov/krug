@@ -217,6 +217,7 @@ async function finalizeFileRecord(
   try {
     quotaResult = await persistFileWithQuotaAsync(
       record,
+      userId,
       driver === 'memory' ? null : storageKey,
       getMaxUserStorageBytes(),
       getMaxChatStorageBytes()
