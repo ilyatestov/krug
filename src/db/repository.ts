@@ -1312,6 +1312,7 @@ export async function persistFileAsync(file: FileRecord, storageKey: string | nu
 
 export async function persistFileWithQuotaAsync(
   file: FileRecord,
+  actorUserId: number,
   storageKey: string | null,
   userQuotaBytes: number,
   chatQuotaBytes: number
@@ -1319,7 +1320,7 @@ export async function persistFileWithQuotaAsync(
   if (!isDbPersistenceActive()) return 'inserted';
   return runDbTransaction(async (tx) => {
     if (tx.insertFileWithinQuota) {
-      return tx.insertFileWithinQuota(file, storageKey, userQuotaBytes, chatQuotaBytes, new Date());
+      return tx.insertFileWithinQuota(file, actorUserId, storageKey, userQuotaBytes, chatQuotaBytes, new Date());
     }
     // Older custom test backends retain their historical in-memory precheck path.
     await tx.upsertFile(file, storageKey);

@@ -81,6 +81,11 @@ export interface DbTxContext {
     chatKind: string;
     memberRole: string | null;
   } | null>;
+  getFileUploadAccessForShare?(chatId: number, userId: number): Promise<{
+    isActiveUser: boolean;
+    isSystemAdmin: boolean;
+    isChatMember: boolean;
+  } | null>;
   markScheduledMessageSent?(input: {
     id: number;
     claimToken: string;
@@ -106,6 +111,7 @@ export interface DbTxContext {
   replacePollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): Promise<void>;
   insertFileWithinQuota?(
     file: FileRecord,
+    actorUserId: number,
     storageKey: string | null,
     userQuotaBytes: number,
     chatQuotaBytes: number,
