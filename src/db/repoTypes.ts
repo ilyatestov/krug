@@ -81,6 +81,11 @@ export interface DbTxContext {
     chatKind: string;
     memberRole: string | null;
   } | null>;
+  getFileUploadAccessForShare?(chatId: number, userId: number): Promise<{
+    isActiveUser: boolean;
+    isSystemAdmin: boolean;
+    isChatMember: boolean;
+  } | null>;
   markScheduledMessageSent?(input: {
     id: number;
     claimToken: string;

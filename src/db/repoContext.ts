@@ -202,7 +202,6 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         SELECT role
         FROM public.chat_members
         WHERE chat_id = ${chatId} AND user_id = ${userId}
-        /* file-upload-acl-lock */
         FOR SHARE
       `);
       const member = memberResult.rows?.[0] as { role: string } | undefined;
@@ -212,6 +211,32 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         isChatMember: Boolean(member),
         chatKind: userChat.chat_kind,
         memberRole: member?.role ?? null,
+      };
+    },
+    async getFileUploadAccessForShare(chatId: number, userId: number) {
+      const userChatResult = await exec.execute(sql`
+        SELECT u.is_active, u.role AS user_role
+        FROM public.users u
+        INNER JOIN public.chats c ON c.id = ${chatId}
+        WHERE u.id = ${userId}
+        FOR SHARE OF u, c
+      `);
+      const userChat = userChatResult.rows?.[0] as
+        | { is_active: number | boolean; user_role: string }
+        | undefined;
+      if (!userChat) return null;
+
+      const memberResult = await exec.execute(sql`
+        SELECT role
+        FROM public.chat_members
+        WHERE chat_id = ${chatId} AND user_id = ${userId}
+        /* file-upload-acl-lock */
+        FOR SHARE
+      `);
+      return {
+        isActiveUser: Number(userChat.is_active) === 1,
+        isSystemAdmin: userChat.user_role === 'admin',
+        isChatMember: (memberResult.rows?.length ?? 0) > 0,
       };
     },
     async markScheduledMessageSent(input) {
@@ -427,10 +452,10 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
       // Authorize while holding the same live ACL locks used by chat writes.
       // Lock order: actor user -> chat -> membership -> quota advisory locks.
       if (file.chat_id !== null) {
-        if (!this.getChatPostAccessForShare) {
+        if (!this.getFileUploadAccessForShare) {
           throw new DatabasePersistenceError('Не удалось проверить актуальные права загрузки', 503);
         }
-        const access = await this.getChatPostAccessForShare(file.chat_id, actorUserId);
+        const access = await this.getFileUploadAccessForShare(file.chat_id, actorUserId);
         if (!access || !access.isActiveUser || (!access.isSystemAdmin && !access.isChatMember)) {
           throw new DatabasePersistenceError('Доступ к чату отозван', 403);
         }

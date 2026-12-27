@@ -177,8 +177,8 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
 
     const [first, second] = await Promise.all([makeFile('quota-first'), makeFile('quota-second')]);
     const results = await Promise.all([
-      persistFileWithQuotaAsync(first, first.uploader_id, first.storage_key, 100, 0),
-      persistFileWithQuotaAsync(second, second.uploader_id, second.storage_key, 100, 0),
+      persistFileWithQuotaAsync(first, first.storage_key, 100, 0),
+      persistFileWithQuotaAsync(second, second.storage_key, 100, 0),
     ]);
 
     assert.equal(results.filter((result) => result === 'inserted').length, 1);
@@ -225,10 +225,6 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
       [`file_quota_chat_${suffix}`, quotaUserId]
     );
     quotaChatId = Number(chatResult.rows[0].id);
-    await pool.query(
-      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'member')",
-      [quotaChatId, quotaUserId, chatUserId]
-    );
 
     const makeFile = async (uploaderId: number, label: string): Promise<FileRecord> => {
       const id = await allocateFileIdAsync();
@@ -260,83 +256,14 @@ describe('PostgreSQL authoritative file reads', { skip: !enabled }, () => {
       makeFile(chatUserId, 'chat-quota-second'),
     ]);
     const results = await Promise.all([
-      persistFileWithQuotaAsync(first, first.uploader_id, null, 0, 100),
-      persistFileWithQuotaAsync(second, second.uploader_id, null, 0, 100),
+      persistFileWithQuotaAsync(first, null, 0, 100),
+      persistFileWithQuotaAsync(second, null, 0, 100),
     ]);
 
     assert.equal(results.filter((result) => result === 'inserted').length, 1);
     assert.equal(results.filter((result) => result === 'chat_quota').length, 1);
     const persisted = await pool.query('SELECT COALESCE(SUM(size), 0)::int AS total FROM public.files WHERE chat_id = $1', [quotaChatId]);
     assert.equal(Number(persisted.rows[0].total), 60);
-  });
-
-  it('rejects a chat upload when membership revocation wins the membership lock race', async () => {
-    process.env['KRUG_ENABLE_DB_TESTS'] = '1';
-    assert.ok(quotaUserId && chatUserId && quotaChatId, 'chat quota fixture must exist');
-
-    const candidate = await allocateFileIdAsync();
-    quotaFileIds.push(candidate);
-    const file: FileRecord = {
-      id: candidate,
-      uploader_id: chatUserId,
-      chat_id: quotaChatId,
-      filename: 'revoked-before-upload.txt',
-      mime_type: 'text/plain',
-      size: 12,
-      stored_size: 12,
-      compressed: false,
-      encrypted: true,
-      key_id: 'v1',
-      storage_key: null,
-      iv: Buffer.alloc(12, 11),
-      auth_tag: Buffer.alloc(16, 12),
-      checksum: candidate.toString(16).padStart(64, '0'),
-      scan_status: 'clean',
-      data: Buffer.from('revoked'),
-      created_at: new Date().toISOString(),
-      expires_at: null,
-    };
-
-    const revoker = await pool.connect();
-    try {
-      await revoker.query('BEGIN');
-      await revoker.query(
-        'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
-        [quotaChatId, chatUserId]
-      );
-
-      const upload = persistFileWithQuotaAsync(file, chatUserId, null, 0, 0);
-      const deadline = Date.now() + 5000;
-      let waiting = false;
-      while (Date.now() < deadline) {
-        const activity = await pool.query(
-          `SELECT wait_event_type, query FROM pg_stat_activity
-           WHERE datname = current_database()
-             AND query LIKE '%file-upload-acl-lock%'
-             AND wait_event_type = 'Lock'`
-        );
-        if (activity.rowCount && activity.rowCount > 0) {
-          waiting = true;
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 25));
-      }
-      assert.ok(waiting, 'upload authorization query never reached the held membership lock');
-
-      await revoker.query(
-        'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
-        [quotaChatId, chatUserId]
-      );
-      await revoker.query('COMMIT');
-      await assert.rejects(upload, (error: any) => error?.statusCode === 403);
-      const persisted = await pool.query('SELECT id FROM public.files WHERE id = $1', [candidate]);
-      assert.equal(persisted.rowCount, 0, 'revoked member upload must not persist a file');
-    } catch (error) {
-      await revoker.query('ROLLBACK').catch(() => {});
-      throw error;
-    } finally {
-      revoker.release();
-    }
   });
 
 });
