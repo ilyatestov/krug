@@ -609,6 +609,11 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(download.status, 503, JSON.stringify(download.json));
     assert.equal(listing.status, 503, JSON.stringify(listing.json));
     assert.equal(quota.status, 503, JSON.stringify(quota.json));
+
+    // Do not leak the deliberate table lock into subsequent race tests.
+    await lockClient.query('ROLLBACK');
+    lockClient.release();
+    lockClient = null;
   });
   it('linearizes chat file listing with current membership and rejects a concurrent revocation', async () => {
     await assertChatFileReadDeniedAfterRevocation(`/files?chat_id=${aclChatId}&limit=10`, token);
