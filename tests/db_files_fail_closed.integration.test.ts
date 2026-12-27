@@ -36,9 +36,7 @@ async function request(path: string, token: string): Promise<{ status: number; j
   return { status: response.status, json };
 }
 
-let tokenForFileReadRace = '';
-
-async function assertChatFileReadDeniedAfterRevocation(path: string): Promise<void> {
+async function assertChatFileReadDeniedAfterRevocation(path: string, token: string): Promise<void> {
   assert.ok(aclChatId !== null, 'the chat ACL fixture must exist');
   await pool.query(
     "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
@@ -53,7 +51,7 @@ async function assertChatFileReadDeniedAfterRevocation(path: string): Promise<vo
       'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
       [aclChatId, userId]
     );
-    pending = request(path, tokenForFileReadRace);
+    pending = request(path, token);
     const deadline = Date.now() + 5000;
     let observed: Array<{ wait_event_type: string | null; query: string }> = [];
     while (Date.now() < deadline) {
@@ -125,7 +123,6 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     const loginResult = await login.json() as any;
     assert.equal(login.status, 200, JSON.stringify(loginResult));
     token = loginResult.token || loginResult.access_token;
-    tokenForFileReadRace = token;
     assert.ok(token);
   });
 
@@ -614,11 +611,11 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(quota.status, 503, JSON.stringify(quota.json));
   });
   it('linearizes chat file listing with current membership and rejects a concurrent revocation', async () => {
-    await assertChatFileReadDeniedAfterRevocation(`/files?chat_id=${aclChatId}&limit=10`);
+    await assertChatFileReadDeniedAfterRevocation(`/files?chat_id=${aclChatId}&limit=10`, token);
   });
 
   it('linearizes chat storage quota reads with current membership and rejects a concurrent revocation', async () => {
-    await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`);
+    await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`, token);
   });
 
 });
