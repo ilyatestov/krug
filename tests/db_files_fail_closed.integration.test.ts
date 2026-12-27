@@ -36,6 +36,8 @@ async function request(path: string, token: string): Promise<{ status: number; j
   return { status: response.status, json };
 }
 
+let tokenForFileReadRace = '';
+
 describe('PostgreSQL file routes fail closed on database read failures', { skip: !enabled }, () => {
   let token = '';
 
@@ -76,6 +78,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     const loginResult = await login.json() as any;
     assert.equal(login.status, 200, JSON.stringify(loginResult));
     token = loginResult.token || loginResult.access_token;
+    tokenForFileReadRace = token;
     assert.ok(token);
   });
 
@@ -563,4 +566,12 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(listing.status, 503, JSON.stringify(listing.json));
     assert.equal(quota.status, 503, JSON.stringify(quota.json));
   });
+  it('linearizes chat file listing with current membership and rejects a concurrent revocation', async () => {
+    await assertChatFileReadDeniedAfterRevocation(`/files?chat_id=${aclChatId}&limit=10`);
+  });
+
+  it('linearizes chat storage quota reads with current membership and rejects a concurrent revocation', async () => {
+    await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`);
+  });
+
 });
