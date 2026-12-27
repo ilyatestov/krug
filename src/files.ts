@@ -19,7 +19,9 @@ import {
   deleteFileWithAccessAsync,
   fetchFileFromDb,
   getFileStorageUsageFromDb,
+  getChatFileStorageUsageWithAccessFromDb,
   listFilesFromDb,
+  listChatFilesWithAccessFromDb,
   hasActiveUserAvatarFileFromDb,
   isChatMemberOrAdminFromDb,
   isSystemAdminFromDb,
@@ -254,10 +256,16 @@ filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Re
     res.status(400).json({ detail: err instanceof Error ? err.message : 'Некорректный chat_id' });
     return;
   }
+  let databaseChatUsage: number | null = null;
   try {
-    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
-      res.status(403).json({ detail: 'Доступ запрещен' });
-      return;
+    if (chatId !== null) {
+      databaseChatUsage = await getChatFileStorageUsageWithAccessFromDb(chatId, userId);
+      // Preserve the in-memory/custom-backend path; PostgreSQL performs the
+      // membership check and aggregate read under one transaction.
+      if (databaseChatUsage === null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+        res.status(403).json({ detail: 'Доступ запрещен' });
+        return;
+      }
     }
   } catch (error) {
     res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
@@ -266,7 +274,6 @@ filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Re
   }
   try {
     const databaseUserUsage = await getFileStorageUsageFromDb({ userId });
-    const databaseChatUsage = chatId !== null ? await getFileStorageUsageFromDb({ chatId }) : null;
     res.json({
       user_used_bytes: databaseUserUsage ?? getUserStorageUsageBytes(userId),
       user_quota_bytes: getMaxUserStorageBytes(),
@@ -301,22 +308,17 @@ filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respons
     return;
   }
 
+  let matchedFiles: FileRecord[];
   try {
-    if (chatId !== null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
+    const databaseFiles = chatId !== null
+      ? await listChatFilesWithAccessFromDb(chatId, userId, limit)
+      : await listFilesFromDb({ userId, limit });
+    // The PostgreSQL helper authorizes and reads under one transaction. Keep
+    // the legacy/custom backend preflight only when no authoritative DB exists.
+    if (chatId !== null && databaseFiles === null && !(await isChatMemberOrAdminAsync(chatId, userId))) {
       res.status(403).json({ detail: 'Доступ запрещен' });
       return;
     }
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось проверить права доступа к файлу' });
-    return;
-  }
-
-  let matchedFiles: FileRecord[];
-  try {
-    const databaseFiles = await listFilesFromDb(
-      chatId !== null ? { chatId, limit } : { userId, limit }
-    );
     if (databaseFiles !== null) {
       matchedFiles = databaseFiles;
     } else {
