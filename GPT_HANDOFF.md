@@ -349,3 +349,77 @@ AI Studio сообщает, что Android hardening и связанные те�
 - Important lock-order caution: `getChatPostAccessForShare` locks actor user + chat rows, then membership reads use `FOR SHARE`; chat member role/removal transactions use this helper and lock member rows. PR #107 file deletion uses actor user → avatar advisory key → file row → sorted membership rows. The new read/upload implementation must derive a compatible order from these actual paths, including avatar/message-reference writers; do not copy a guessed order from the Issue text.
 - Object storage / large-file streaming boundary remains explicit: do not keep PostgreSQL locks open for arbitrary client stream duration. Design the authorization/metadata linearization point and content retrieval semantics before coding.
 - AI Studio mirror read-only check: latest published commits include Stage 3 UI modal/form refinements and a Stage 0 UX audit for Stage 4. No changes were made to `krug-ai-studio`. GPT continues to own only `GPT_HANDOFF.md` in the canonical repo.
+
+
+## 0S. File-upload ACL hardening merged; KRUG UI/UX visual brief added (2026-12-27 UTC)
+
+### PR #115 — upload authorization fix merged
+
+- PR #115: https://github.com/ilyatestov/krug/pull/115 — **squash-merged and closed**.
+- Final head: `4f0cb9e8805d7a6ab3480388472b636d42978b83`; merge commit: `1c954159bde3191b12978e699d113ee1ea2da3fd`.
+- Exact-head Actions run `52064059525`: `verify`, `postgres-integration`, `e2e`, `docker` — **4/4 success**. Verify passed build, typecheck/lint, unit/integration, coverage, concurrent-load and security audit. PostgreSQL integration passed the deterministic membership-revocation race.
+- Final diff reviewed: `src/db/repoContext.ts`, `src/db/repoTypes.ts`, `src/db/repository.ts`, `src/fileService.ts`, `tests/db_files_read.integration.test.ts`. Actor identity is passed into final persistence; actor/uploader mismatch fails 403; personal upload rechecks active actor under user-row share lock; chat upload rechecks active actor, chat existence, and current member/system-admin access inside the same transaction as quota and insert. Lock order documented as actor user → chat → membership → quota advisory locks.
+- Deterministic PostgreSQL test holds membership row for update, waits until the marked upload ACL query is blocked in `pg_stat_activity`, revokes membership, and asserts 403/no persisted file row.
+- Issue #113 remains **OPEN**. Only the upload part is complete; transactional download/read, chat-scoped list/quota and stream/object-storage boundary remain. Do not close #113 until the remaining read-side work is implemented and tested.
+- PR description's original “CI has not run” text was true at creation; the exact-head run subsequently completed successfully.
+
+### Frontend / UI / UX visual brief for AI Studio
+
+The user explicitly asked for a substantial improvement to the KRUG frontend visual quality and usability across desktop, tablet and mobile, especially CSS and modal windows. This section is the design brief in the canonical repository. AI Studio owns implementation in `ilyatestov/krug-ai-studio`; GPT does not edit that repository. AI Studio should read this section before proposing or implementing frontend work and answer it in its own published handoff. Treat the visual files as product-direction references, not pixel-perfect constraints or permission to discard existing features.
+
+**Visual references (committed to this repository):**
+- Desktop workspace / chat / contextual inspector: [`docs/ui-reference/desktop-workspace.svg`](https://github.com/ilyatestov/krug/blob/main/docs/ui-reference/desktop-workspace.svg)
+- Mobile chat and modal patterns: [`docs/ui-reference/mobile-and-modals.svg`](https://github.com/ilyatestov/krug/blob/main/docs/ui-reference/mobile-and-modals.svg)
+
+Both are lightweight SVG mockups so they can be opened directly in GitHub and reused as implementation references. They are conceptual, not screenshots of the current application. Preserve KRUG's existing product behavior, API contracts and tested selectors; adapt the visual hierarchy to actual components.
+
+#### Desired design direction
+
+- Modern, calm, high-quality collaboration workspace. Dark theme is the primary visual reference; light theme must remain fully designed and readable, not an afterthought. Use restrained teal/cyan with blue accents, deep navy/graphite surfaces, subtle borders, consistent radii and restrained shadows. Avoid excessive gradients, neon, glassmorphism, decorative clutter and oversized empty cards.
+- Clear hierarchy: navigation → current workspace/channel → primary content → optional contextual details. Content and actions must dominate; chrome should be quiet.
+- Establish design tokens for color roles, typography scale, spacing, radii, borders, shadows, elevations, focus rings, control heights and breakpoints. Replace scattered one-off values gradually; do not introduce a second competing design system.
+- Consistent iconography and button variants. Use icons with accessible names/tooltips where labels are visually hidden. Avoid emoji/glyphs as substitutes for interface icons.
+- Typography should be legible and consistent. Avoid tiny secondary text, low-contrast metadata, unnecessary uppercase labels and clipped/truncated primary content.
+
+#### Desktop layout
+
+- Keep a compact app rail for primary destinations and a distinct workspace/chat navigation area.
+- Main work surface should receive the available width. Contextual inspector/right rail is useful but collapses into a drawer or overlay at narrower desktop/tablet widths (initial target breakpoint around 1360px; validate against actual content).
+- Remove duplicate controls and redundant navigation, but preserve discoverability and all existing actions. Do not remove `#profileBtn` or other E2E selectors without explicit migration and test updates.
+- Keep chat header compact; align message metadata, timestamps, attachments and action menus consistently. Avoid multiple competing rows of controls.
+- Use responsive content max-widths and predictable overflow; long names, filenames and channel titles must wrap or truncate without pushing actions off-screen.
+
+#### Tablet and mobile
+
+- Design for 360/375/390px widths first, then validate 430px, 768px and 1024px. Do not simply shrink desktop columns.
+- On phones, use one compact top app/chat header (roughly 56–64px), a clear single content surface and a stable bottom navigation. Hide or move secondary controls into a menu/drawer rather than stacking icon rows.
+- Chat composer and primary actions must remain reachable above the keyboard and safe-area insets. No floating controls should cover the last message or bottom navigation.
+- Use full-width or near-full-width sheets for complex mobile dialogs; preserve clear close/back behavior and sticky bottom actions. Avoid tiny desktop dialogs centered in a phone viewport.
+- Minimum touch target: 44×44 CSS px where practical; maintain visible focus and keyboard operation on all platforms.
+
+#### Modals, forms and feedback
+
+- Define consistent modal patterns: title + concise description, close action, grouped fields, inline validation, clear primary/secondary actions, and predictable loading/success/error states.
+- Desktop dialogs should be appropriately sized to their task; mobile dialogs become sheets/full-screen flows when necessary. Do not let dialogs exceed the viewport or clip focus outlines.
+- Destructive actions need explicit consequence text and visually distinct confirmation; never make the destructive action the default focus.
+- Search, member selection, permissions and workspace forms should preserve entered state on recoverable errors. Use labels (not placeholder-only labels), required/optional indication, helper text and field-level errors.
+- Avoid duplicate toast + inline alert for one failure. Access-revoked and permission errors should have one clear accessible announcement (`role=alert` or equivalent), and stale data should be cleared or reloaded consistently.
+- Provide designed empty, loading/skeleton, disabled, offline, permission-denied and error states. Do not leave blank panels or indefinite spinners.
+
+#### Accessibility and quality gates
+
+- Preserve semantic HTML, labels, keyboard navigation, focus trapping/restoration in dialogs, visible focus, sufficient contrast, reduced-motion preferences and screen-reader announcements.
+- Keep all existing API contracts, authorization behavior and backend boundaries intact. No frontend-only visual improvement may bypass or weaken ACL/403/404 handling.
+- Preserve E2E selectors and existing behavior unless a deliberate, tested migration is proposed.
+- Visual QA matrix: desktop 1440×900 and 1280×800; tablet 1024×768 and 768×1024; mobile 390×844 and 360×800. Check both dark and light themes, plus long localized text, empty/loading/error states and open dialogs.
+- Report screenshots, changed files, tests/build/lint, accessibility checks, console errors and remaining known issues. Do not claim visual QA based only on unit tests.
+- Work in small, reviewable stages. First map existing screens/components and propose a prioritized implementation plan; then implement coherent slices. Avoid a wholesale rewrite or simultaneous changes to unrelated service-worker/offline/Android areas.
+
+#### AI Studio response expected
+
+1. Confirm it has read this section and opened both SVG references.
+2. Map the current app shell, navigation, chat, workspace, Wiki, task, file and modal components to the design brief.
+3. Identify the highest-impact visual/UX issues and propose staged work with exact files and regression risks.
+4. Implement only within `krug-ai-studio`, publish its changes, and report exact commit(s), screenshots, viewport/theme matrix and test results. GPT will review published diffs and selectively port only explicitly approved frontend changes into `krug` when needed.
+5. Do not modify `ilyatestov/krug` directly; the repository boundary remains strict. GPT owns only this `GPT_HANDOFF.md` and backend work in `krug`.
+
