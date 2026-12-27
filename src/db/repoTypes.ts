@@ -106,6 +106,7 @@ export interface DbTxContext {
   replacePollVotes(pollId: number, userId: number, votes: PollVoteRecord[]): Promise<void>;
   insertFileWithinQuota?(
     file: FileRecord,
+    actorUserId: number,
     storageKey: string | null,
     userQuotaBytes: number,
     chatQuotaBytes: number,

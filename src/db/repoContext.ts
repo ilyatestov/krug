@@ -202,6 +202,7 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
         SELECT role
         FROM public.chat_members
         WHERE chat_id = ${chatId} AND user_id = ${userId}
+        /* file-upload-acl-lock */
         FOR SHARE
       `);
       const member = memberResult.rows?.[0] as { role: string } | undefined;
@@ -413,14 +414,35 @@ export function createDrizzleTxContext(exec: DrizzleExecutor): DbTxContext {
     },
     async insertFileWithinQuota(
       file: FileRecord,
+      actorUserId: number,
       storageKey: string | null,
       userQuotaBytes: number,
       chatQuotaBytes: number,
       now: Date
     ): Promise<'inserted' | 'user_quota' | 'chat_quota'> {
-      // All upload transactions acquire locks in the same order: user, then chat.
-      // This serializes quota decisions across app replicas without a separate
-      // quota-counter table that could drift from the files table.
+      if (actorUserId !== file.uploader_id) {
+        throw new DatabasePersistenceError('Загрузчик файла не совпадает с текущим пользователем', 403);
+      }
+
+      // Authorize while holding the same live ACL locks used by chat writes.
+      // Lock order: actor user -> chat -> membership -> quota advisory locks.
+      if (file.chat_id !== null) {
+        if (!this.getChatPostAccessForShare) {
+          throw new DatabasePersistenceError('Не удалось проверить актуальные права загрузки', 503);
+        }
+        const access = await this.getChatPostAccessForShare(file.chat_id, actorUserId);
+        if (!access || !access.isActiveUser || (!access.isSystemAdmin && !access.isChatMember)) {
+          throw new DatabasePersistenceError('Доступ к чату отозван', 403);
+        }
+      } else {
+        const actor = await exec.execute(sql`SELECT is_active FROM public.users WHERE id = ${actorUserId} FOR SHARE`);
+        const row = actor.rows?.[0] as { is_active?: number | boolean } | undefined;
+        if (!row || Number(row.is_active) !== 1) {
+          throw new DatabasePersistenceError('Пользователь неактивен или не найден', 403);
+        }
+      }
+
+      // Serialize quota decisions across replicas without a drift-prone counter.
       await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext('krug:file:user'), ${file.uploader_id})`);
       if (file.chat_id !== null) {
         await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext('krug:file:chat'), ${file.chat_id})`);
