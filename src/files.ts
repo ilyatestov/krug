@@ -15,6 +15,7 @@ import {
 } from './cryptoKeys.ts';
 import {
   DatabasePersistenceError,
+  authorizeFileDownloadFromDb,
   deleteFileAsync,
   deleteFileWithAccessAsync,
   fetchFileFromDb,
@@ -389,57 +390,57 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   }
 
   let allowed = false;
-  let hasChatAssociation = file.chat_id !== null;
   try {
-    if (await isSystemAdminAsync(userId)) {
+    // PostgreSQL authorization and file metadata are captured under one
+    // transaction. The transaction commits before any storage read or stream.
+    const transactionalFile = await authorizeFileDownloadFromDb(fileId, userId);
+    if (transactionalFile !== undefined) {
+      file = transactionalFile;
+      if (!file) {
+        res.status(404).json({ detail: 'Файл не найден' });
+        return;
+      }
       allowed = true;
-    }
-    if (!allowed && file.chat_id !== null) {
-      allowed = await isChatMemberOrAdminAsync(file.chat_id, userId);
-    }
-
-    // A standalone upload may later become a message attachment. In that case
-    // uploader ownership must not bypass the live membership check either.
-    if (!allowed) {
-      const databaseChatIds = await listChatIdsReferencingFileFromDb(fileId);
-      const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
-      hasChatAssociation ||= referencingChatIds.length > 0;
-      for (const cid of referencingChatIds) {
-        const hasAccess = databaseChatIds !== null
-          ? await isChatMemberOrAdminAsync(cid, userId)
-          : isChatMember(cid, userId);
-        if (hasAccess && (databaseChatIds !== null ||
-            getChatMessages(cid).some((message) => !message.is_deleted && message.file_id === fileId))) {
-          allowed = true;
-          break;
+    } else {
+      // Legacy in-memory/custom test backends do not expose PostgreSQL locks.
+      let hasChatAssociation = file.chat_id !== null;
+      if (await isSystemAdminAsync(userId)) allowed = true;
+      if (!allowed && file.chat_id !== null) {
+        allowed = await isChatMemberOrAdminAsync(file.chat_id, userId);
+      }
+      if (!allowed) {
+        const databaseChatIds = await listChatIdsReferencingFileFromDb(fileId);
+        const referencingChatIds = databaseChatIds ?? Array.from(getFileReferencingChatIds(fileId) ?? []);
+        hasChatAssociation ||= referencingChatIds.length > 0;
+        for (const cid of referencingChatIds) {
+          const hasAccess = databaseChatIds !== null
+            ? await isChatMemberOrAdminAsync(cid, userId)
+            : isChatMember(cid, userId);
+          if (hasAccess && (databaseChatIds !== null ||
+              getChatMessages(cid).some((message) => !message.is_deleted && message.file_id === fileId))) {
+            allowed = true;
+            break;
+          }
         }
       }
-    }
-
-    // Resolve chat-avatar references before considering user-avatar access.
-    // If a file is shared by a chat and a user profile, the chat ACL must not
-    // be bypassed by the broader active-user-avatar rule.
-    if (!allowed) {
-      const databaseChatAvatarOwners = await listChatIdsWithAvatarFileFromDb(fileId);
-      const chatAvatarOwners = databaseChatAvatarOwners ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
-      hasChatAssociation ||= chatAvatarOwners.length > 0;
-      for (const cid of chatAvatarOwners) {
-        if (await isChatMemberOrAdminAsync(cid, userId)) {
-          allowed = true;
-          break;
+      if (!allowed) {
+        const databaseChatAvatarOwners = await listChatIdsWithAvatarFileFromDb(fileId);
+        const chatAvatarOwners = databaseChatAvatarOwners ?? Array.from(getChatAvatarOwnerIds(fileId) ?? []);
+        hasChatAssociation ||= chatAvatarOwners.length > 0;
+        for (const cid of chatAvatarOwners) {
+          if (await isChatMemberOrAdminAsync(cid, userId)) {
+            allowed = true;
+            break;
+          }
         }
       }
-    }
-
-    if (!allowed && !hasChatAssociation) {
-      const databaseAvatarAccess = await hasActiveUserAvatarFileFromDb(fileId);
-      allowed = databaseAvatarAccess ?? hasActiveUserAvatarFile(fileId);
-    }
-
-    // An uploader may always retrieve an unattached personal file, but once
-    // referenced by a chat, access is controlled by that chat's membership.
-    if (!allowed && !hasChatAssociation && file.uploader_id === userId) {
-      allowed = true;
+      if (!allowed && !hasChatAssociation) {
+        const databaseAvatarAccess = await hasActiveUserAvatarFileFromDb(fileId);
+        allowed = databaseAvatarAccess ?? hasActiveUserAvatarFile(fileId);
+      }
+      if (!allowed && !hasChatAssociation && file.uploader_id === userId) {
+        allowed = true;
+      }
     }
   } catch (error) {
     res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
@@ -451,7 +452,6 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
   }
-
   const etag = `"${file.checksum}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
