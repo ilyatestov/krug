@@ -448,7 +448,7 @@ export function createMessageItemBuilder({
           inp.setAttribute('aria-label', 'Текст сообщения');
           const save = document.createElement('button');
           save.type = 'button';
-          save.style.marginTop = '0.7rem';
+          save.className = 'msg-edit-save-btn';
           save.textContent = 'Сохранить';
           const submitEdit = async () => {
             if (!inp.value.trim()) {
