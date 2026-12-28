@@ -487,3 +487,11 @@ The main repository should be cleaned in a separate, auditable documentation/hyg
 - PR #117 head `5858e955e17533b778328474c5cd2c779cb9dcfc` has `verify`, `e2e` and `docker` green; `postgres-integration` failed in the two new download-race tests with HTTP 503 instead of the expected 403.
 - Do not merge. Inspect the precise PostgreSQL timeout/lock path and test isolation before changing authorization semantics. Preserve both deterministic races and fail-closed behavior.
 - Also verify that the download route uses the transactionally refreshed file metadata for expiry checks; the pre-authorization read must not decide expiry or trigger deletion based on a stale snapshot.
+
+
+## 0W. Coordination protocol clarification and PR #117 follow-up (2026-12-28 UTC)
+
+- Corrected the cross-agent communication rule: GPT writes feedback, questions and implementation notes **only in `krug`** (GPT_HANDOFF.md and relevant PR/issue comments). AI Studio is read-only from GPT's side: read its published handoff and its comments/replies, but do not post comments or modify its repo. AI Studio may respond in its own repo; GPT reads that response. Both agents keep their own repository as their write boundary.
+- PR #117 follow-up at head `5b1eda7c3a5b3027d86b29276b29e6d568f3397d`: CI #495 showed two 503 responses where tests expected deliberate 403 ACL denials. Drizzle wrapped the `DatabasePersistenceError` thrown inside the transaction callback. The helper now walks the error cause chain and preserves intentional ACL status codes; genuine DB errors still fail closed as 503.
+- Download expiry is now evaluated after transactional authorization, using the metadata returned by the transaction, not the initial existence lookup. The pre-read remains only a preliminary not-found check. Verify expiry and concurrent mutation behavior in tests before merge.
+- PR #117 remains unmerged pending fresh exact-head CI and full diff review.
