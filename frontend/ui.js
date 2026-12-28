@@ -276,7 +276,7 @@ export function openMediaPreviewModal({ file, blob, blobUrl, previewKind, openMo
       const audio = document.createElement('audio');
       audio.controls = true;
       audio.src = blobUrl;
-      audio.style.width = '100%';
+      audio.className = 'preview-media-audio';
       wrap.appendChild(audio);
     } else if (previewKind === 'video') {
       const video = document.createElement('video');

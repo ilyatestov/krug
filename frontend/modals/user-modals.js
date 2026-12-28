@@ -57,7 +57,7 @@ export async function openUserProfileModal({
         bioLbl.className = 'muted-text';
         bioLbl.textContent = 'О себе';
         const bioVal = document.createElement('div');
-        bioVal.style.marginTop = '0.2rem';
+        bioVal.className = 'profile-bio-value';
         bioVal.textContent = profile.bio;
         bioCard.append(bioLbl, bioVal);
         stack.appendChild(bioCard);
