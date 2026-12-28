@@ -676,13 +676,70 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
       await revoker.query('COMMIT');
       const denied = await pending;
       assert.equal(denied.status, 403, JSON.stringify(denied.json));
-      assert.notEqual(JSON.stringify(denied.json), JSON.stringify({ raw: 'must not be exposed' }));
+      assert.equal(denied.json?.detail, 'Доступ запрещен');
     } catch (error) {
       await revoker.query('ROLLBACK').catch(() => {});
       if (pending) await pending.catch(() => {});
       throw error;
     } finally {
       revoker.release();
+    }
+  });
+
+  it('does not let an uploader bypass membership when an attachment is committed during download authorization', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [aclChatId, userId]);
+    const storageKey = `file-download-attachment-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [userId, `attachment_race_${suffix}.txt`, Buffer.alloc(12, 31).toString('base64'),
+        Buffer.alloc(16, 32).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('private personal content').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const attachmentWriter = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await attachmentWriter.query('BEGIN');
+      await attachmentWriter.query('SELECT id FROM public.files WHERE id = $1 FOR KEY SHARE', [fileId]);
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT wait_event_type, query FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-acl-lock%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the attachment FK lock: ${JSON.stringify(observed)}`);
+      await attachmentWriter.query(
+        "INSERT INTO public.messages (chat_id, sender_id, body, file_id) VALUES ($1, $2, 'new attachment', $3)",
+        [aclChatId, userId, fileId]
+      );
+      await attachmentWriter.query('COMMIT');
+      const denied = await pending;
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      assert.equal(denied.json?.detail, 'Доступ запрещен');
+    } catch (error) {
+      await attachmentWriter.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      attachmentWriter.release();
     }
   });
 
