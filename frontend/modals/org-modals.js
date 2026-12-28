@@ -48,7 +48,8 @@ export async function openOrganizationsModal({
           card.style.gap = '6px';
           const info = document.createElement('div');
           info.style.minWidth = '0';
-          const title = document.createElement('b');
+          const title = document.createElement('div');
+          title.className = 'card-item-title';
           title.textContent = `${o.name} (${o.slug})`;
           const meta = document.createElement('div');
           meta.className = 'muted-text tabular-nums';
