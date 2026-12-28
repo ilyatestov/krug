@@ -12,7 +12,7 @@ KRUG — модульный монолит. Express 5 обслуживает RES
 | Доступ и безопасность | `src/auth*.ts`, `src/rbac.ts`, `src/validation.ts`, `src/oauth.ts` | Fail-closed сессии, CSRF, одноразовые realtime-тикеты, TOTP, rate limits, OAuth/OIDC и гранулярный RBAC |
 | Доменные функции | `src/chat.ts`, `src/messageRoutes.ts`, `src/tasks.ts`, `src/workspaces.ts`, `src/scheduledMessages.ts`, `src/wiki.ts`, `src/bots.ts`, `src/organizationPostgresRoutes.ts`, `src/organizations.ts` | Чаты, задачи, рабочие пространства, отложенные сообщения, Wiki, боты и организации; PostgreSQL API организаций включается при активном PostgreSQL, in-memory router остаётся для standalone режима |
 | Локальное хранение и бэкапы | `src/store*.ts`, `src/backup*.ts`, `src/storage.ts`, `src/cryptoKeys.ts` | Автономный режим на `node:sqlite` и JSON-снимках; шифрование AES-256-GCM, ротация ключей и восстановление |
-| PostgreSQL | `src/db/` | 30 таблиц, миграции `0001`–`0013`, репозитории доменов, блокировки/транзакции и восстановление резервной копии; организации, членство, связи с workspace и аудит хранятся в PostgreSQL |
+| PostgreSQL | `src/db/` | 30 таблиц, 16 версионированных миграций (`0001`–`0016`), репозитории доменов, блокировки/транзакции и восстановление резервной копии; организации, членство, связи с workspace и аудит хранятся в PostgreSQL |
 | Файлы | `src/files.ts`, `src/fileService.ts`, `src/backupStorage.ts` | Шифрование, неизменяемые ключи объектов, CAS при конкурентной ротации и атомарная запись снимков |
 | Наблюдаемость | `src/telemetry.ts`, `src/logging.ts`, `monitoring/` | OpenTelemetry, Prometheus, конфигурации мониторинга и дашборды |
 | Клиент | `frontend/` | ES2022-модули без bundler; PWA, офлайн-кэш, доступность, E2EE UI и модульные интерфейсы |
