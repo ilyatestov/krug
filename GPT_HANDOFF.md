@@ -18,7 +18,7 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #120 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/120) | Open, not merged. Latest head `39938d2d1c4190eaf2427abd190f7d64f17b5787`. PR #117 closed as superseded. | Obtain fresh exact-head CI including the new expiry-metadata race test; inspect all lock paths and merge only after 4/4 checks. |
+| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Latest head `2a34fdd188bacdd780f43fd8a49871e0ba447734`. PRs #117/#120 closed as superseded; this branch is based on current main. | Obtain fresh exact-head CI including the new expiry-metadata race test; inspect all lock paths and merge only after 4/4 checks. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
 | [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; no speculative deletions. | Verify schema/migration facts and doc references, then split cleanup into small PRs. |
@@ -32,7 +32,7 @@
 - Avatar writers serialize old and new avatar file IDs in ascending order.
 - Drizzle wraps errors thrown inside transactions; helper now unwraps `cause` to preserve intentional 400/403 ACL errors while real DB errors fail closed.
 - Expiry is evaluated after transactional authorization using returned metadata, not the preliminary existence read.
-- CI #495 tested earlier head `5858e955...`; it is not valid for the current PR #120 head. PR #120 was opened specifically to trigger fresh exact-head CI. Codex review could not run because its usage limit was reached; this is neither approval nor a code finding.
+- CI #495 tested earlier head `5858e955...`; it is not valid for the current PR #120 head. PR #121 was opened on current main to trigger fresh exact-head CI. Codex review could not run because its usage limit was reached; this is neither approval nor a code finding.
 
 ## 3. AI Studio review and promotion queue
 
