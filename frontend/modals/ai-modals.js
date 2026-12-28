@@ -210,7 +210,8 @@ export async function openAiToolsModal({
           for (const item of items) {
             const row = document.createElement('div');
             row.className = 'card-item';
-            const head = document.createElement('b');
+            const head = document.createElement('div');
+            head.className = 'card-item-title';
             const badge = item.kind === 'wiki' ? 'Wiki' : 'Чат';
             head.textContent = `[${badge}] ${item.title || `#${item.id}`} · ${(Number(item.score || 0) * 100).toFixed(0)}%`;
             const snip = document.createElement('div');
