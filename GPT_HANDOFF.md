@@ -18,10 +18,10 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Head `2a34fdd188bacdd780f43fd8a49871e0ba447734`. Exact-head run #518: verify/docker/e2e pass; postgres-integration fails in two download races (expected 403, got 503). | Remove avoidable global retention sweep from download GET path if confirmed; preserve 403 race assertions; rerun exact-head CI and inspect lock waits. |
+| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. New head `a9879266b5ae6c6323fb2733bed30ccccae70a76` removes only the global retention sweep from `GET /files/:file_id`; scheduler/cleanup remain. Exact-head CI is pending; prior #518 failed two download races (expected 403, got 503). | Remove avoidable global retention sweep from download GET path if confirmed; preserve 403 race assertions; rerun exact-head CI and inspect lock waits. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
-| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Corrects 30 tables, 16 migrations (`0001`–`0016`) and ownership transfer #95/#96. | Verify exact-head checks, review links/diff, merge when clean. |
+| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Corrects 30 tables, 16 migrations (`0001`–`0016`) and ownership transfer #95/#96. Exact-head run #525: verify/e2e/docker passed; postgres-integration was still running at last poll. | Verify exact-head checks, review links/diff, merge when clean. |
 | [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; first factual corrections are in PR #122. | After merge, continue one discrepancy/topic per small PR. |
 
 ### PR #121 — technical notes
@@ -38,10 +38,12 @@
 ## 3. AI Studio review and promotion queue
 
 Latest AI Studio commits:
-- `0095b54`: Stage 8/9 card-title and mobile polish.
-- `6d5d9ff`: documentation/audit cleanup; handoff reduced from 1043 lines / 166 KB to about 10 KB; obsolete screenshots, temporary script and completed task briefs removed in that workspace.
+- `0095b54`: Stage 8/9 card-title and mobile polish (selected changes merged through canonical PR #119).
+- `6d5d9ff` / `5338525`: workspace audit cleanup and removal of obsolete generated artifacts/task briefs.
+- `9f9f3d0`: handoff journal update.
+- `b6adec4`: Stage 14–15 RU/EN internationalization; adds `i18n.js` + two dictionaries (860 keys), language toggle, SW precache entries, and i18n tests. This is a large, not-yet-promoted feature; inspect and validate before any canonical PR.
 
-AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow checks. These are upstream-reported results, not canonical validation.
+AI Studio's latest handoff reports 243/243 tests (63 suites), 41/41 UX audit tests, 5/5 i18n tests, build/lint success and viewport checks. These are upstream-reported results, not canonical validation.
 
 **Promotion already prepared:** PR #119 selectively integrates Stage 8/9 improvements into canonical `krug`: reusable card-title classes, extraction of three static inline styles, mobile notification label, reaction sizing, chat-header spacing, symmetric auth footer and a canonical regression test. It intentionally does not replace whole files or copy the service worker.
 
@@ -62,15 +64,18 @@ AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow 
 - Inventory before deleting. Search imports, package scripts, workflows, Docker context, HTML references, Service Worker precache, Android resources, tests, docs links and GitHub references.
 - Never remove migrations, fixtures, security evidence, operational runbooks, licenses, lockfiles, OpenAPI contracts or artifacts referenced by active workflows without proof they are unused.
 - Prefer small PRs: (1) correct proven stale facts; (2) consolidate duplicate docs/handoffs; (3) remove individually verified unused files. Preserve history and run link/reference checks.
-- Known discrepancies to resolve from source of truth: PostgreSQL table count (README says 22; other docs say 27); migration range (some docs stop at 0013 while current docs/roadmap mention 0016); stale architecture claim about organization ownership transfer. Verify schema/migrations/PRs before changing counts or status.
+- The documentation fact discrepancies (30 PostgreSQL tables, 16 migrations `0001`–`0016`, ownership transfer #95/#96) are addressed in PR #122; verify and merge that PR before marking the audit complete.
 - AI Studio's latest handoff says `krug-android-audit-bundle.zip` and `krug-android-audit.patch` were deleted from its workspace and can be restored from Git history. This conflicts with its earlier report that they were retained pending confirmation. Their promotion into canonical `krug` has not been verified. Do not claim Android patch integration; ask the user before treating those artifacts as disposable.
 - Root `1.png` and `2.png` have been removed from canonical `krug` at the user's request (commits `fc37c1a`, `5bd3f43`).
 - Completed historical task briefs `tasks/task_22`–`task_29` were removed after confirming every checklist was complete, no repository references remained, and `tasks/REPORT.md` preserves the implementation summary. Git history retains the originals.
 
-## 6. Next execution order
+## 6. Review findings / next execution order
 
-1. Resolve PR #121 PostgreSQL integration failures; keep denial assertions intact, obtain exact-head CI 4/4, manually review the complete diff, then merge if safe.
-2. Complete Issue #113 acceptance criteria, including the authorization/metadata snapshot and stream boundary; close only with evidence.
-3. Review AI Studio Stages 4–7 by focused diff against canonical `frontend/**`; transfer only selected improvements in isolated PRs. Do not write to AI Studio repo.
+- AI Studio RU/EN i18n review: `frontend/i18n.js` stores original text/attributes in WeakMaps. When the app later updates an already-translated text node or `placeholder`/`title`/`aria-label`, the MutationObserver currently reuses the stale stored original and can overwrite the new runtime value. Existing tests cover RU→EN→RU but not dynamic updates to the same node/attribute. Before promotion, add regression tests for dynamic text + attribute changes while EN is active and design a safe source-value refresh strategy. Also test actual DOM/MutationObserver behavior in browser E2E; current fake-DOM tests do not exercise observer lifecycle.
+- AI Studio commit `b6adec4` is user-pushed in its workspace repository; AI Studio uses commits/pushes rather than PRs. Review its pushed commit history and `AI_STUDIO_HANDOFF.md` read-only; do not expect open PRs there and never write to that repo.
+
+1. Resolve PR #121 PostgreSQL integration failures on head `a9879266...`; keep denial assertions intact, obtain exact-head CI 4/4, manually review the complete diff, then merge if safe.
+2. Complete Issue #113 acceptance criteria, including authorization/metadata snapshot and stream boundary; close only with evidence.
+3. Review AI Studio stages 4–7 and the new i18n feature by focused diff against canonical `frontend/**`; transfer only selected improvements in isolated PRs. Do not write to AI Studio repo.
 4. Verify exact-head CI and merge documentation PR #122 when clean; its facts are grounded in `src/db/schema.ts` and `src/db/migrate.ts`.
 5. Resume broader ACL/IDOR and cross-organization tenant-isolation audit after active file work is closed.
