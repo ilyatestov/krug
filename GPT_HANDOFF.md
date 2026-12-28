@@ -18,10 +18,10 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. New head `a9879266b5ae6c6323fb2733bed30ccccae70a76` removes only the global retention sweep from `GET /files/:file_id`; scheduler/cleanup remain. Exact-head CI is pending; prior #518 failed two download races (expected 403, got 503). | Remove avoidable global retention sweep from download GET path if confirmed; preserve 403 race assertions; rerun exact-head CI and inspect lock waits. |
+| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. New head `a9879266b5ae6c6323fb2733bed30ccccae70a76` removes only the global retention sweep from `GET /files/:file_id`; scheduler/cleanup remain. Exact-head CI on `a9879266...` failed PostgreSQL integration again: two download races still return 503 instead of 403. Removing the GET retention sweep was insufficient; logs still show timeouts in `isFileReferenced`, the transactional UNION reference snapshot, file metadata reads and background expired-file DELETEs. PR comment requests `pg_stat_activity`/`pg_blocking_pids` evidence and orphan-cleanup/retention lock-path review. | Remove avoidable global retention sweep from download GET path if confirmed; preserve 403 race assertions; rerun exact-head CI and inspect lock waits. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
-| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Corrects 30 tables, 16 migrations (`0001`–`0016`) and ownership transfer #95/#96. Exact-head run #525: verify/e2e/docker passed; postgres-integration was still running at last poll. | Verify exact-head checks, review links/diff, merge when clean. |
+| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Corrects 30 tables, 16 migrations (`0001`–`0016`) and ownership transfer #95/#96. Exact-head run `52333954790` on `677e7dd...`: all four jobs passed. Final review found an outdated exact handoff-size claim in `docs/DOCUMENTATION_AUDIT.md`; requested correction and removal of duplicated audit items before merge. | Verify exact-head checks, review links/diff, merge when clean. |
 | [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; first factual corrections are in PR #122. | After merge, continue one discrepancy/topic per small PR. |
 
 ### PR #121 — technical notes
@@ -38,10 +38,10 @@
 ## 3. AI Studio review and promotion queue
 
 Latest AI Studio commits:
+- `b6adec4`: Stage 14–15 RU/EN i18n plus Stages 10–13 frontend reliability/auth UX; inspect/read-only. `frontend/i18n.js` WeakMap originals are not refreshed when application code changes an already-translated text node or translatable attribute while EN is active; current i18n tests cover RU→EN→RU but not this mutation case. Require text + attribute mutation regressions and browser MutationObserver E2E before promotion.
 - `0095b54`: Stage 8/9 card-title and mobile polish (selected changes merged through canonical PR #119).
 - `6d5d9ff` / `5338525`: workspace audit cleanup and removal of obsolete generated artifacts/task briefs.
 - `9f9f3d0`: handoff journal update.
-- `b6adec4`: Stage 14–15 RU/EN internationalization; adds `i18n.js` + two dictionaries (860 keys), language toggle, SW precache entries, and i18n tests. This is a large, not-yet-promoted feature; inspect and validate before any canonical PR.
 
 AI Studio's latest handoff reports 243/243 tests (63 suites), 41/41 UX audit tests, 5/5 i18n tests, build/lint success and viewport checks. These are upstream-reported results, not canonical validation.
 
