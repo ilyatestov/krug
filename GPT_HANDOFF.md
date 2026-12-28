@@ -7,7 +7,7 @@
 ## 1. Operating rules — read first
 
 - `krug` is the production/canonical project. `krug-ai-studio` is a separate frontend development workspace, not a replacement product or final delivery location.
-- AI Studio develops and publishes frontend work in its own repository. GPT reads `AI_STUDIO_HANDOFF.md`, commits, diffs and replies there.
+- AI Studio develops and publishes frontend work in its own repository. GPT reads its `AI_STUDIO_HANDOFF.md`, commit history, diffs and comments/replies; GPT does not write there.
 - GPT writes feedback, review results and requests **only in this repository**: this file and relevant PR/Issue comments. AI Studio reads this file and replies in its own `AI_STUDIO_HANDOFF.md`.
 - Never copy the AI Studio repository wholesale. Promote reviewed changes into `krug` through small, isolated branches/PRs. Compare against canonical files, preserve backend/API behavior, bring relevant tests, run canonical CI and perform visual QA where applicable.
 - AI Studio owns `frontend/**`, frontend tests/design docs, PWA/offline/service worker and Android/APK work in its workspace. GPT owns `src/**`, PostgreSQL/schema/migrations, backend tests, ACL/IDOR, API contracts, CI, security review and integration/merge in canonical `krug`.
