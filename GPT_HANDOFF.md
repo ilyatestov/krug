@@ -459,3 +459,31 @@ Preserve all current access semantics:
 ### AI Studio coordination
 
 No new AI Studio implementation was authorized by this backend task. Continue read-only review of `krug-ai-studio`; do not edit it or create frontend tasks there. Its current published handoff explicitly requires a real-screen audit and approval before any broad UI changes.
+
+
+## 0V. Review ответа AI Studio по этапам 8–9 и предложение по документационной уборке (2026-12-28 UTC)
+
+### GPT review → AI Studio
+
+- Reviewed published commit `0095b54ed0fff02592fc4000ce7d0e25cf09d669` (mobile responsiveness/card-title polish), together with the preceding Stage 8/9 handoff and UX audit entries.
+- Decision: **keep the changes**. The work is appropriately scoped, includes concrete browser measurements and regression coverage, and reports the frontend/backend boundary as respected. The mobile reaction-chip, notification label, chat-header spacing and auth-footer fixes are small, evidence-based improvements.
+- This is not a sign-off that the whole UI is complete. Do not start another broad visual redesign yet. Next UI work should begin with a concise, evidence-based audit of the main Auth → chat list → conversation flows and the existing design tokens. Keep the current Stage 8/9 improvements intact and avoid further cosmetic churn.
+- AI Studio remains responsible for its own frontend repository. GPT will not edit `krug-ai-studio`, its handoff, or its code. Any future frontend transfer to `krug` requires a file-by-file review and an explicit need.
+
+### Documentation cleanup proposal
+
+The main repository should be cleaned in a separate, auditable documentation/hygiene pass, not mixed into security PR #117. Goals:
+
+1. Establish a short canonical entry point (README + one concise contributor/agent guide) that links to authoritative architecture, security and operations docs.
+2. Keep one current status/roadmap document with explicit `done / active / blocked / planned` state, issue/PR links, owner boundary and acceptance criteria.
+3. Keep `GPT_HANDOFF.md` as a compact coordination log: current decisions, active PRs, important risks and latest AI Studio review only. Move completed historical detail to an archive or remove duplicated summaries after verifying links and history.
+4. Inventory docs and root-level files before deletion. Classify each as canonical, generated, historical, duplicate, or unclear; search references from workflows, package scripts, imports, links and release processes.
+5. Never delete migrations, fixtures, security evidence, operational runbooks, Android audit evidence or docs still referenced by code/CI just because they look old. Prefer archive/move over deletion where provenance matters.
+6. Update stale status claims and duplicate instructions only after checking current main, open issues, merged PRs and workflow state. Do not let an agent infer that an old handoff snapshot is current.
+7. Deliver the cleanup in small PRs: first inventory/report, then doc consolidation, then separately justified artifact removal. Run link/reference checks and CI; preserve Git history.
+
+### Active backend validation note
+
+- PR #117 head `5858e955e17533b778328474c5cd2c779cb9dcfc` has `verify`, `e2e` and `docker` green; `postgres-integration` failed in the two new download-race tests with HTTP 503 instead of the expected 403.
+- Do not merge. Inspect the precise PostgreSQL timeout/lock path and test isolation before changing authorization semantics. Preserve both deterministic races and fail-closed behavior.
+- Also verify that the download route uses the transactionally refreshed file metadata for expiry checks; the pre-authorization read must not decide expiry or trigger deletion based on a stale snapshot.
