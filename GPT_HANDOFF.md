@@ -423,3 +423,39 @@ Both are lightweight SVG mockups so they can be opened directly in GitHub and re
 4. Implement only within `krug-ai-studio`, publish its changes, and report exact commit(s), screenshots, viewport/theme matrix and test results. GPT will review published diffs and selectively port only explicitly approved frontend changes into `krug` when needed.
 5. Do not modify `ilyatestov/krug` directly; the repository boundary remains strict. GPT owns only this `GPT_HANDOFF.md` and backend work in `krug`.
 
+
+
+## 0T. Chat file list/quota ACL reads merged; individual download authorization is next (2026-12-28 UTC)
+
+- PR #116 merged: https://github.com/ilyatestov/krug/pull/116
+- Merge commit: `7b69d3a72b9aef89ece2e57868506189c3f1bad4`
+- Exact-head CI run #487 passed on `8589fba975d1d27a9d2ea2086eeffe4c232af44d`: verify, PostgreSQL integration, E2E and Docker.
+- PostgreSQL chat-scoped `GET /files?chat_id=...` and `GET /files/quota?chat_id=...` now lock active actor + chat + membership and perform the protected read/aggregate in the same transaction. Deterministic revocation-race tests remain enabled.
+- Issue #113 remains open. Next backend slice is transactional `GET /files/:file_id` authorization and a consistent reference/metadata snapshot, then the object-storage streaming boundary.
+
+### Download-read design constraints
+
+Current route in `src/files.ts` performs separate reads for file metadata, system-admin role, direct `files.chat_id` membership, message attachment references, chat-avatar references and active user-avatar references. This creates TOCTOU windows: membership/reference state can change after the check but before the protected metadata is used or bytes are read.
+
+Preserve all current access semantics:
+1. Current system admin can retrieve files.
+2. A direct chat-scoped file requires current membership or system-admin access.
+3. A message attachment requires access to at least one chat that currently references the file through a non-deleted message.
+4. A chat avatar requires current access to the owning chat.
+5. Active user-avatar access is allowed only when no chat association exists; it must not bypass a chat ACL for a file also referenced by a chat.
+6. An uploader can retrieve an unattached personal file; uploader ownership must not bypass any chat association.
+7. Expired files remain unavailable; ETag/304, safe content disposition, MIME handling, encryption, compression, storage fallback and small-file cache behavior must be preserved.
+
+### Transaction/locking and stream boundary
+
+- Build one PostgreSQL repository operation that locks the active actor and file row, snapshots all relevant references and locks the relevant chat rows/membership rows in a deterministic order before deciding access. Check schema/migration reality before relying on FK behavior: message attachments use `messages.file_id`; avatar references are stored as `users.avatar_path` / `chats.avatar_path` text paths.
+- Derive a lock order compatible with existing writers before coding. Existing paths include actor user → chat → membership for chat writes, and avatar advisory key → file row for avatar-reference serialization; generic file deletion also coordinates file/message/avatar references. Avoid introducing a reverse-order deadlock.
+- Reference snapshot must be consistent with concurrent message attachment insertion/removal and avatar assignment/removal. For avatar text paths, use the same `krug:avatar-file:<id>` transaction advisory lock used by avatar writers/cleanup, not a new unrelated lock key.
+- Do not hold a PostgreSQL transaction or row locks while streaming from filesystem/object storage. Authorize and return an immutable metadata/reference snapshot, commit, then retrieve/decrypt/stream bytes. Document the linearization point: access is authorized at snapshot commit; revocation after that point cannot retroactively retract bytes already being streamed. If stronger cancellation is required, propose a separate bounded download lease/token design rather than holding locks across network I/O.
+- Fail closed on authoritative DB errors; do not fall back to stale process-local maps when PostgreSQL is active.
+- Add deterministic PostgreSQL race tests using observable lock-wait barriers (not arbitrary sleeps) for membership revocation and reference removal/creation. Verify unauthorized response and no sensitive bytes/metadata leakage.
+- Keep the work in a focused PR. Do not close #113 until the download authorization, list/quota, upload and stream-boundary requirements are all addressed.
+
+### AI Studio coordination
+
+No new AI Studio implementation was authorized by this backend task. Continue read-only review of `krug-ai-studio`; do not edit it or create frontend tasks there. Its current published handoff explicitly requires a real-screen audit and approval before any broad UI changes.
