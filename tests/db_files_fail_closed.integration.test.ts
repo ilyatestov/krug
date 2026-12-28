@@ -684,6 +684,63 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     }
   });
 
+  it('checks expiry from the transactionally refreshed file metadata snapshot', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const storageKey = `file-download-expiry-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, expires_at, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7,
+               NOW() + INTERVAL '1 day', NOW())
+       RETURNING id`,
+      [userId, `expiry_race_${suffix}.txt`, Buffer.alloc(12, 41).toString('base64'),
+        Buffer.alloc(16, 42).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('expired before authorization snapshot').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const expiryWriter = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await expiryWriter.query('BEGIN');
+      await expiryWriter.query('SELECT id FROM public.files WHERE id = $1 FOR UPDATE', [fileId]);
+      await expiryWriter.query(
+        "UPDATE public.files SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+        [fileId]
+      );
+      // The preliminary non-locking lookup sees the old, future expiry.
+      // Transactional authorization must wait and then return the new value.
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT wait_event_type, query FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-acl-lock%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the expiry metadata lock: ${JSON.stringify(observed)}`);
+      await expiryWriter.query('COMMIT');
+      const expired = await pending;
+      assert.equal(expired.status, 404, JSON.stringify(expired.json));
+    } catch (error) {
+      await expiryWriter.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      expiryWriter.release();
+    }
+  });
+
   it('does not let an uploader bypass membership when an attachment is committed during download authorization', async () => {
     assert.ok(aclChatId);
     const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
