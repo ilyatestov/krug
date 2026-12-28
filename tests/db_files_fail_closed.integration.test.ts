@@ -650,9 +650,11 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     try {
       await revoker.query('BEGIN');
       await revoker.query(
-        'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
+        'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
         [aclChatId, userId]
       );
+      // The uncommitted DELETE holds the row lock. The download's FOR SHARE
+      // must wait; committing now makes the revocation visible atomically.
       pending = request(`/files/${fileId}`, token);
       const deadline = Date.now() + 5000;
       let observed: Array<{ wait_event_type: string | null; query: string }> = [];
@@ -669,10 +671,6 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
       }
       assert.ok(observed.length > 0,
         `download did not wait for the membership lock: ${JSON.stringify(observed)}`);
-      await revoker.query(
-        'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
-        [aclChatId, userId]
-      );
       await revoker.query('COMMIT');
       const denied = await pending;
       assert.equal(denied.status, 403, JSON.stringify(denied.json));
