@@ -623,4 +623,67 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`, token);
   });
 
+  it('linearizes file downloads with membership and rejects a concurrent revocation before exposing bytes', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+      [aclChatId, userId]
+    );
+    const storageKey = `file-download-membership-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, chat_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, $3, 'text/plain', 1, 1, false, true, 'v1', $4, $5, $6, 'clean', $7, $8, NOW())
+       RETURNING id`,
+      [userId, aclChatId, `download_race_${suffix}.txt`, Buffer.alloc(12, 21).toString('base64'),
+        Buffer.alloc(16, 22).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('must not be exposed').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const revoker = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await revoker.query('BEGIN');
+      await revoker.query(
+        'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
+        [aclChatId, userId]
+      );
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT wait_event_type, query FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-membership-acl-lock%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the membership lock: ${JSON.stringify(observed)}`);
+      await revoker.query(
+        'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+        [aclChatId, userId]
+      );
+      await revoker.query('COMMIT');
+      const denied = await pending;
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      assert.notEqual(JSON.stringify(denied.json), JSON.stringify({ raw: 'must not be exposed' }));
+    } catch (error) {
+      await revoker.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      revoker.release();
+    }
+  });
+
 });
