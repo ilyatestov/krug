@@ -205,7 +205,14 @@ export async function authorizeFileDownloadFromDb(
       throw new DatabasePersistenceError('Доступ запрещен', 403);
     });
   } catch (error) {
-    if (error instanceof DatabasePersistenceError) throw error;
+    // Drizzle may wrap an exception thrown inside the transaction callback.
+    // Preserve deliberate 400/403 ACL outcomes instead of converting them to
+    // a generic 503; only genuine database/transaction failures fail closed.
+    let cause: unknown = error;
+    while (cause && typeof cause === 'object') {
+      if (cause instanceof DatabasePersistenceError) throw cause;
+      cause = 'cause' in cause ? (cause as { cause?: unknown }).cause : undefined;
+    }
     throw fileAclFailure(error);
   }
 }
