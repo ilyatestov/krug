@@ -98,6 +98,78 @@ export async function getFileStorageUsageFromDb(opts: { userId?: number; chatId?
   }
 }
 
+async function withLiveChatFileReadAccess<T>(
+  chatId: number,
+  userId: number,
+  read: (tx: typeof pgDb) => Promise<T>
+): Promise<T | null> {
+  if (!useAuthoritativePostgresReads()) return null;
+  try {
+    return await pgDb.transaction(async (tx) => {
+      const actorChatResult = await tx.execute(sql`
+        SELECT u.is_active, u.role AS user_role
+        FROM public.users u
+        INNER JOIN public.chats c ON c.id = ${chatId}
+        WHERE u.id = ${userId}
+        FOR SHARE OF u, c
+      `);
+      const actorChat = actorChatResult.rows?.[0] as
+        | { is_active: number | boolean; user_role: string }
+        | undefined;
+      if (!actorChat || Number(actorChat.is_active) !== 1) {
+        throw new DatabasePersistenceError('Пользователь неактивен или чат не найден', 403);
+      }
+
+      const memberResult = await tx.execute(sql`
+        SELECT user_id
+        FROM public.chat_members
+        WHERE chat_id = ${chatId} AND user_id = ${userId}
+        /* chat-file-read-acl-lock */
+        FOR SHARE
+      `);
+      const isSystemAdmin = actorChat.user_role === 'admin';
+      if (!isSystemAdmin && (memberResult.rows?.length ?? 0) === 0) {
+        throw new DatabasePersistenceError('Доступ к чату отозван', 403);
+      }
+      return await read(tx as unknown as typeof pgDb);
+    });
+  } catch (error) {
+    if (error instanceof DatabasePersistenceError) throw error;
+    throw fileAclFailure(error);
+  }
+}
+
+export async function listChatFilesWithAccessFromDb(
+  chatId: number,
+  userId: number,
+  limit: number
+): Promise<FileRecord[] | null> {
+  return withLiveChatFileReadAccess(chatId, userId, async (tx) => {
+    const rows = await tx.select().from(files)
+      .where(and(
+        eq(files.chatId, chatId),
+        or(isNull(files.expiresAt), gt(files.expiresAt, new Date()))
+      ))
+      .orderBy(desc(files.id))
+      .limit(Math.min(200, Math.max(1, limit)));
+    return rows.map(mapDbFileRow);
+  });
+}
+
+export async function getChatFileStorageUsageWithAccessFromDb(
+  chatId: number,
+  userId: number
+): Promise<number | null> {
+  return withLiveChatFileReadAccess(chatId, userId, async (tx) => {
+    const rows = await tx.select({ size: files.size }).from(files)
+      .where(and(
+        eq(files.chatId, chatId),
+        or(isNull(files.expiresAt), gt(files.expiresAt, new Date()))
+      ));
+    return rows.reduce((total, row) => total + row.size, 0);
+  });
+}
+
 export function areAuthoritativePostgresReadsEnabled(): boolean {
   return isDbPersistenceActive() && !getCustomDbBackendForTests();
 }

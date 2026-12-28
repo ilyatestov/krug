@@ -36,6 +36,53 @@ async function request(path: string, token: string): Promise<{ status: number; j
   return { status: response.status, json };
 }
 
+async function assertChatFileReadDeniedAfterRevocation(path: string, token: string): Promise<void> {
+  assert.ok(aclChatId !== null, 'the chat ACL fixture must exist');
+  await pool.query(
+    "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+    [aclChatId, userId]
+  );
+
+  const revoker = await pool.connect();
+  let pending: Promise<{ status: number; json: any }> | null = null;
+  try {
+    await revoker.query('BEGIN');
+    await revoker.query(
+      'SELECT id FROM public.chat_members WHERE chat_id = $1 AND user_id = $2 FOR UPDATE',
+      [aclChatId, userId]
+    );
+    pending = request(path, token);
+    const deadline = Date.now() + 5000;
+    let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+    while (Date.now() < deadline) {
+      const activity = await pool.query(
+        `SELECT wait_event_type, query FROM pg_stat_activity
+         WHERE datname = current_database()
+           AND query LIKE '%chat-file-read-acl-lock%'
+           AND wait_event_type = 'Lock'`
+      );
+      observed = activity.rows;
+      if (observed.length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(observed.length > 0, `chat file read did not wait for the membership lock: ${JSON.stringify(observed)}`);
+    await revoker.query(
+      'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+      [aclChatId, userId]
+    );
+    await revoker.query('COMMIT');
+    const denied = await pending;
+    assert.equal(denied.status, 403, JSON.stringify(denied.json));
+  } catch (error) {
+    await revoker.query('ROLLBACK').catch(() => {});
+    if (pending) await pending.catch(() => {});
+    throw error;
+  } finally {
+    revoker.release();
+  }
+}
+
+
 describe('PostgreSQL file routes fail closed on database read failures', { skip: !enabled }, () => {
   let token = '';
 
@@ -562,5 +609,18 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     assert.equal(download.status, 503, JSON.stringify(download.json));
     assert.equal(listing.status, 503, JSON.stringify(listing.json));
     assert.equal(quota.status, 503, JSON.stringify(quota.json));
+
+    // Do not leak the deliberate table lock into subsequent race tests.
+    await lockClient.query('ROLLBACK');
+    lockClient.release();
+    lockClient = null;
   });
+  it('linearizes chat file listing with current membership and rejects a concurrent revocation', async () => {
+    await assertChatFileReadDeniedAfterRevocation(`/files?chat_id=${aclChatId}&limit=10`, token);
+  });
+
+  it('linearizes chat storage quota reads with current membership and rejects a concurrent revocation', async () => {
+    await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`, token);
+  });
+
 });
