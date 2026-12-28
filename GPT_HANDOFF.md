@@ -459,3 +459,19 @@ Preserve all current access semantics:
 ### AI Studio coordination
 
 No new AI Studio implementation was authorized by this backend task. Continue read-only review of `krug-ai-studio`; do not edit it or create frontend tasks there. Its current published handoff explicitly requires a real-screen audit and approval before any broad UI changes.
+
+## 0U. Transactional individual file-download ACL implemented; PR #117 awaiting final-head CI (2026-12-28 UTC)
+
+- PR: https://github.com/ilyatestov/krug/pull/117
+- Branch: `security/transactional-file-download-acl`
+- Current branch head at handoff update: `a6bb2d35f83f692c998f30be1feef5780df78dfc`
+- PR #117 replaces PostgreSQL's separate download ACL/reference reads with `authorizeFileDownloadFromDb(fileId, userId)`.
+- The operation locks the active actor row, the existing `krug:avatar-file:<id>` transaction advisory key, the file row `FOR UPDATE`, and all matching current membership rows in sorted chat-id order. It snapshots file metadata and all direct-chat, non-deleted message, and chat-avatar associations in one transaction.
+- Existing access semantics are preserved: active system admin; membership in at least one associated chat; active user-avatar access only when no chat association exists; uploader access only for an unattached personal file.
+- The file row lock conflicts with the `messages.file_id` FK `KEY SHARE` lock. A message attachment already in flight commits before the reader proceeds and is included in the association snapshot; a later attachment waits until the snapshot transaction commits.
+- Avatar writer locking was expanded to serialize both old and new avatar file IDs, in ascending order, so removals and moves are synchronized as well as additions. This uses the existing advisory key and does not add schema/API changes.
+- The transaction commits before object storage reads, decryption, caching or HTTP streaming. ETag/304, content disposition, MIME safety, encryption, compression, storage fallback and small-file cache remain in the existing route.
+- Added deterministic PostgreSQL race tests for membership revocation during download and a message attachment committed while download waits on the file FK lock.
+- Initial CI run #490 on the first PR head failed at TypeScript build because the new repository helper was exported but omitted from the repository module's import list. Fixed in commit `a6bb2d35f83f692c998f30be1feef5780df78dfc`. Do not treat run #490's first-head failure as validation of the corrected head; trigger/check CI again against the exact latest PR head.
+- Issue #113 was prematurely closed by prior activity; it has been reopened and commented with completed #115/#116 slices and pending #117 validation. Keep it open until the corrected download PR is merged and all exact-head checks pass.
+- Codex review bot could not complete its PR review because the configured usage limit was reached; do not treat that as a code finding or approval. GPT must continue manual diff review and use CI results.
