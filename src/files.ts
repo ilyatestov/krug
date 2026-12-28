@@ -353,13 +353,11 @@ filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Respons
 });
 
 filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    await pruneExpiredFilesIfDueAsync();
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось очистить истекшие файлы' });
-    return;
-  }
+  // Retention cleanup runs in the background maintenance pass. Do not run a
+  // global expired-file DELETE before download authorization: it can contend
+  // with unrelated file/reference locks and turn an otherwise valid ACL
+  // decision into a 503. Expiry is checked from the transactional file
+  // metadata snapshot below.
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
   let file: FileRecord | null;
