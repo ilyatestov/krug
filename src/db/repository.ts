@@ -65,6 +65,7 @@ import {
 
 export {
   areAuthoritativePostgresReadsEnabled,
+  authorizeFileDownloadFromDb,
   DatabasePersistenceError,
   DuplicateUsernameError,
   buildUserUpsertConflictSet,
