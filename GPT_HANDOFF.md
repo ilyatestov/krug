@@ -21,7 +21,8 @@
 | [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Head `2a34fdd188bacdd780f43fd8a49871e0ba447734`. Exact-head run #518: verify/docker/e2e pass; postgres-integration fails in two download races (expected 403, got 503). | Remove avoidable global retention sweep from download GET path if confirmed; preserve 403 race assertions; rerun exact-head CI and inspect lock waits. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
-| [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; no speculative deletions. | Verify schema/migration facts and doc references, then split cleanup into small PRs. |
+| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Corrects 30 tables, 16 migrations (`0001`–`0016`) and ownership transfer #95/#96. | Verify exact-head checks, review links/diff, merge when clean. |
+| [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; first factual corrections are in PR #122. | After merge, continue one discrepancy/topic per small PR. |
 
 ### PR #121 — technical notes
 
@@ -44,7 +45,7 @@ AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow 
 
 **Promotion already prepared:** PR #119 selectively integrates Stage 8/9 improvements into canonical `krug`: reusable card-title classes, extraction of three static inline styles, mobile notification label, reaction sizing, chat-header spacing, symmetric auth footer and a canonical regression test. It intentionally does not replace whole files or copy the service worker.
 
-**Remaining promotion work:** review Stages 4–7 individually. Prioritize user-visible/accessibility fixes and error-state handling only when they still apply to canonical code. Check dependencies on API/backend changes and preserve canonical features. Do not blindly transfer the workspace switcher, Kanban, Wiki behavior, Android or offline changes without a separate functional/security review.
+**Remaining promotion work:** review Stages 4–7 individually. Initial comparison against canonical `main` confirms that `frontend/index.html`, `auth-ui.js`, `chat-header.js`, `modals/search-help.js`, `styles.css` and E2E tests differ from AI Studio. Stage 4 contains a substantial dark-default/auth-footer/help redesign; Stage 5 adds teal tokens and mobile layout; Stage 6 adds `color-scheme` and static-style extraction; Stage 7 includes `sw.js` v55 plus Admin/E2EE/Calls/Quick Jump changes. These are not yet approved for wholesale promotion. Review per-file diffs and tests, preserve canonical features and API contracts, and split into focused PRs. Do not blindly transfer workspace switcher, Kanban, Wiki behavior, Android or offline changes without separate functional/security review.
 
 ## 4. Completed security slices
 
@@ -71,5 +72,5 @@ AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow 
 1. Resolve PR #121 PostgreSQL integration failures; keep denial assertions intact, obtain exact-head CI 4/4, manually review the complete diff, then merge if safe.
 2. Complete Issue #113 acceptance criteria, including the authorization/metadata snapshot and stream boundary; close only with evidence.
 3. Review AI Studio Stages 4–7 by focused diff against canonical `frontend/**`; transfer only selected improvements in isolated PRs. Do not write to AI Studio repo.
-4. Correct verified documentation facts in small PRs. `src/db/schema.ts` currently declares 30 `pgTable` objects; verify migration count from the actual journal before editing docs.
+4. Verify exact-head CI and merge documentation PR #122 when clean; its facts are grounded in `src/db/schema.ts` and `src/db/migrate.ts`.
 5. Resume broader ACL/IDOR and cross-organization tenant-isolation audit after active file work is closed.
