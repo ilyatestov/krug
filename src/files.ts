@@ -375,20 +375,6 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
-  if (file.expires_at !== null && file.expires_at <= Date.now()) {
-    let deletedStorageRef: { storageKey: string | null; checksum: string } | null = null;
-    try {
-      deletedStorageRef = await deleteFileAsync(fileId);
-    } catch (error) {
-      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-        .json({ detail: 'Не удалось удалить истекший файл' });
-      return;
-    }
-    removeFileRecord(fileId, file, true, deletedStorageRef ?? undefined);
-    res.status(404).json({ detail: 'Файл не найден' });
-    return;
-  }
-
   let allowed = false;
   try {
     // PostgreSQL authorization and file metadata are captured under one
@@ -452,6 +438,22 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     res.status(403).json({ detail: 'Доступ запрещен' });
     return;
   }
+  // Evaluate expiry against the metadata returned by the transactional
+  // authorization snapshot, not the earlier existence lookup.
+  if (file.expires_at !== null && file.expires_at <= Date.now()) {
+    let deletedStorageRef: { storageKey: string | null; checksum: string } | null = null;
+    try {
+      deletedStorageRef = await deleteFileAsync(fileId);
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось удалить истекший файл' });
+      return;
+    }
+    removeFileRecord(fileId, file, true, deletedStorageRef ?? undefined);
+    res.status(404).json({ detail: 'Файл не найден' });
+    return;
+  }
+
   const etag = `"${file.checksum}"`;
   res.setHeader('ETag', etag);
   res.setHeader('Cache-Control', 'private, no-store, max-age=0');
