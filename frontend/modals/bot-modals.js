@@ -124,7 +124,8 @@ export async function openBotsCatalogModal({
         head.style.justifyContent = 'space-between';
         head.style.flexWrap = 'wrap';
         head.style.gap = '6px';
-        const name = document.createElement('b');
+        const name = document.createElement('div');
+        name.className = 'card-item-title';
         name.textContent = `${b.name} (@${b.slug})${b.is_active ? '' : ' [выкл]'}`;
         head.appendChild(name);
 
