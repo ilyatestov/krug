@@ -182,6 +182,7 @@ export async function authorizeFileDownloadFromDb(
           WHERE chat_id IN (${sql.join(associatedChatIds.map((chatId) => sql`${chatId}`), sql`, `)})
             AND user_id = ${userId}
           ORDER BY chat_id
+          /* file-download-membership-acl-lock */
           FOR SHARE
         `);
         if ((membershipResult.rows?.length ?? 0) > 0) return file;
