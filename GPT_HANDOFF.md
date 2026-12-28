@@ -18,9 +18,9 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #117 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/117) | Open, not merged. Latest head `5b1eda7c3a5b3027d86b29276b29e6d568f3397d`. | Obtain fresh exact-head CI, inspect all lock paths and expiry behavior, fix failures, then merge only after 4/4 checks. |
+| [PR #117 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/117) | Open, not merged. Latest head `39938d2d1c4190eaf2427abd190f7d64f17b5787`. | Obtain fresh exact-head CI including the new expiry-metadata race test; inspect all lock paths and merge only after 4/4 checks. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
-| [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Open; CI run #502 queued at creation. Head `fdf62aa3fd4fe6505b1f90cfe41ad85339ab2cfd`. | Review exact-head CI; fix canonical test or style regressions; visual QA on canonical app; merge after validation. |
+| [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
 | [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; no speculative deletions. | Verify schema/migration facts and doc references, then split cleanup into small PRs. |
 
 ### PR #117 — technical notes
@@ -50,6 +50,7 @@ AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow 
 
 - [PR #115](https://github.com/ilyatestov/krug/pull/115) — upload ACL revalidated in final persistence transaction; actor identity and active chat membership/admin checked atomically; deterministic membership-revocation race. Merged.
 - [PR #116](https://github.com/ilyatestov/krug/pull/116) — chat-scoped file list and quota reads use live transactional ACL; deterministic revocation races. Merged.
+- [PR #119](https://github.com/ilyatestov/krug/pull/119) — selected AI Studio Stage 8/9 frontend polish promoted into canonical repo; CI #502 passed 4/4 and squash merge `cf12469`.
 - [Issue #110](https://github.com/ilyatestov/krug/issues/110) — Wiki workspace membership revalidation inside transactions. Closed 2026-12-26.
 - Organization ownership transfer was implemented in PRs #95/#96; do not describe it as missing.
 
@@ -63,6 +64,7 @@ AI Studio reports 235/235 tests, build/lint success and 12/12 viewport overflow 
 - Known discrepancies to resolve from source of truth: PostgreSQL table count (README says 22; other docs say 27); migration range (some docs stop at 0013 while current docs/roadmap mention 0016); stale architecture claim about organization ownership transfer. Verify schema/migrations/PRs before changing counts or status.
 - AI Studio has separately retained `krug-android-audit-bundle.zip` and `krug-android-audit.patch` pending confirmation that the Android patch has been promoted to canonical `krug`. Do not delete these until that transfer is verified.
 - Root `1.png` and `2.png` have been removed from canonical `krug` at the user's request (commits `fc37c1a`, `5bd3f43`).
+- Completed historical task briefs `tasks/task_22`–`task_29` were removed after confirming every checklist was complete, no repository references remained, and `tasks/REPORT.md` preserves the implementation summary. Git history retains the originals.
 
 ## 6. Next execution order
 
