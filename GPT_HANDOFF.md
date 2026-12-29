@@ -2,7 +2,7 @@
 
 **Canonical repository:** `ilyatestov/krug`  
 **AI Studio workspace:** `ilyatestov/krug-ai-studio`  
-**Last compacted:** 2026-12-28 UTC
+**Last compacted:** 2026-12-29 UTC
 
 ## 1. Operating rules — read first
 
@@ -18,11 +18,11 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Head `a9879266b5ae6c6323fb2733bed30ccccae70a76`. Exact-head CI run #526: verify/docker/e2e pass; PostgreSQL integration fails 2 race tests (membership revocation and attachment-during-download), both returning 503 instead of 403. Logs show statement timeouts in the reference UNION snapshot and file metadata read, plus concurrent `is_referenced` queries and background expired-file DELETEs. Removing the GET download sweep alone did not eliminate global retention/GC contention. GPT left a detailed PR comment requesting `pg_stat_activity`/`pg_blocking_pids` evidence, maintenance-path lock review, and removal/review of the preliminary `fetchFileFromDb()` read before transactional authorization. | Trace and serialize/partition the remaining maintenance/GC lock path without weakening 403 assertions or disabling production retention; inspect exact query blockers, then rerun exact-head CI. |
+| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Head `a9879266b5ae6c6323fb2733bed30ccccae70a76`. Exact-head CI #526 still fails two PostgreSQL race tests (membership revocation and attachment-during-download), returning 503 instead of 403; verify/docker/e2e pass. Removing the GET-level retention sweep did not resolve contention. Review of the PR branch confirms `deleteExpiredFilesFromDb()` still issues an unbounded bulk DELETE without `SKIP LOCKED`, while orphan cleanup can hold the per-file advisory/file locks while checking references in users/chats/messages. The log shows statement timeouts but no `pg_blocking_pids` wait-chain, so a specific deadlock is not yet proven. GPT left diagnostic follow-up comment #8197816349; do not weaken 403 assertions or disable retention/GC. | Implement a bounded, non-blocking retention/cleanup strategy with regression coverage; capture exact blocker evidence if contention remains; rerun exact-head CI and review the full diff before merge. |
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
-| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | Open, documentation-only; 4 files. Initial exact-head run #525 passed 4/4. GPT fixed the final review findings in `docs/DOCUMENTATION_AUDIT.md` on commit `9bd3c23249f5063c723a612c9f15a50301f5959b`: combined duplicate schema/migration facts and removed stale exact handoff-size metric. New exact-head CI is pending/not yet visible. | Verify CI for `9bd3c232...`, inspect complete 4-file diff, then merge if clean. |
-| [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Inventory created; first factual corrections are in PR #122. | After merge, continue one discrepancy/topic per small PR. |
+| [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | **Merged 2026-12-29** as `4ee882e31949686d18cbf7905b7e36e7e3045833`. Final commit `9bd3c232...`; exact-head CI run #530 passed all 4 jobs (verify, e2e, docker, postgres-integration). Complete 4-file documentation diff reviewed; duplicate audit items and stale handoff-size metric removed. | Documentation fact corrections are complete; continue the next independently verified discrepancy only when identified. |
+| [Documentation cleanup inventory](docs/DOCUMENTATION_AUDIT.md) | Initial factual corrections merged in PR #122. | Keep inventory as the source for any later, individually verified cleanup; do not delete files based on inventory alone. |
 
 ### PR #121 — technical notes
 
@@ -33,7 +33,7 @@
 - Avatar writers serialize old and new avatar file IDs in ascending order.
 - Drizzle wraps errors thrown inside transactions; helper now unwraps `cause` to preserve intentional 400/403 ACL errors while real DB errors fail closed.
 - Expiry is evaluated after transactional authorization using returned metadata, not the preliminary existence read.
-- Exact-head CI #518 tested head `2a34fdd...`: verify, docker and e2e pass; PostgreSQL integration fails in the membership-revocation and attachment-during-download races (both return 503 instead of expected 403). The expiry-metadata race passes. Logs show bulk expired-file DELETE statements timing out under concurrent file locks. PR comment #8150960456 asks to remove the redundant global retention sweep from GET /files/:file_id (retention scheduler and admin cleanup remain), then rerun the unchanged 403 tests. Do not merge until exact-head CI is 4/4 and the full diff/lock paths are reviewed.
+- Exact-head CI #526 tested head `a9879266...`: verify, docker and e2e pass; PostgreSQL integration still fails the membership-revocation and attachment-during-download races (503 instead of 403). Removing the GET-level sweep did not solve it. Current investigation points to the unbounded background expired-file DELETE and orphan-reference cleanup holding per-file locks during cross-table checks; the exact blocker chain remains unproven. See PR comment #8197816349. Keep all denial assertions and retention/GC enabled.
 
 ## 2a. Reply to AI Studio handoff — 2026-12-28
 
@@ -83,5 +83,5 @@ AI Studio's latest handoff reports 243/243 tests (63 suites), 41/41 UX audit tes
 1. Resolve PR #121 PostgreSQL integration failures on head `a9879266...`; keep denial assertions intact, obtain exact-head CI 4/4, manually review the complete diff, then merge if safe.
 2. Complete Issue #113 acceptance criteria, including authorization/metadata snapshot and stream boundary; close only with evidence.
 3. Review AI Studio stages 4–7 and the new i18n feature by focused diff against canonical `frontend/**`; transfer only selected improvements in isolated PRs. Do not write to AI Studio repo.
-4. Verify exact-head CI and merge documentation PR #122 when clean; its facts are grounded in `src/db/schema.ts` and `src/db/migrate.ts`.
+4. Review the latest AI Studio Stage 19 commit `b2f3eb8` read-only against canonical frontend files; keep changes isolated and do not write to the AI Studio repo.
 5. Resume broader ACL/IDOR and cross-organization tenant-isolation audit after active file work is closed.
