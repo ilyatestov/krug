@@ -8,7 +8,7 @@ KRUG — модульный монолит на Express 5 и TypeScript с от�
 |---|---|
 | `server.ts` | Сборка Express-приложения, middleware, маршруты, HTTP/WS и graceful shutdown |
 | `src/` | Серверные маршруты, бизнес-логика, безопасность, интеграции и persistence |
-| `src/db/` | Drizzle-схема (27 таблиц), подключение PostgreSQL, миграции `0001`–`0013`, репозитории и транзакционное восстановление |
+| `src/db/` | Drizzle-схема (30 таблиц), подключение PostgreSQL, 16 версионированных миграций (`0001`–`0016`), репозитории и транзакционное восстановление |
 | `frontend/` | PWA: HTML, CSS, ES2022-модули, иконки, Service Worker и manifest |
 | `android/` | Android WebView-клиент, ресурсы и Gradle-конфигурация |
 | `tests/` | Node.js unit/integration/PostgreSQL/security/performance и Playwright E2E |
