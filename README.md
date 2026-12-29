@@ -11,7 +11,7 @@
 - **API и realtime:** REST (OpenAPI 3.1), GraphQL (с AST-валидацией), WebSocket (`ws` с replay/backpressure), SSE fallback и WebRTC-сигналинг.
 - **Web/PWA:** Vanilla JavaScript (модульные ES2022-файлы без сборщика), CSS, Service Worker с мягким обновлением.
 - **Android:** Gradle-приложение с защищённым WebView, резервными зеркалами, загрузкой/сохранением файлов и записью голосовых.
-- **Данные:** автономный локальный режим (`node:sqlite` + шифруемые снимки `AES-256-GCM`) или **PostgreSQL** (22 таблицы, Drizzle ORM, транзакционное восстановление резервных копий и `FOR UPDATE SKIP LOCKED` для отложенных сообщений) + опциональный **Redis** (кэш, CSRF, rate limit, присутствие, Pub/Sub).
+- **Данные:** автономный локальный режим (`node:sqlite` + шифруемые снимки `AES-256-GCM`) или **PostgreSQL** (30 таблиц, Drizzle ORM, транзакционное восстановление резервных копий и `FOR UPDATE SKIP LOCKED` для отложенных сообщений) + опциональный **Redis** (кэш, CSRF, rate limit, присутствие, Pub/Sub).
 
 ## Возможности
 
@@ -66,7 +66,7 @@ npx playwright test
 ├── docs/             Руководства, архитектура, бенчмарки и OpenAPI 3.1
 ├── frontend/         Модульный PWA-клиент на ES2022
 ├── scripts/          Вспомогательные проверки frontend
-├── src/              Серверные модули, безопасность и PostgreSQL-слой (22 таблицы)
+├── src/              Серверные модули, безопасность и PostgreSQL-слой (30 таблиц)
 ├── tasks/            Сводный статус текущих задач
 ├── tests/            Unit-, integration-, PostgreSQL-, security-, perf- и E2E-тесты
 ├── server.ts         Точка входа сервера

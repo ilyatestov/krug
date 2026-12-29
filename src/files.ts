@@ -242,13 +242,8 @@ filesRouter.post('/rotate-keys', requireAdmin, async (req: AuthenticatedRequest,
 });
 
 filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    await pruneExpiredFilesIfDueAsync();
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось очистить истекшие файлы' });
-    return;
-  }
+  // Retention cleanup is handled by the maintenance scheduler or explicit admin action.
+  // Read endpoints must not launch a global DELETE that can contend with ACL transactions.
   const userId = req.userId!;
   let chatId: number | null = null;
   try {
