@@ -355,33 +355,41 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
   // metadata snapshot below.
   const fileId = Number(req.params.file_id);
   const userId = req.userId!;
-  let file: FileRecord | null;
+  let transactionalFile: FileRecord | null | undefined;
   try {
-    const databaseFile = await fetchFileFromDb(fileId);
-    file = databaseFile === undefined ? (db.files.get(fileId) ?? null) : databaseFile;
+    // In authoritative PostgreSQL mode, this is the first and only metadata
+    // read: authorization and the returned file snapshot share one transaction.
+    transactionalFile = await authorizeFileDownloadFromDb(fileId, userId);
   } catch (error) {
     res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось получить файл из базы данных' });
+      .json({ detail: 'Не удалось проверить права доступа к файлу' });
     return;
+  }
+
+  let file: FileRecord | null;
+  if (transactionalFile !== undefined) {
+    file = transactionalFile;
+  } else {
+    // Legacy in-memory/custom test backends do not expose PostgreSQL locks.
+    try {
+      const databaseFile = await fetchFileFromDb(fileId);
+      file = databaseFile === undefined ? (db.files.get(fileId) ?? null) : databaseFile;
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось получить файл из базы данных' });
+      return;
+    }
   }
   if (!file) {
     res.status(404).json({ detail: 'Файл не найден' });
     return;
   }
-  let allowed = false;
-  try {
-    // PostgreSQL authorization and file metadata are captured under one
-    // transaction. The transaction commits before any storage read or stream.
-    const transactionalFile = await authorizeFileDownloadFromDb(fileId, userId);
-    if (transactionalFile !== undefined) {
-      file = transactionalFile;
-      if (!file) {
-        res.status(404).json({ detail: 'Файл не найден' });
-        return;
-      }
-      allowed = true;
-    } else {
-      // Legacy in-memory/custom test backends do not expose PostgreSQL locks.
+
+  let allowed = transactionalFile !== undefined;
+  if (!allowed) {
+    try {
+      // PostgreSQL authorization and file metadata are captured under one
+      // transaction when available; legacy backends use the checks below.
       let hasChatAssociation = file.chat_id !== null;
       if (await isSystemAdminAsync(userId)) allowed = true;
       if (!allowed && file.chat_id !== null) {
@@ -420,11 +428,11 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
       if (!allowed && !hasChatAssociation && file.uploader_id === userId) {
         allowed = true;
       }
+    } catch (error) {
+      res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
+        .json({ detail: 'Не удалось проверить права доступа к файлу' });
+      return;
     }
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось проверить права доступа к файлу' });
-    return;
   }
 
   if (!allowed) {
