@@ -426,6 +426,15 @@ const MIGRATIONS: MigrationDef[] = [
     },
   },
 
+
+  {
+    version: '0017_messages_file_id_idx',
+    description: 'Index message attachment references used by file ACL and cleanup checks',
+    checkExists: () => indexExists('messages_file_id_idx'),
+    up: async () => {
+      await db.execute(sql.raw('CREATE INDEX IF NOT EXISTS messages_file_id_idx ON public.messages (file_id)'));
+    },
+  },
 ];
 
 let migrationsApplied = false;
