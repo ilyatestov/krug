@@ -286,13 +286,9 @@ filesRouter.get('/quota', requireUser, async (req: AuthenticatedRequest, res: Re
 });
 
 filesRouter.get('/', requireUser, async (req: AuthenticatedRequest, res: Response) => {
-  try {
-    await pruneExpiredFilesIfDueAsync();
-  } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось очистить истекшие файлы' });
-    return;
-  }
+  // Retention cleanup belongs to the maintenance scheduler or explicit admin
+  // action. A user-facing read must not start a global DELETE that can contend
+  // with transactional file authorization and unrelated file operations.
   const now = Date.now();
   const userId = req.userId!;
   const limit = Math.min(200, Math.max(1, Number(req.query.limit || 50)));
