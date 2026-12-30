@@ -212,6 +212,14 @@ export async function authorizeFileDownloadFromDb(
       return { status: 'denied' };
     });
   } catch (error) {
+    // Optional, redacted diagnostic for PostgreSQL integration runs. Keep it
+    // disabled in normal deployments; never include query parameters or file data.
+    if (process.env.KRUG_DEBUG_FILE_ACL === '1') {
+      const detail = error instanceof Error
+        ? `${error.name}: ${error.message}\n${error.stack || ''}`
+        : String(error);
+      process.stderr.write(`[file-acl] authorization transaction failed: ${detail}\n`);
+    }
     // Only database/transaction failures are converted to 503. Deliberate
     // ACL denials are returned from the transaction and raised after commit,
     // so Drizzle cannot wrap them as query failures.
