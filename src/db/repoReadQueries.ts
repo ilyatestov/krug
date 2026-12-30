@@ -212,13 +212,26 @@ export async function authorizeFileDownloadFromDb(
       return { status: 'denied' };
     });
   } catch (error) {
-    // Optional, redacted diagnostic for PostgreSQL integration runs. Keep it
-    // disabled in normal deployments; never include query parameters or file data.
+    // Optional allowlisted diagnostic for PostgreSQL integration runs. Never
+    // emit arbitrary messages, stacks, SQL text, parameters, or file metadata.
     if (process.env.KRUG_DEBUG_FILE_ACL === '1') {
-      const detail = error instanceof Error
-        ? `${error.name}: ${error.message}\n${error.stack || ''}`
-        : String(error);
-      process.stderr.write(`[file-acl] authorization transaction failed: ${detail}\n`);
+      const chain: string[] = [];
+      const seen = new Set<object>();
+      let current: unknown = error;
+      for (let depth = 0; depth < 4 && current && typeof current === 'object' && !seen.has(current); depth += 1) {
+        seen.add(current);
+        const item = current as { constructor?: { name?: unknown }; code?: unknown; cause?: unknown };
+        const rawName = item.constructor?.name;
+        const name = typeof rawName === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(rawName)
+          ? rawName
+          : 'UnknownError';
+        const code = typeof item.code === 'string' && /^[0-9A-Z]{2,10}$/.test(item.code)
+          ? ` code=${item.code}`
+          : '';
+        chain.push(`${name}${code}`);
+        current = item.cause;
+      }
+      process.stderr.write(`[file-acl] stage=authorization-transaction chain=${chain.join(' -> ') || 'UnknownError'}\\n`);
     }
     // Only database/transaction failures are converted to 503. Deliberate
     // ACL denials are returned from the transaction and raised after commit,
