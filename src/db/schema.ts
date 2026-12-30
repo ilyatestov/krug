@@ -156,6 +156,7 @@ export const messages = pgTable(
   },
   (table) => [
     index('messages_chat_created_idx').on(table.chatId, table.createdAt),
+    index('messages_file_id_idx').on(table.fileId),
     index('messages_body_ru_gin_idx').using('gin', sql`to_tsvector('russian', ${table.body})`),
   ]
 );
