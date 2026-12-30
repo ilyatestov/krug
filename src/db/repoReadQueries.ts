@@ -118,8 +118,14 @@ export async function authorizeFileDownloadFromDb(
     throw new DatabasePersistenceError('Некорректный запрос на скачивание файла', 400);
   }
 
+  type AuthorizationResult =
+    | { status: 'authorized'; file: FileRecord }
+    | { status: 'missing' }
+    | { status: 'denied' };
+
+  let result: AuthorizationResult;
   try {
-    return await pgDb.transaction(async (tx) => {
+    result = await pgDb.transaction(async (tx): Promise<AuthorizationResult> => {
       const actorResult = await tx.execute(sql`
         SELECT role, is_active
         FROM public.users
@@ -130,7 +136,7 @@ export async function authorizeFileDownloadFromDb(
         | { role: string; is_active: number | boolean }
         | undefined;
       if (!actor || Number(actor.is_active) !== 1) {
-        throw new DatabasePersistenceError('Доступ запрещен', 403);
+        return { status: 'denied' };
       }
 
       // Avatar writers take this key after locking their owner row. Do not
@@ -144,14 +150,14 @@ export async function authorizeFileDownloadFromDb(
         /* file-download-acl-lock */
         FOR UPDATE
       `);
-      if (!fileLock.rows?.length) return null;
+      if (!fileLock.rows?.length) return { status: 'missing' };
 
       const fileRows = await tx.select().from(files).where(eq(files.id, fileId)).limit(1);
       const fileRow = fileRows[0];
-      if (!fileRow) return null;
+      if (!fileRow) return { status: 'missing' };
       const file = mapDbFileRow(fileRow);
 
-      if (actor.role === 'admin') return file;
+      if (actor.role === 'admin') return { status: 'authorized', file };
 
       const referenceResult = await tx.execute(sql`
         SELECT chat_id
@@ -185,8 +191,9 @@ export async function authorizeFileDownloadFromDb(
           /* file-download-membership-acl-lock */
           FOR SHARE
         `);
-        if ((membershipResult.rows?.length ?? 0) > 0) return file;
-        throw new DatabasePersistenceError('Доступ запрещен', 403);
+        return (membershipResult.rows?.length ?? 0) > 0
+          ? { status: 'authorized', file }
+          : { status: 'denied' };
       }
 
       const avatarResult = await tx.execute(sql`
@@ -200,21 +207,21 @@ export async function authorizeFileDownloadFromDb(
         LIMIT 1
       `);
       if ((avatarResult.rows?.length ?? 0) > 0 || Number(file.uploader_id) === userId) {
-        return file;
+        return { status: 'authorized', file };
       }
-      throw new DatabasePersistenceError('Доступ запрещен', 403);
+      return { status: 'denied' };
     });
   } catch (error) {
-    // Drizzle may wrap an exception thrown inside the transaction callback.
-    // Preserve deliberate 400/403 ACL outcomes instead of converting them to
-    // a generic 503; only genuine database/transaction failures fail closed.
-    let cause: unknown = error;
-    while (cause && typeof cause === 'object') {
-      if (cause instanceof DatabasePersistenceError) throw cause;
-      cause = 'cause' in cause ? (cause as { cause?: unknown }).cause : undefined;
-    }
+    // Only database/transaction failures are converted to 503. Deliberate
+    // ACL denials are returned from the transaction and raised after commit,
+    // so Drizzle cannot wrap them as query failures.
     throw fileAclFailure(error);
   }
+
+  if (result.status === 'denied') {
+    throw new DatabasePersistenceError('Доступ запрещен', 403);
+  }
+  return result.status === 'missing' ? null : result.file;
 }
 
 async function withLiveChatFileReadAccess<T>(
