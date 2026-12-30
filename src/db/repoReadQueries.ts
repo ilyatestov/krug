@@ -231,7 +231,7 @@ export async function authorizeFileDownloadFromDb(
         chain.push(`${name}${code}`);
         current = item.cause;
       }
-      process.stderr.write(`[file-acl] stage=authorization-transaction chain=${chain.join(' -> ') || 'UnknownError'}\\n`);
+      process.stderr.write(`[file-acl] stage=authorization-transaction chain=${chain.join(' -> ') || 'UnknownError'}\n`);
     }
     // Only database/transaction failures are converted to 503. Deliberate
     // ACL denials are returned from the transaction and raised after commit,
