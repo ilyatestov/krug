@@ -147,7 +147,7 @@ export async function authorizeFileDownloadFromDb(
         SELECT id
         FROM public.files
         WHERE id = ${fileId}
-        /* file-download-acl-lock */
+        ${sql.raw(`/* file-download-acl-lock:${fileId} */`)}
         FOR UPDATE
       `);
       if (!fileLock.rows?.length) return { status: 'missing' };
@@ -188,7 +188,7 @@ export async function authorizeFileDownloadFromDb(
           WHERE chat_id IN (${sql.join(associatedChatIds.map((chatId) => sql`${chatId}`), sql`, `)})
             AND user_id = ${userId}
           ORDER BY chat_id
-          /* file-download-membership-acl-lock */
+          ${sql.raw(`/* file-download-membership-acl-lock:${fileId} */`)}
           FOR SHARE
         `);
         return (membershipResult.rows?.length ?? 0) > 0
