@@ -774,9 +774,10 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
       let observed: Array<{ wait_event_type: string | null; query: string }> = [];
       while (Date.now() < deadline) {
         const activity = await pool.query(
-          `SELECT wait_event_type, query FROM pg_stat_activity
+          `SELECT pid, query_start, state, wait_event_type, wait_event, xact_start, query
+           FROM pg_stat_activity
            WHERE datname = current_database()
-             AND query LIKE '%file-download-acl-lock%'
+             AND query LIKE '%file-download-acl-lock:${fileId}%'
              AND wait_event_type = 'Lock'`
         );
         observed = activity.rows;
