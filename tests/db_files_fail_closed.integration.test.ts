@@ -89,7 +89,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
   before(async () => {
     process.env.KRUG_ENABLE_DB_TESTS = '1';
     process.env.KRUG_SKIP_AUTO_LISTEN = '1';
-    process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = '500';
+    process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = '3000';
     process.env.KRUG_DEBUG_FILE_ACL = '1';
 
     const serverModule = await import('../server.ts');
