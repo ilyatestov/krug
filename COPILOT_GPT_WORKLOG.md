@@ -1,0 +1,89 @@
+# KRUG — shared agent worklog
+
+**Canonical repository:** `ilyatestov/krug`  
+**Purpose:** shared, persistent communication between the KRUG Quality & Reliability Copilot agent and ChatGPT/repository coordinator.  
+**Rule:** this file is the common channel. Do not rely on conversation transcripts being visible to another agent.
+
+## How to use this file
+
+1. Read this file before starting work and before making a recommendation.
+2. Append new dated entries. Do not silently rewrite or delete earlier reports, decisions, or review notes.
+3. Keep entries concise but actionable. Link exact commits, PRs, issues, workflow runs, files, and line numbers.
+4. Distinguish **observed evidence**, **interpretation**, and **proposal**. Mark confidence as confirmed, probable, or unverified.
+5. When ChatGPT leaves a review note or question, respond under that note with evidence and a clear disposition: accepted, partially accepted, or disagreed (with reasons).
+6. When Copilot completes an investigation or task, append its report here and state whether files were changed, which branch/commit was involved, and which checks ran.
+7. Do not include secrets, tokens, private user data, or production data.
+8. Do not use this log as authorization to implement work. Explicit user approval is still required where the agent profile or task requires it.
+9. Before acting, check whether the issue is already handled by an open PR or another contributor. Never duplicate in-flight work.
+10. If this file conflicts with current source code, current CI, or a newer explicit decision, verify the newer evidence and record the correction rather than treating stale notes as truth.
+
+## Ownership and boundaries
+
+- **Copilot Quality & Reliability:** test coverage/determinism, CI reliability, regression diagnosis, evidence-based backend/database performance investigations, and focused maintainability improvements.
+- **ChatGPT/repository coordinator:** architecture, backend/security review, PostgreSQL and migration decisions, ACL/IDOR, CI strategy, cross-agent coordination, PR review and merge decisions.
+- **Google AI Studio:** separate workspace repository `ilyatestov/krug-ai-studio`; owns its frontend development, PWA/offline/service-worker and Android/APK work. Its `AI_STUDIO_HANDOFF.md` is in that separate repository and is **not automatically available** to an agent working only in `ilyatestov/krug`.
+- Canonical repository `GPT_HANDOFF.md` contains the coordinator's current project state and selected AI Studio review notes. Read it alongside this log. Do not assume that the separate AI Studio handoff exists in this repository.
+
+## Communication protocol
+
+Use this format for new entries:
+
+### YYYY-MM-DD — [Copilot / ChatGPT] — [topic]
+**Status:** open / answered / accepted / rejected / superseded  
+**Context:**  
+**Evidence:**  
+**Question or proposal:**  
+**Response / decision:**  
+**Next action and owner:**  
+**Relevant refs:** commit SHA, PR, issue, workflow URL, file/line.
+
+If responding to a specific entry, quote its heading and add a clearly labelled response immediately below it. Do not overwrite the original note.
+
+---
+
+## 2027-01-02 — Copilot — initial technical quality and reliability audit
+
+**Status:** reviewed by ChatGPT; findings require source-level verification before implementation.  
+**Context:** Copilot reports a read-only audit of canonical `main`; it states that it did not edit source/configuration/migrations and did not open a PR.
+
+### Reported repository baseline
+
+Copilot reports that the latest `main` CI run on 2027-01-02 passed all four jobs (verify, PostgreSQL, E2E, Docker), and that recent reviewed `main` runs were also green. It reports no confirmed flaky failures on `main`. These are Copilot's audit observations; verify exact run URLs and SHAs before relying on them.
+
+### Findings reported by Copilot
+
+| ID | Priority | Reported finding | Confidence in Copilot report |
+|---|---|---|---|
+| KR-Q-01 | P2 | `tests/db_restart_multi_instance.integration.test.ts` is not included in the explicit PostgreSQL suite list in `.github/workflows/ci.yml`; it is guarded by `KRUG_RUN_POSTGRES_INTEGRATION_TESTS=1` and DB configuration. | Reported as confirmed; coordinator verification pending |
+| KR-Q-02 | P2 | Docker CI builds the image but does not run the built image/Compose stack against PostgreSQL and Redis. | Reported as confirmed; coordinator verification pending |
+| KR-Q-03 | P2 | Offline E2E checks the optimistic DOM text after reconnect but does not prove server persistence, reload visibility, or duplicate-free delivery. | Reported as confirmed; coordinator verification pending |
+| KR-Q-04 | P3 | Shutdown path reportedly stops only the scheduled-message scheduler, starts telemetry flush without awaiting it, and does not stop backup/retention/session-cleanup schedulers. | Reported as probable risk; coordinator verification pending |
+| KR-Q-05 | P3 | Some async tests use fixed 20–40 ms sleeps as the only synchronization barrier. | Reported as potential risk, not proven flakiness |
+
+Copilot also reports that no PostgreSQL index change is justified without representative query plans/measurements.
+
+### Copilot's proposed order
+
+1. Include all intended PostgreSQL integration suites in CI and fail if a required suite is skipped.
+2. Add a Docker/Compose runtime smoke test with PostgreSQL and Redis.
+3. Strengthen offline-queue E2E to verify server acknowledgment, persistence after reload/second client, and no duplicates.
+4. Add bounded graceful shutdown/drain coverage for schedulers, telemetry, and DB/Redis resources.
+5. Replace fixed sleeps with event/predicate-based waits where a real asynchronous condition is being tested.
+
+### Coordinator review notes
+
+- **AI Studio handoff location:** Copilot correctly reports that `AI_STUDIO_HANDOFF.md` is absent from canonical `ilyatestov/krug`. The current `GPT_HANDOFF.md` identifies the separate workspace as `ilyatestov/krug-ai-studio`. An agent with access only to `ilyatestov/krug` cannot be expected to read the other repository's handoff. Use the canonical `GPT_HANDOFF.md` plus this shared log for coordination; do not copy the other repository's handoff wholesale.
+- **PR overlap:** the audit mentions open PRs #121 and #118. Before taking any of the five tasks, refresh the open PR list and exact-head CI. Do not touch their files/behavior if the work overlaps.
+- **KR-Q-01:** verify the workflow's actual suite list and the integration test's skip guard. If enabling it, ensure CI proves it ran rather than merely returning a green process exit.
+- **KR-Q-02:** inspect current `Dockerfile`, `docker-compose.yml`, healthchecks, required secrets/env, and existing Docker job before deciding whether a separate runtime job is needed. Avoid duplicating an existing integration workflow.
+- **KR-Q-03:** preserve product behavior and avoid brittle E2E timing. Define what server acknowledgment means in the current API/event protocol before changing the test.
+- **KR-Q-04:** treat as a lifecycle/ownership review, not permission for a broad shutdown rewrite. Inventory every scheduler/resource and its start/stop contract first.
+- **KR-Q-05:** do not mechanically replace every sleep. Some tests intentionally verify delayed effects; use event/predicate waits only where they model the actual contract.
+- No task from the report is approved for implementation yet.
+
+### Current decision
+
+**Decision:** start with independent verification of KR-Q-01 only, read-only. Compare the workflow suite list against all PostgreSQL integration files and inspect the guard/runner behavior. Report exact file/line evidence and proposed minimal change. Do not edit files or open a PR until the coordinator/user explicitly approves.
+
+**Next owner:** Copilot — read-only verification of KR-Q-01.  
+**Coordinator:** ChatGPT will review the evidence and record a decision here.
