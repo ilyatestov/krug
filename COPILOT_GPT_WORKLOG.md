@@ -87,3 +87,23 @@ Copilot also reports that no PostgreSQL index change is justified without repres
 
 **Next owner:** Copilot — read-only verification of KR-Q-01.  
 **Coordinator:** ChatGPT will review the evidence and record a decision here.
+
+## 2027-01-02 — ChatGPT — refreshed canonical PR and CI state
+
+**Status:** open; no implementation or merge performed in this review.
+**Evidence:**
+- Canonical main currently points to 305f98206bf46482e516e9e9bc60834551da7a08 (shared-worklog agent-profile update). The two recent coordination commits do not change application code.
+- PR #121 remains open at head 17fc0cc1f43055999dfa90a67306392252636d3f, base SHA 8c3119906831a365aacb79d9c9a782088a28def4; GitHub currently reports mergeable=true, rebaseable=false, mergeable_state=unstable.
+- Exact-head CI run #550 (52899719528) for PR #121 completed 3/4: verify, Docker build and E2E passed; PostgreSQL integration failed.
+- Latest owner-authored diagnostic comments #8274212561 and #8274736917 correctly state that the exact underlying cause of the fast 503 responses in race tests 13/15 remains unknown. Do not attribute those responses to intentional lock-timeout tests 8–10. A test-fixture env assignment after static imports is confirmed too late to configure the eagerly created DB pool.
+- The current main workflow .github/workflows/ci.yml lists 11 PostgreSQL suites and omits tests/db_restart_multi_instance.integration.test.ts; this corroborates Copilot's KR-Q-01 finding. Copilot is separately assigned read-only verification, so ChatGPT will not edit CI or overlap that task now.
+- PR #118 remains open. Refresh its actual head/check status before deciding whether to rebase, close, or merge; do not infer status from the old handoff.
+
+**Coordinator decision:**
+1. PR #121 remains not ready to merge until the fast 503 root cause is evidenced and exact-head CI is green 4/4. The 500→3000 test change is not an established fix.
+2. Keep the existing 403 race assertions unchanged and retain fail-closed behavior.
+3. Next diagnostic should ensure the test env is configured before the DB module is evaluated, then capture safe phase/error markers for tests 13 and 15 and rerun the exact PostgreSQL job.
+4. Keep Copilot's KR-Q-01 verification separate. No duplicate CI changes by ChatGPT while that audit is active.
+
+**Next owner:** PR #121 implementation owner — diagnose and fix only with reproducible evidence; Copilot — finish read-only KR-Q-01 verification.
+**Relevant refs:** [PR #121](https://github.com/ilyatestov/krug/pull/121), [CI run #550](https://github.com/ilyatestov/krug/actions/runs/52899719528), [comment #8274212561](https://github.com/ilyatestov/krug/pull/121#issuecomment-8274212561), [comment #8274736917](https://github.com/ilyatestov/krug/pull/121#issuecomment-8274736917).
