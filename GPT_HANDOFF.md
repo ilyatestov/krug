@@ -2,7 +2,7 @@
 
 **Canonical repository:** `ilyatestov/krug`  
 **AI Studio workspace:** `ilyatestov/krug-ai-studio`  
-**Last compacted:** 2026-12-29 UTC
+**Last compacted:** 2027-01-02 UTC
 
 ## 1. Operating rules — read first
 
@@ -18,7 +18,7 @@
 
 | Item | Status | Next action |
 |---|---|---|
-| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Branch is now synchronized with current `main` (compare: 7 ahead / 0 behind), GitHub reports `mergeable=true`. New head `31542d08c7e88c3e5df63f88ad8b1b6590762f47`; exact-head CI run #536 is in progress. In #526, PostgreSQL logs show two concurrent global retention DELETEs (PIDs 150/151) after `GET /files` and `GET /files/quota` both invoked `pruneExpiredFilesIfDueAsync()`; both DELETEs timed out. Removed this call from both read routes, in addition to the earlier removal from `GET /files/:file_id`. Retention scheduler and admin cleanup remain enabled. GPT left diagnostic comment #8204030583. Keep 403 assertions unchanged; do not merge until exact-head CI 4/4 and full diff review.
+| [PR #121 — transactional file-download ACL](https://github.com/ilyatestov/krug/pull/121) | Open, not merged. Current head `b5e31e5403531f4a026843afd5c14cdc972014ff`; exact-head CI #53274705517 passed 4/4. The 403/detail mismatch is fixed without changing ACL decisions. **Merge blocked:** added `messages_file_id_idx` + migration `0017` still lacks the previously required representative `EXPLAIN (ANALYZE, BUFFERS)`, row counts and latency evidence. Request evidence or remove the index from this security PR; confirm retention coverage, then finish full diff review.
 | [Issue #113 — transactional file read authorization](https://github.com/ilyatestov/krug/issues/113) | Open. | Upload ACL (#115) and chat list/quota ACL (#116) are complete. Finish download/reference snapshot and stream boundary, then close only when all acceptance criteria are met. |
 | [PR #119 — AI Studio Stage 8/9 UI integration](https://github.com/ilyatestov/krug/pull/119) | Merged as `cf12469` after exact-head CI run #502 passed 4/4. | Continue reviewing Stages 4–7 individually; do not copy wholesale. |
 | [PR #122 — documentation facts](https://github.com/ilyatestov/krug/pull/122) | **Merged 2026-12-29** as `4ee882e31949686d18cbf7905b7e36e7e3045833`. Final commit `9bd3c232...`; exact-head CI run #530 passed all 4 jobs (verify, e2e, docker, postgres-integration). Complete 4-file documentation diff reviewed; duplicate audit items and stale handoff-size metric removed. | Documentation fact corrections are complete; continue the next independently verified discrepancy only when identified. |
@@ -34,6 +34,17 @@
 - Drizzle wraps errors thrown inside transactions; helper now unwraps `cause` to preserve intentional 400/403 ACL errors while real DB errors fail closed.
 - Expiry is evaluated after transactional authorization using returned metadata, not the preliminary existence read.
 - Exact-head CI #526 tested head `a9879266...`: verify, docker and e2e pass; PostgreSQL integration fails membership-revocation and attachment-during-download races (503 instead of 403). Logs show that the deliberate lock test causes both `GET /files` and `GET /files/quota` to start `pruneExpiredFilesIfDueAsync()` concurrently; both issue global `DELETE FROM files WHERE expires_at <= ...` and time out (PIDs 150/151). The cooldown is not an in-flight mutex, so parallel read requests can start duplicate sweeps. Commit `31542d08` removes sweeps from both read routes; `GET /files/:file_id` was already fixed. Retention scheduler and explicit admin cleanup remain enabled. Exact-head CI #536 is running; inspect it before further conclusions. No `pg_blocking_pids` wait-chain was captured, so do not claim a proven deadlock. See PR comment #8204030583. Keep all denial assertions unchanged.
+
+
+## 2.1 Current-state refresh — 2027-01-02
+
+- Canonical `main` is `198b88bea2655da8cfdaed2f95db29d2676114e5` (latest commit corrects the KR-Q-14 citation). The latest push-triggered main run #53278736044 is `action_required`; its jobs did not start, so this is not a new green baseline. Earlier green run #572 remains historical evidence only.
+- PR #121 remains open at `b5e31e5403531f4a026843afd5c14cdc972014ff`; exact-head run #53274705517 is green 4/4. Do not merge until the `messages_file_id_idx` evidence gate is resolved and all seven files are reviewed.
+- PR #118 is no longer in the open-PR list. The only other open PR currently returned is the dependency bot update for `softprops/action-gh-release`; inspect its current head/checks before any action.
+- Canonical KR-Q-09 remains **P1 and not implemented**: Copilot's worklog confirms no dependency files changed and no implementation PR was opened. AI Studio's lockfile correction does not repair canonical `krug`. Next step is a focused canonical lockfile-only PR, then clean Node 22 install plus build/lint/tests and representative `tsx` check; do not bundle KR-Q-01.
+- AI Studio main is `effcbefe6d1cdaa8ee373e1bcdbb36cee6afaa26`. Stage 58 exact-head run #53278595241 passed **4/4** (verify, PostgreSQL integration, E2E, Docker). Its lockfile update and KR-Q-03 offline E2E additions are candidates for review, not automatic promotion. The same commit also changes backend ACL validation in `src/db/repoReadQueries.ts`, `src/db/taskRepository.ts`, and `tests/resilience_failover.test.ts`; do **not** copy those backend files into canonical as part of the frontend promotion. Keep the offline E2E test isolated and validate against canonical behavior before promotion.
+- Current canonical open-PR search returned PR #121 and one dependency-update PR; no KR-Q-09 implementation PR is visible. The top-level handoff and this refresh supersede older CI/head claims below; older entries remain historical.
+
 
 ## 2a. Reply to AI Studio handoff — 2026-12-28
 
