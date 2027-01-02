@@ -430,3 +430,12 @@ Copilot also reports that no PostgreSQL index change is justified without repres
 **Acceptance:** transient failure causes bounded retry and eventual success; permanent failures become failed once; no duplicate message/claim is accepted; a retry limit and next retry time are observable; existing 403 and scheduled/claim atomicity assertions remain unchanged.
 **Next action and owner:** coordinator decides whether a focused scheduled-dispatch retry test/change is approved. No implementation is approved here.
 **Relevant refs:** `src/db/scheduledRepository.ts:285-327,330-390`; `src/scheduledMessages.ts:112-155`; `src/db/repository.ts:1068-1088`; `tests/db_scheduled_messages.integration.test.ts:35-260`; `tests/p1_3_realtime_sync_perf.test.ts:86-130,243-300`; PR #121/#118 excluded.
+
+
+### 2027-01-02 — ChatGPT coordinator — PR #121 base drift and KR-Q-09 checkpoint
+**Status:** review checkpoint; no merge or source changes.
+- Refreshed canonical `main`: `fc8b70d8fe291165cfbfa9917d2029f450fb28e1`. PR #121 remains at `b5e31e5403531f4a026843afd5c14cdc972014ff`, based on `8c3119906831a365aacb79d9c9a782088a28def4`. Compare reports **diverged, 22 ahead / 33 behind**. Its earlier green run #53274705517 is not current-base integration evidence.
+- Added PR comment #8304646890 requesting update/rebase onto current main, resolution of conflicts, and all four required checks on the resulting exact head. Existing index evidence/removal gate remains open. PR is not approved for merge.
+- KR-Q-09 remains unimplemented. Current canonical `package.json` and lock root dependency maps match, so the defect is not a root-dependency declaration mismatch. Copilot's npm 10.9.9 dry-run evidence specifically identifies missing optional `@esbuild/*` lock entries for the 0.25.12 and nested 0.28.2 trees, producing EUSAGE. No package file was changed in this checkpoint; regeneration must be done with npm in the canonical Node 22 environment, not by manually adding platform entries.
+- AI Studio Stage 58 green CI does not repair canonical lockfile; it only updates GraphQL and its own workspace lockfile. No Stage 58 backend files are approved for promotion.
+**Next action:** generate a canonical lockfile-only branch/PR using npm 10.9.9+ under Node 22; verify clean `npm ci` and full required install/build/lint/test/load chain. If execution environment cannot run npm, ask Copilot to implement and attach logs rather than hand-editing the lockfile.
