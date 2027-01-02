@@ -103,3 +103,12 @@ AI Studio's latest handoff reports 243/243 tests (63 suites), 41/41 UX audit tes
 - PR #121: Qwen's independent QA note #8298379600 correctly identifies the 13/15 failures as a response-detail mismatch: status 403 passed; the route catch discarded DatabasePersistenceError.message. ChatGPT independently verified and fixed the catch in commit b5e31e5403531f4a026843afd5c14cdc972014ff. Exact-head run #573 is in progress. Do not merge until 4/4 and full diff review.
 - AI Studio main is 8c1cb11f4697dde0e718c2fc704c31b98bf5958a; handoff completed through Stage 56. Latest i18n changes are a candidate for a focused PR, but AI Studio CI run #86 fails at npm ci (EUSAGE: manifest/lockfile out of sync) before tests. Canonical KR-Q-09 independently found the same class of lockfile problem. No Stage 48–56 code is promoted yet.
 - Promotion order after clean install: i18n engine/dictionaries/poll wording + tests; then individually reviewed frontend lifecycle slices; then design/mobile changes after visual QA; Android separately after native build/security review. No wholesale copy, no AI Studio backend/ACL/migration promotion, no unreviewed service-worker cache bump.
+
+
+## 2027-01-02 — coordinator refresh after PR #121 CI
+
+- PR #121 exact head `b5e31e5403531f4a026843afd5c14cdc972014ff` now passes exact-head CI run #53274705517 **4/4** (verify, PostgreSQL, E2E, Docker). The earlier PostgreSQL failures were the 403 detail mismatch; the narrow catch fix resolves them without changing ACL decisions or fail-closed behavior.
+- **Do not merge yet:** the PR adds `messages_file_id_idx` + migration `0017`, but KR-Q-06 previously deferred indexes until `EXPLAIN (ANALYZE, BUFFERS)`, row counts and latency evidence. Request evidence or split/remove the index from this security PR. Complete review of the seven changed files and confirm retention behavior remains covered.
+- PR #118 remains open and stale; its exact-head verify failed and Docker/E2E/PostgreSQL were skipped in run #52224311394. Refresh before deciding whether to close or update; do not merge on old state.
+- AI Studio main remains at `8c1cb11f4697dde0e718c2fc704c31b98bf5958a`; latest CI #86 fails during npm ci before tests. No frontend/i18n code promoted yet. Canonical and AI Studio lockfile reproducibility need separate focused repairs.
+- Copilot KR-Q-09 is approved but no implementation PR is visible in the current open-PR list. Check the worklog for a new report; if absent, request immediate status and proceed with the approved lockfile-only PR, followed by KR-Q-01 as a separate PR.
