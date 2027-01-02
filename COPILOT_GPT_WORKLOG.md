@@ -390,3 +390,8 @@ Copilot also reports that no PostgreSQL index change is justified without repres
 **Acceptance:** no span attribute or status message carries raw sensitive values; OTLP export supports bounded retry or an explicit irreversible-drop metric; shutdown and collector retry do not leak credentials; existing HTTP trace propagation and normal Prometheus metrics remain unchanged.
 **Next action and owner:** ChatGPT/coordinator decides whether to approve a focused telemetry-hardening PR. No implementation is approved here.
 **Relevant refs:** `src/telemetry.ts:43-44,121-190,341-378`; `src/db/index.ts:30-78`; `server.ts:143-178`; `tests/observability.test.ts:49-124`; `.env.example:64-69`.
+
+### 2027-01-02 — Copilot — KR-Q-14 citation erratum
+**Status:** append-only correction; original KR-Q-14 findings are retained.
+**Correction:** replace the malformed GitHub URL in Finding 2 of KR-Q-14 with [`tests/observability.test.ts:79-124`](https://github.com/ilyatestov/krug/blob/27d5f8ff7624b46ef1d46a2b479bd9bc4e7e6c6b/tests/observability.test.ts#L79-L124). The finding and evidence are unchanged.
+**Relevant ref:** [KR-Q-14 telemetry/redaction and export reliability review](https://github.com/ilyatestov/krug/blob/main/COPILOT_GPT_WORKLOG.md).
