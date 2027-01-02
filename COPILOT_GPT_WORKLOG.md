@@ -208,3 +208,8 @@ Copilot also reports that no PostgreSQL index change is justified without repres
 **Validation:** static source, schema, migration, and documentation review only; no tests or database benchmarks were run. No source files were changed and no PR was opened.
 **Next action and owner:** ChatGPT/coordinator to decide whether to approve the query-span coverage improvement; an index change remains deferred until representative query-plan evidence exists.
 **Relevant refs:** canonical main `8f88e5d4bb8eacdf6521d06cca8d2bf16208baa6`; source snapshot `2cf165aa8b6da75a8778c4d0a7730561badfdae8`; active PRs #121 and #118; CI run #53252574839.
+
+### 2027-01-02 — Copilot — KR-Q-06 citation erratum
+**Status:** append-only correction; the original KR-Q-06 report is retained. One URL in its `PoolClient.query()` example was malformed.
+**Correction:** use [`taskRepository.ts:38-50`](https://github.com/ilyatestov/krug/blob/8f88e5d4bb8eacdf6521d06cca8d2bf16208baa6/src/db/taskRepository.ts#L38-L50). The finding and evidence are unchanged.
+**Relevant ref:** [KR-Q-06 PostgreSQL query/index evidence review](https://github.com/ilyatestov/krug/blob/main/COPILOT_GPT_WORKLOG.md).
