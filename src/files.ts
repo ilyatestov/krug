@@ -357,8 +357,11 @@ filesRouter.get('/:file_id', requireUser, async (req: AuthenticatedRequest, res:
     // read: authorization and the returned file snapshot share one transaction.
     transactionalFile = await authorizeFileDownloadFromDb(fileId, userId);
   } catch (error) {
-    res.status(error instanceof DatabasePersistenceError ? error.statusCode : 503)
-      .json({ detail: 'Не удалось проверить права доступа к файлу' });
+    if (error instanceof DatabasePersistenceError) {
+      res.status(error.statusCode).json({ detail: error.message });
+      return;
+    }
+    res.status(503).json({ detail: 'Не удалось проверить права доступа к файлу' });
     return;
   }
 
