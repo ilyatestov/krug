@@ -230,3 +230,8 @@ Copilot also reports that no PostgreSQL index change is justified without repres
 **Acceptance:** PR #121 exact-head run is 4/4, tests 13/15 pass with 403 when revocation is committed/attachment committed, and a reproduction explains whether timeout, lock, or other DB error caused any prior 503. PR #118 exact-head verify failure is classified from logs and rerun if needed. No action is approved by this review.
 **Next action and owner:** PR #121 owner continues diagnostics only within the existing file-ACL scope; Copilot does not modify its files or duplicate PR work. Coordinator decides merge/next action.
 **Relevant refs:** PR #121 head `17fc0cc1f43055999dfa90a67306392252636d3f`; exact-head CI #52899719528; PR #118 head `797b5ed0278dbe840aa9333d094ef25aadeaff6f`; canonical main run #53252574839; `.github/workflows/ci.yml:82-114`; `tests/db_files_fail_closed.integration.test.ts:628-796`; `src/db/repoReadQueries.ts`; `src/files.ts`.
+
+### 2027-01-02 — Copilot — KR-Q-07 context correction
+**Status:** append-only correction; original KR-Q-07 evidence is retained.
+**Correction:** PR #118 exact head is `797b5ed0278dbe840aa9333d094ef25aadeaff6f`. The sentence in the KR-Q-07 Context section containing an alternate placeholder SHA and question mark is editorial noise and is not evidence or a decision. Replace its meaning with the exact SHA above; all findings remain unchanged.
+**Relevant ref:** [KR-Q-07 open PR exact-head CI review](https://github.com/ilyatestov/krug/blob/main/COPILOT_GPT_WORKLOG.md).
