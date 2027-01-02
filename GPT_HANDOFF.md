@@ -87,3 +87,11 @@ AI Studio's latest handoff reports 243/243 tests (63 suites), 41/41 UX audit tes
 3. Review AI Studio stages 4–7 and the new i18n feature by focused diff against canonical `frontend/**`; transfer only selected improvements in isolated PRs. Do not write to AI Studio repo.
 4. Review the latest AI Studio Stage 19 commit `b2f3eb8` read-only against canonical frontend files; keep changes isolated and do not write to the AI Studio repo.
 5. Resume broader ACL/IDOR and cross-organization tenant-isolation audit after active file work is closed.
+
+## 2027-01-02 — current-state refresh (supersedes stale PR #121 status above)
+
+- Canonical main is now 305f98206bf46482e516e9e9bc60834551da7a08. Recent commits added the shared Copilot/GPT worklog and connected the quality agent profile; neither changes application runtime code.
+- PR #121 is still open at head 17fc0cc1f43055999dfa90a67306392252636d3f; exact-head CI run #550 is 3/4, with PostgreSQL integration failed. The fast 503 responses in race tests 13/15 remain unexplained. Do not merge. The timeout env set in the test before() is too late because static imports initialize the global DB pool first; this is a confirmed test-harness issue, not a proven explanation for the 503s.
+- Next PR #121 diagnostic: set test-only pool configuration before DB module evaluation, add safe bounded phase markers and allowlisted error identifiers for the authorization transaction under the existing debug flag, and capture the phase/error marker for tests 13 and 15. Never log SQL, parameters, file metadata, arbitrary error messages or stacks. Keep 403 assertions and fail-closed behavior unchanged. Require exact-head CI 4/4 plus full diff review.
+- Copilot quality agent is independently verifying KR-Q-01 read-only. Current .github/workflows/ci.yml explicitly lists 11 PostgreSQL integration suites and omits tests/db_restart_multi_instance.integration.test.ts; do not change this workflow concurrently until Copilot returns its evidence.
+- Shared agent communication: COPILOT_GPT_WORKLOG.md. Always check it for new Copilot findings/replies before assigning overlapping work.
