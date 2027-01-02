@@ -73,14 +73,21 @@ async function lockNewAvatarReference(
   nextPath: string | null | undefined
 ): Promise<void> {
   if ((currentPath || null) === (nextPath || null)) return;
-  const fileId = extractAvatarFileId(nextPath);
-  if (fileId === null) return;
+  const currentFileId = extractAvatarFileId(currentPath);
+  const nextFileId = extractAvatarFileId(nextPath);
+  const lockIds = Array.from(new Set([currentFileId, nextFileId]
+    .filter((id): id is number => id !== null))).sort((a, b) => a - b);
 
-  // Serialize avatar references with orphan cleanup. The file-row key-share
-  // lock also prevents a concurrent FK-backed message attachment from racing
-  // a delete that already holds FOR UPDATE on the same file row.
-  await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
-  const result = await exec.execute(sql`SELECT id FROM public.files WHERE id = ${fileId} FOR KEY SHARE`);
+  // Serialize both sides of an avatar-reference change. Locking only the new
+  // path left removals/moves invisible to a concurrent transactional reader.
+  // Stable ordering prevents deadlocks when one update moves between two files.
+  for (const fileId of lockIds) {
+    await exec.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+  }
+
+  if (nextFileId === null) return;
+  // Validate and retain the new file while the avatar path is being written.
+  const result = await exec.execute(sql`SELECT id FROM public.files WHERE id = ${nextFileId} FOR KEY SHARE`);
   if (!result.rows?.length) {
     throw new DatabasePersistenceError('Файл аватара не найден', 409);
   }

@@ -98,6 +98,153 @@ export async function getFileStorageUsageFromDb(opts: { userId?: number; chatId?
   }
 }
 
+/**
+ * Authorize a download and capture its immutable file metadata under one
+ * PostgreSQL transaction. The transaction is intentionally committed before
+ * storage I/O or HTTP streaming begins.
+ *
+ * Lock order: actor user -> avatar advisory key -> file row -> sorted chat
+ * membership rows. This matches file deletion and avatar-reference writers.
+ * The file FOR UPDATE lock conflicts with the KEY SHARE lock taken by the
+ * messages.file_id FK, so a concurrent attachment is either visible in the
+ * reference snapshot or waits until this authorization has linearized.
+ */
+export async function authorizeFileDownloadFromDb(
+  fileId: number,
+  userId: number
+): Promise<FileRecord | null | undefined> {
+  if (!useAuthoritativePostgresReads()) return undefined;
+  if (!Number.isInteger(fileId) || fileId <= 0 || !Number.isInteger(userId) || userId <= 0) {
+    throw new DatabasePersistenceError('Некорректный запрос на скачивание файла', 400);
+  }
+
+  type AuthorizationResult =
+    | { status: 'authorized'; file: FileRecord }
+    | { status: 'missing' }
+    | { status: 'denied' };
+
+  let result: AuthorizationResult;
+  try {
+    result = await pgDb.transaction(async (tx): Promise<AuthorizationResult> => {
+      const actorResult = await tx.execute(sql`
+        SELECT role, is_active
+        FROM public.users
+        WHERE id = ${userId}
+        FOR SHARE
+      `);
+      const actor = actorResult.rows?.[0] as
+        | { role: string; is_active: number | boolean }
+        | undefined;
+      if (!actor || Number(actor.is_active) !== 1) {
+        return { status: 'denied' };
+      }
+
+      // Avatar writers take this key after locking their owner row. Do not
+      // acquire owner-row locks after this point.
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`krug:avatar-file:${fileId}`}))`);
+
+      const fileLock = await tx.execute(sql`
+        SELECT id
+        FROM public.files
+        WHERE id = ${fileId}
+        ${sql.raw(`/* file-download-acl-lock:${fileId} */`)}
+        FOR UPDATE
+      `);
+      if (!fileLock.rows?.length) return { status: 'missing' };
+
+      const fileRows = await tx.select().from(files).where(eq(files.id, fileId)).limit(1);
+      const fileRow = fileRows[0];
+      if (!fileRow) return { status: 'missing' };
+      const file = mapDbFileRow(fileRow);
+
+      if (actor.role === 'admin') return { status: 'authorized', file };
+
+      const referenceResult = await tx.execute(sql`
+        SELECT chat_id
+        FROM public.files
+        WHERE id = ${fileId} AND chat_id IS NOT NULL
+        UNION
+        SELECT chat_id
+        FROM public.messages
+        WHERE file_id = ${fileId} AND is_deleted = 0
+        UNION
+        SELECT id AS chat_id
+        FROM public.chats
+        WHERE avatar_path = ${`/files/${fileId}`}
+           OR avatar_path LIKE ${`/files/${fileId}?%`}
+      `);
+      const associatedChatIds = Array.from(new Set(
+        (referenceResult.rows ?? []).map((row) =>
+          Number((row as { chat_id: number | string }).chat_id)
+        ).filter((id) => Number.isInteger(id) && id > 0)
+      )).sort((a, b) => a - b);
+
+      if (associatedChatIds.length > 0) {
+        // Lock all existing memberships in stable order. Access semantics
+        // intentionally remain "member of at least one associated chat".
+        const membershipResult = await tx.execute(sql`
+          SELECT chat_id
+          FROM public.chat_members
+          WHERE chat_id IN (${sql.join(associatedChatIds.map((chatId) => sql`${chatId}`), sql`, `)})
+            AND user_id = ${userId}
+          ORDER BY chat_id
+          ${sql.raw(`/* file-download-membership-acl-lock:${fileId} */`)}
+          FOR SHARE
+        `);
+        return (membershipResult.rows?.length ?? 0) > 0
+          ? { status: 'authorized', file }
+          : { status: 'denied' };
+      }
+
+      const avatarResult = await tx.execute(sql`
+        SELECT id
+        FROM public.users
+        WHERE is_active = 1
+          AND (
+            avatar_path = ${`/files/${fileId}`}
+            OR avatar_path LIKE ${`/files/${fileId}?%`}
+          )
+        LIMIT 1
+      `);
+      if ((avatarResult.rows?.length ?? 0) > 0 || Number(file.uploader_id) === userId) {
+        return { status: 'authorized', file };
+      }
+      return { status: 'denied' };
+    });
+  } catch (error) {
+    // Optional allowlisted diagnostic for PostgreSQL integration runs. Never
+    // emit arbitrary messages, stacks, SQL text, parameters, or file metadata.
+    if (process.env.KRUG_DEBUG_FILE_ACL === '1') {
+      const chain: string[] = [];
+      const seen = new Set<object>();
+      let current: unknown = error;
+      for (let depth = 0; depth < 4 && current && typeof current === 'object' && !seen.has(current); depth += 1) {
+        seen.add(current);
+        const item = current as { constructor?: { name?: unknown }; code?: unknown; cause?: unknown };
+        const rawName = item.constructor?.name;
+        const name = typeof rawName === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/.test(rawName)
+          ? rawName
+          : 'UnknownError';
+        const code = typeof item.code === 'string' && /^[0-9A-Z]{2,10}$/.test(item.code)
+          ? ` code=${item.code}`
+          : '';
+        chain.push(`${name}${code}`);
+        current = item.cause;
+      }
+      process.stderr.write(`[file-acl] stage=authorization-transaction chain=${chain.join(' -> ') || 'UnknownError'}\n`);
+    }
+    // Only database/transaction failures are converted to 503. Deliberate
+    // ACL denials are returned from the transaction and raised after commit,
+    // so Drizzle cannot wrap them as query failures.
+    throw fileAclFailure(error);
+  }
+
+  if (result.status === 'denied') {
+    throw new DatabasePersistenceError('Доступ запрещен', 403);
+  }
+  return result.status === 'missing' ? null : result.file;
+}
+
 async function withLiveChatFileReadAccess<T>(
   chatId: number,
   userId: number,

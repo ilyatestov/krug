@@ -89,7 +89,8 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
   before(async () => {
     process.env.KRUG_ENABLE_DB_TESTS = '1';
     process.env.KRUG_SKIP_AUTO_LISTEN = '1';
-    process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = '500';
+    process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = '3000';
+    process.env.KRUG_DEBUG_FILE_ACL = '1';
 
     const serverModule = await import('../server.ts');
     ({ pool } = await import('../src/db/index.ts'));
@@ -145,6 +146,7 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
     await pool.end();
     delete process.env.KRUG_ENABLE_DB_TESTS;
     delete process.env.KRUG_SKIP_AUTO_LISTEN;
+    delete process.env.KRUG_DEBUG_FILE_ACL;
     if (previousStatementTimeout === undefined) delete process.env.KRUG_PG_STATEMENT_TIMEOUT_MS;
     else process.env.KRUG_PG_STATEMENT_TIMEOUT_MS = previousStatementTimeout;
   });
@@ -621,6 +623,184 @@ describe('PostgreSQL file routes fail closed on database read failures', { skip:
 
   it('linearizes chat storage quota reads with current membership and rejects a concurrent revocation', async () => {
     await assertChatFileReadDeniedAfterRevocation(`/files/quota?chat_id=${aclChatId}`, token);
+  });
+
+  it('linearizes file downloads with membership and rejects a concurrent revocation before exposing bytes', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    await pool.query(
+      "INSERT INTO public.chat_members (chat_id, user_id, role) VALUES ($1, $2, 'owner') ON CONFLICT (chat_id, user_id) DO NOTHING",
+      [aclChatId, userId]
+    );
+    const storageKey = `file-download-membership-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, chat_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, $3, 'text/plain', 1, 1, false, true, 'v1', $4, $5, $6, 'clean', $7, $8, NOW())
+       RETURNING id`,
+      [userId, aclChatId, `download_race_${suffix}.txt`, Buffer.alloc(12, 21).toString('base64'),
+        Buffer.alloc(16, 22).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('must not be exposed').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const revoker = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await revoker.query('BEGIN');
+      await revoker.query(
+        'DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2',
+        [aclChatId, userId]
+      );
+      // The uncommitted DELETE holds the row lock. The download's FOR SHARE
+      // must wait; committing now makes the revocation visible atomically.
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT pid, query_start, state, wait_event_type, wait_event, xact_start, query
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-membership-acl-lock:${fileId}%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the membership lock: ${JSON.stringify(observed)}`);
+      await revoker.query('COMMIT');
+      const denied = await pending;
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      assert.equal(denied.json?.detail, 'Доступ запрещен');
+    } catch (error) {
+      await revoker.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      revoker.release();
+    }
+  });
+
+  it('checks expiry from the transactionally refreshed file metadata snapshot', async () => {
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    const storageKey = `file-download-expiry-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, expires_at, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7,
+               NOW() + INTERVAL '1 day', NOW())
+       RETURNING id`,
+      [userId, `expiry_race_${suffix}.txt`, Buffer.alloc(12, 41).toString('base64'),
+        Buffer.alloc(16, 42).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('expired before authorization snapshot').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const expiryWriter = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await expiryWriter.query('BEGIN');
+      await expiryWriter.query('SELECT id FROM public.files WHERE id = $1 FOR UPDATE', [fileId]);
+      await expiryWriter.query(
+        "UPDATE public.files SET expires_at = NOW() - INTERVAL '1 minute' WHERE id = $1",
+        [fileId]
+      );
+      // The preliminary non-locking lookup sees the old, future expiry.
+      // Transactional authorization must wait and then return the new value.
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT pid, query_start, state, wait_event_type, wait_event, xact_start, query
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-acl-lock:${fileId}%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the expiry metadata lock: ${JSON.stringify(observed)}`);
+      await expiryWriter.query('COMMIT');
+      const expired = await pending;
+      assert.equal(expired.status, 404, JSON.stringify(expired.json));
+    } catch (error) {
+      await expiryWriter.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      expiryWriter.release();
+    }
+  });
+
+  it('does not let an uploader bypass membership when an attachment is committed during download authorization', async () => {
+    assert.ok(aclChatId);
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12);
+    await pool.query('DELETE FROM public.chat_members WHERE chat_id = $1 AND user_id = $2', [aclChatId, userId]);
+    const storageKey = `file-download-attachment-race-${suffix}.enc`;
+    aclStorageKeys.push(storageKey);
+    const inserted = await pool.query(
+      `INSERT INTO public.files
+        (uploader_id, filename, mime_type, size, stored_size, compressed, encrypted,
+         key_id, iv_b64, auth_tag_b64, checksum, scan_status, storage_key, data_b64, created_at)
+       VALUES ($1, $2, 'text/plain', 1, 1, false, true, 'v1', $3, $4, $5, 'clean', $6, $7, NOW())
+       RETURNING id`,
+      [userId, `attachment_race_${suffix}.txt`, Buffer.alloc(12, 31).toString('base64'),
+        Buffer.alloc(16, 32).toString('base64'), randomUUID().replace(/-/g, '').padEnd(64, '0').slice(0, 64),
+        storageKey, Buffer.from('private personal content').toString('base64')]
+    );
+    const fileId = Number(inserted.rows[0].id);
+    aclFileIds.push(fileId);
+
+    const attachmentWriter = await pool.connect();
+    let pending: Promise<{ status: number; json: any }> | null = null;
+    try {
+      await attachmentWriter.query('BEGIN');
+      await attachmentWriter.query('SELECT id FROM public.files WHERE id = $1 FOR KEY SHARE', [fileId]);
+      pending = request(`/files/${fileId}`, token);
+      const deadline = Date.now() + 5000;
+      let observed: Array<{ wait_event_type: string | null; query: string }> = [];
+      while (Date.now() < deadline) {
+        const activity = await pool.query(
+          `SELECT pid, query_start, state, wait_event_type, wait_event, xact_start, query
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND query LIKE '%file-download-acl-lock:${fileId}%'
+             AND wait_event_type = 'Lock'`
+        );
+        observed = activity.rows;
+        if (observed.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.ok(observed.length > 0,
+        `download did not wait for the attachment FK lock: ${JSON.stringify(observed)}`);
+      await attachmentWriter.query(
+        "INSERT INTO public.messages (chat_id, sender_id, body, file_id) VALUES ($1, $2, 'new attachment', $3)",
+        [aclChatId, userId, fileId]
+      );
+      await attachmentWriter.query('COMMIT');
+      const denied = await pending;
+      assert.equal(denied.status, 403, JSON.stringify(denied.json));
+      assert.equal(denied.json?.detail, 'Доступ запрещен');
+    } catch (error) {
+      await attachmentWriter.query('ROLLBACK').catch(() => {});
+      if (pending) await pending.catch(() => {});
+      throw error;
+    } finally {
+      attachmentWriter.release();
+    }
   });
 
 });

@@ -30,7 +30,7 @@ import {
   userGroups,
   users,
 } from './schema.ts';
-import { areAuthoritativePostgresReadsEnabled } from './repoReadQueries.ts';
+import { areAuthoritativePostgresReadsEnabled, authorizeFileDownloadFromDb } from './repoReadQueries.ts';
 import {
   addChatMember,
   addGroupMemberRecord,
@@ -65,6 +65,7 @@ import {
 
 export {
   areAuthoritativePostgresReadsEnabled,
+  authorizeFileDownloadFromDb,
   DatabasePersistenceError,
   DuplicateUsernameError,
   buildUserUpsertConflictSet,
